@@ -21,6 +21,27 @@ const RESOURCES = [
   { key: 'antimatter', name: 'Антиматерия', mass: 9 },  // на планетах нет — только в аномальных зонах космоса
 ];
 
+// КОМПОНЕНТЫ: 6 видов × 3 уровня, рецепт 1 + 1 (ТЗ §5.4.1, зафиксировано пользователем 2026-12-04).
+// Ингредиент — ключ сырья или компонента прошлого уровня ('energy1' и т. п.).
+const COMPONENTS = [
+  { key: 'energy',  name: 'Энергия',                  from: [['water', 'hydrogen'], ['hydrogen', 'biomass'], ['energy1', 'antimatter']],
+    names: ['Дейтерий', 'Углеводороды', 'Энергоисточник 3 ур.'] },
+  { key: 'food',    name: 'Пища',                     from: [['regolith', 'water'], ['biomass', 'water'], ['food2', 'food1']] },
+  { key: 'struct',  name: 'Конструктивные материалы', from: [['regolith', 'osmirid'], ['struct1', 'cryo'], ['struct2', 'rhodium']] },
+  { key: 'compute', name: 'Вычислители',              from: [['cryo', 'osmirid'], ['compute1', 'rhodium'], ['compute2', 'antimatter']] },
+  { key: 'equip',   name: 'Оборудование',             from: [['cryo', 'biomass'], ['equip1', 'rhodium'], ['equip2', 'antimatter']] },
+  { key: 'weapon',  name: 'Оружие',                   from: [['regolith', 'hydrogen'], ['weapon1', 'osmirid'], ['weapon2', 'antimatter']] },
+];
+// МАССА ПО ЦЕПОЧКЕ (ТЗ §5.7, пользователь: «как и в старом документе нужно задать массы элементам»):
+// при каждом переделе 20 % массы уходит в отходы (v2 resolveComponent). Компонент = (m₁ + m₂) × 0,8.
+const REDO_LOSS = 0.8;
+const COMPONENT_MASS = (() => {
+  const m = {};
+  const of = k => { const r = RESOURCES.find(x => x.key === k); return r ? r.mass : m[k]; };
+  for (const c of COMPONENTS) c.from.forEach((pair, i) => { m[c.key + (i + 1)] = (of(pair[0]) + of(pair[1])) * REDO_LOSS; });
+  return m;
+})();
+
 // РАСКЛАДКА СЫРЬЯ ПО ГЕКСАМ (ТЗ §5.2, утверждено пользователем 2026-12-04). Вместо «состав планеты,
 // поделённый на гексы» — ВЕРОЯТНОСТЬ ресурса на гексе: тип планеты × местность × зона галактики,
 // бросок своим rng от seed планеты. Количество — случайное в интервале ресурса; гекс вмещает 100:

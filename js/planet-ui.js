@@ -202,9 +202,10 @@ const PlanetUI = (() => {
       '<div class="note">База планеты ' + e.base + (e.extra ? ' · +' + e.extra * COL.TOX_PER_EXTRA + ' за ' + e.extra + ' секций гексов сверх первой' : '') +
       (e.clean ? ' · −' + e.clean * COL.TOX_CLEAN + ' очистные' : '') + '. Биомасса −' + e.tox + ' %.</div>' +
       kv('Радиация', e.radiation + ' из 100' + (e.radCut ? ' (−' + e.radCut + ' улучшенные очистные)' : '')) +
-      (col.popRates ? kv('Ёмкость планеты', Math.floor(col.popRates.K) + ' жителей из ' + col.popRates.slots + ' мест (Q ×' +
-        col.popRates.Q.toFixed(2).replace('.', ',') + ', пища ×' + col.popRates.food.toFixed(2).replace('.', ',') + ')') +
-        kv('За сутки', '+' + col.popRates.births.toFixed(1).replace('.', ',') + ' рождений − ' + col.popRates.deaths.toFixed(1).replace('.', ',') + ' смертей') : '') +
+      (D => kv('Купола', D.lived + ' заселено из ' + D.domes + ', мест ' + D.slots) +
+        kv('Рост сытого купола', (D.grow1 >= 0 ? '+' : '−') + Math.abs(D.grow1).toFixed(2).replace('.', ',') + ' жит. за такт (2 × Q − 1, Q ×' + D.Q.toFixed(2).replace('.', ',') + ')') +
+        (col.domes ? kv('Прошлый такт', 'сыты ' + col.domes.fed + ', впроголодь ' + col.domes.part + ', без еды ' + col.domes.starve) : '') +
+        '<div class="note">Купол за такт ест один набор: 8 пищи 1 ур. + 3 воды, или 3 пищи 2 ур. + 2 воды, или 1 пищу 3 ур. + 1 воду — сначала лучший. Часть набора — −1 житель, ничего — купол вымирает.</div>')(Colony.domeRates(col, ctxRef.surf)) +
       (b => kv('Условия', '×' + b.all.toFixed(2).replace('.', ',')) +
         '<div class="note">' + b.race + ', относительно нормы расы: токсичность ×' + b.tox.toFixed(2).replace('.', ',') +
         ', радиация ×' + b.rad.toFixed(2).replace('.', ',') + ', температура ' + (e.tempK != null ? Math.round(e.tempK) + ' K ' : '') +
@@ -340,7 +341,7 @@ const PlanetUI = (() => {
     const s = Colony.summary(col, ctxRef.surf);
     const rateSum = Object.values(s.rate).reduce((a, v) => a + v, 0);
     const stats = kv('Население', s.pop + ' / ' + (s.popCap || 0)
-      + (s.foodCap != null ? ' · фермы кормят ' + n0(s.foodCap) : '')) +
+      + (s.domes ? ' · куполов сыто ' + s.domes.fed + ' из ' + s.domes.lived : '')) +
       // Рабочие: отдельно жизненный минимум (работает всегда, без жалованья) и оплачиваемый рост.
       // Без этой подписи игрок видит «13 из 20» и думает, что колония сломалась, — а она намеренно
       // держит места пустыми, пока доход их не окупает (ТЗ §8.30).

@@ -1,20 +1,15 @@
-// Проверка населения на планетах разной пригодности — НАСТОЯЩИМИ формулами игры
-// (Colony.popRates, Colony.birthEnv, условия планет surface.js planetConditions).
+// Проверка куполов (ТЗ §5.6) — НАСТОЯЩИМ кодом игры: Colony.step (domeStep, farmFood), Colony.birthEnv,
+// условия планет surface.js planetConditions. Своих формул у инструмента нет.
 //
-// Вопросы пользователя (2026-11-27): «проверить, как падает население на менее пригодных
-// планетах — что это постепенный процесс — и что это можно отрегулировать улучшением экологии,
-// большим числом пищи или жилья»; «но должны быть точно планеты, где любые меры не позволят жить
-// людям, иначе условия мягкие».
+// Правила пользователя (2026-12-04): купол за такт ест ОДИН набор — 8 пищи 1 ур. + 3 воды, 3 пищи 2 ур. +
+// 2 воды или 1 пищу 3 ур. + 1 воду, сначала лучший; пустой не ест. Часть набора — −1 житель купола за такт,
+// ничего — купол вымирает. Сытый купол растёт на 2 × Q − 1 за такт (−1…+1), Q — условия планеты.
 //
-// Модель (ТЗ §8.21): Q = токсичность × радиация × температура × давление × пища относительно нормы
-// расы; ёмкость K = места × min(1, Q); ниже K население растёт (POP_GROW × N × (1 − N/K)), выше —
-// убывает (POP_DECLINE × (N − K)); фактор 0 (смертельный, или нет пищи) — колония гибнет сразу.
-// 1. Классы по всей выборке (пища нормальная): оптимальная Q ≥ 0,9, терпимая 0,5…0,9, тяжёлая
-//    < 0,5, смертельная — какой-то фактор 0. И сколько жителей держит купол.
-// 2. Судьба колонии по суткам на четырёх показательных планетах: 10 жителей, 2 купола (20 мест),
-//    пищи вдоволь — и варианты: +3 очистных, +1 купол, избыток ферм ×2, пищи вдвое меньше, пищи нет.
+// 1. Условия по типам планет: доля планет, где сытый купол растёт (Q > 0,5), и средний рост за такт.
+// 2. Сценарии на одной планете: 2 купола, 15 жителей, ферма — сырья вдоволь / только вода / ничего /
+//    сырья на половину нужды.
 //
-// Запуск: node tools/popcheck.js [--stars=1500] [--days=30]
+// Запуск: node tools/popcheck.js [--stars=1500] [--ticks=36]
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -28,88 +23,56 @@ vm.createContext(ctx);
 for (const f of ['js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/surface.js', 'js/ships.js', 'js/components.js',
   'js/parts-preset.js', 'js/colony.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
-const G = ctx, { Colony, COL } = G;
-const argv = process.argv.slice(2);
-const arg = (n, d) => { const a = argv.find(x => x.startsWith('--' + n + '=')); return a ? +a.split('=')[1] : d; };
+const { Colony, COL } = ctx;
+const arg = (k, d) => { const a = process.argv.find(x => x.startsWith('--' + k + '=')); return a ? +a.split('=')[1] : d; };
+const STARS = arg('stars', 1500), TICKS = arg('ticks', 36);
 const f2 = x => x.toFixed(2).replace('.', ',');
-// Колония-заготовка: купола на отдельных гексах (не загрязняют), очистные — тоже отдельно.
-function fakeCol(surf, domes, eco, pop) {
-  const hx = surf.hexes, b = [];
-  let i = 0;
-  for (let d = 0; d < domes; d++) { const h = hx[i++ % hx.length]; b.push({ kind: 'dome', q: h.q, r: h.r, lvl: 1 }); }
-  for (let e = 0; e < eco; e++) { const h = hx[i++ % hx.length]; b.push({ kind: 'eco', q: h.q, r: h.r, lvl: 1 }); }
-  return { buildings: b, pop, floraBase: 0, stock: {}, comp: {} };
-}
-const envOf = (surf, eco) => Colony.birthEnv(fakeCol(surf, 1, eco, 10), surf).all;
 
-// ── 1. классы ──
-const gal = G.generateGalaxy(1);
-const N = arg('stars', 1500), byType = {}, sample = [];
-for (const s of gal.stars.slice(0, N)) for (const p of G.generateSystem(s).planets) {
-  if (!G.PLANET_TYPES[p.type].landable || G.PLANET_TYPES[p.type].lowOrbit) {   // газовый гигант — непригоден
-    const t = byType[p.type] = byType[p.type] || { n: 0, dome: 0 }; t.n++; t['газовый'] = (t['газовый'] || 0) + 1; continue;
-  }
-  const surf = G.generateSurface(p, s);
-  const k = G.raceFactors(surf.env);
-  const cls = G.Habitat.classOf(k)[0];
-  const t = byType[p.type] = byType[p.type] || { n: 0, dome: 0 };
-  t.n++; t[cls] = (t[cls] || 0) + 1; t.dome += COL.DOME_CAP * Math.min(1, k.all);
-  sample.push({ p, s, surf, k, cls });
+// ---------- 1. условия по типам планет ----------
+const byType = {};
+let pick = null;
+for (const st of ctx.generateGalaxy(1).stars.slice(0, STARS)) for (const p of ctx.generateSystem(st).planets) {
+  if (p.type === 'gas') continue;                         // без поверхности
+  const surf = ctx.generateSurface(p, st);
+  const col = Colony.blank(0, st.id, p.index);
+  const k = Colony.birthEnv(col, surf), g = Math.max(-1, Math.min(1, 2 * k.all - 1));
+  const o = byType[p.type] || (byType[p.type] = { n: 0, grow: 0, sum: 0, dead: 0 });
+  o.n++; o.sum += g; if (g > 0) o.grow++; if (k.all <= 0) o.dead++;
+  if (!pick && g > 0.5 && p.type === 'rocky') pick = { st, p, surf };
 }
-const CLS = ['оптимальная', 'терпимая', 'тяжёлая', 'непригодная', 'смертельная', 'газовый'];
-console.log('ПРИГОДНОСТЬ ДЛЯ ЛЮДЕЙ (' + sample.length + ' твёрдых планет + газовые гиганты, ' + N + ' звёзд). Жителей на купол = '
-  + COL.DOME_CAP + ' × min(1, Q); средний Q по галактике ' + f2(G.Habitat.average(gal)));
-console.log('тип           всего  жит/купол' + CLS.map(c => c.padStart(13)).join(''));
-const tot = { n: 0, dome: 0 };
+console.log('УСЛОВИЯ ПО ТИПАМ ПЛАНЕТ (' + STARS + ' звёзд): рост сытого купола 2 × Q − 1 за такт');
+console.log('тип'.padEnd(10) + 'планет'.padStart(8) + 'растут'.padStart(9) + 'смертельно'.padStart(12) + 'ср. рост'.padStart(10));
 for (const t in byType) {
-  const r = byType[t]; tot.n += r.n; tot.dome += r.dome; for (const c of CLS) tot[c] = (tot[c] || 0) + (r[c] || 0);
-  console.log((G.PLANET_TYPES[t].name).padEnd(12) + String(r.n).padStart(6) + f2(r.dome / r.n).padStart(11) + CLS.map(c => (Math.round((r[c] || 0) / r.n * 100) + '%').padStart(13)).join(''));
+  const o = byType[t];
+  console.log(t.padEnd(10) + String(o.n).padStart(8) + (Math.round(100 * o.grow / o.n) + ' %').padStart(9) +
+    (Math.round(100 * o.dead / o.n) + ' %').padStart(12) + f2(o.sum / o.n).padStart(10));
 }
-console.log('ВСЕГО'.padEnd(12) + String(tot.n).padStart(6) + f2(tot.dome / tot.n).padStart(11) + CLS.map(c => (Math.round((tot[c] || 0) / tot.n * 100) + '%').padStart(13)).join(''));
-const unfit = (tot['непригодная'] || 0) + (tot['смертельная'] || 0) + (tot['газовый'] || 0);
-console.log('НЕПРИГОДНЫ ДЛЯ ЗАСЕЛЕНИЯ (непригодная + смертельная + газовые): ' + Math.round(unfit / tot.n * 100) + '% всех планет');
 
-// ── 2. судьба колоний ──
-// Шаг — такт, как в игре (Colony.popRates — та же формула; гибель при K = 0 — сразу).
-function run(surf, { domes = 2, eco = 0, food = 1, farms = 1.25, days = arg('days', 30) }) {
-  const col = fakeCol(surf, domes, eco, 10);
-  let birth = 0, death = 0;
-  const out = [];
-  for (let t = 1; t <= days * COL.DAY_TICKS; t++) {
-    const need = col.pop * COL.FOOD_PER_POP, eaten = need * Math.min(1, food), made = eaten;
-    const r = Colony.popRates(col, surf, made, eaten, col.pop, need * farms);
-    if (r.wipe) col.pop = 0;
-    else {
-      birth += r.births / COL.DAY_TICKS; death += r.deaths / COL.DAY_TICKS;
-      if (!r.births) birth = Math.min(birth, 1); if (!r.deaths) death = Math.min(death, 1);
-      while (death >= 1 && col.pop > 0) { death--; col.pop--; }
-      while (birth >= 1) { birth--; col.pop++; }
+// ---------- 2. сценарии ----------
+if (!pick) { console.log('нет подходящей планеты'); process.exit(0); }
+const { st, p, surf } = pick;
+const center = surf.hexes.slice().sort((a, b) => (Math.abs(a.q) + Math.abs(a.r)) - (Math.abs(b.q) + Math.abs(b.r)));
+function scenario(name, stock) {
+  const col = Colony.blank(0, st.id, p.index);
+  col.buildings = ['dome', 'dome', 'farm', 'gen'].map((kind, i) => ({ kind, q: center[i].q, r: center[i].r, lvl: 1, missed: 0 }));
+  col.pop = 15;
+  Object.assign(col.stock, { hydrogen: 30000, silicates: 20000 }, stock);
+  col.crypto = 1e6;
+  const line = [];
+  for (let t = 1; t <= TICKS; t++) {
+    Colony.step(col, surf);
+    if (t % 6 === 0 || t === 1) {
+      const D = col.domes, M = col.meal;
+      line.push('т' + t + ': ' + col.pop + ' жит. (сыто ' + D.fed + ', впроголодь ' + D.part + ', без еды ' + D.starve +
+        '; пища ' + Math.round(M[1]) + '/' + Math.round(M[2]) + '/' + Math.round(M[3]) + ', вода ' + Math.round(col.stock.water || 0) + ')');
     }
-    if (t % COL.DAY_TICKS === 0) out.push(col.pop);
   }
-  return out;
+  console.log('\n' + name + '\n  ' + line.join('\n  '));
 }
-const pick = (lo, hi) => sample.find(x => !x.k.critical.length && x.k.all >= lo && x.k.all < hi);
-const cases = [
-  ['оптимальная', pick(1, 9)],
-  ['терпимая (Q ~0,6)', pick(0.55, 0.7)],
-  ['тяжёлая (Q ~0,3)', pick(0.25, 0.35)],
-  ['смертельная', sample.find(x => x.k.critical.length)],
-];
-const days = arg('days', 30), marks = [1, 3, 7, 14, 21, 30].filter(d => d <= days);
-for (const [label, c] of cases) {
-  if (!c) { console.log('\n' + label + ': в выборке нет'); continue; }
-  const env = c.surf.env, b = c.k;
-  console.log('\n' + label.toUpperCase() + ': ' + c.p.name + ' (' + G.PLANET_TYPES[c.p.type].name.toLowerCase() + ', ' + c.s.type.name.toLowerCase()
-    + ') — токсичность ' + env.toxicity + ', радиация ' + env.radiation + ', ' + Math.round(env.tempK) + ' K, давление ' + env.pressure
-    + ' → Q ×' + f2(b.all) + ' (токс ×' + f2(b.tox) + ', рад ×' + f2(b.rad) + ', темп ×' + f2(b.temp) + ', давл ×' + f2(b.press)
-    + (b.critical.length ? ', СМЕРТЕЛЬНО: ' + b.critical.join(', ') : '') + ')');
-  console.log('  вариант                                 ' + marks.map(d => ('сут ' + d).padStart(8)).join(''));
-  const V = [['10 жителей, 2 купола, пища вдоволь', {}], ['  + 3 очистных (токсичность −30)', { eco: 3 }],
-    ['  + купол (30 мест)', { domes: 3 }], ['  фермы вдвое мощнее нужды', { farms: 2 }],
-    ['  пищи вдвое меньше', { food: 0.5 }], ['  пищи нет', { food: 0 }]];
-  for (const [vl, o] of V) {
-    const r = run(c.surf, o);
-    console.log('  ' + vl.padEnd(40) + marks.map(d => String(r[d - 1]).padStart(8)).join(''));
-  }
-}
+console.log('\nСЦЕНАРИИ: ' + p.name + ' (' + p.type + '), Q ×' + f2(Colony.domeRates({ buildings: [], pop: 0 }, surf).Q || 0) +
+  ', 2 купола по ' + COL.DOME_CAP + ' мест, 15 жителей, ферма 1 ур. (' + COL.FARM_OPS + ' сборок за такт)');
+scenario('Сырья вдоволь (реголит, вода, биомасса)', { regolith: 5000, water: 5000, biomass: 5000 });
+scenario('Только реголит и вода', { regolith: 5000, water: 5000 });
+scenario('Только вода', { water: 5000 });
+scenario('Ничего', {});
+scenario('Сырья мало (реголит 40, вода 60)', { regolith: 40, water: 60 });

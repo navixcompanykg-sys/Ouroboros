@@ -59,7 +59,14 @@ const COL = {
   // тех же типов и уровня. Не заплачено GRACE часов подряд — разбирают, как за сырьё.
   COMP_UPKEEP_HOURS: 720,
 
-  FOOD_PER_POP: 1,       // житель (и экипаж корабля — он эквивалентен одному колонисту) ест 1 пищу за такт
+  // КУПОЛ ЕСТ НАБОРОМ, А НЕ ПО ЖИТЕЛЮ (ТЗ §5.6, пользователь 2026-12-04): за такт ОДИН из трёх наборов
+  // «пища + вода» независимо от числа жителей; пустой купол не ест. Числа пользователя.
+  DOME_MEAL: { 1: { food: 8, water: 3 }, 2: { food: 3, water: 2 }, 3: { food: 1, water: 1 } },
+  FARM_OPS: 16,          // ДОПУЩЕНИЕ: ферма 1 ур. — 16 сборок пищи за такт (≈ 2 купола на пище 1 ур., 5 на пище 3)
+  // ЭКИПАЖ КОРАБЛЯ — по-старому: 1 пища (col.food) за такт на человека; на наборы ещё не переведён (План §0).
+  FOOD_PER_POP: 1,
+  // УСТАРЕЛО (старые 12 ресурсов): FARM_CAP, FARM_ART_CAP, FOOD_YIELD — их читают только веса
+  // путевого листа и tools/terrapay.js; население этими числами больше не кормится.
   // ФЕРМА: мощность — сколько ЛЮДЕЙ кормит за такт (умножается на норму еды FOOD_PER_POP):
   // из биомассы 60, искусственной пищей 10 — «фермы не дают много пищи без среды» (решение пользователя).
   FARM_CAP: 60,
@@ -74,7 +81,6 @@ const COL = {
   FOOD_KEEP: 4,          // ДОПУЩЕНИЕ: колония держит запас пищи на столько тактов потребления
 
   DOME_CAP: 10,          // купол уровня L держит 10 × L жителей
-  POP_TICKS: 144,        // ±1 житель раз в реальные сутки
 
   // ТОКСИЧНОСТЬ (решения пользователя 2026-11-27, ТЗ §8.21). У планеты есть базовая токсичность
   // 0…100 (surface.js planetConditions, формула v2); колония её меняет: на гексе может стоять несколько
@@ -458,6 +464,7 @@ const Colony = (() => {
   }
   const FOOD_MASS = 1;         // ДОПУЩЕНИЕ: пища лёгкая, как водород
   function massOf(key) {
+    if (/^meal\d$/.test(key)) return COMPONENT_MASS['food' + key.slice(-1)];   // пища куполов — масса по цепочке (ТЗ §5.7)
     if (key === 'food') return FOOD_MASS;
     const r = RAW_ALL.find(x => x.key === key);
     if (r) return r.mass;
@@ -465,7 +472,7 @@ const Colony = (() => {
   }
   const massSum = store => Object.keys(store || {}).reduce((a, k) => a + store[k] * massOf(k), 0);
   function volOf(key) {
-    if (key === 'food' || RAW_ALL.some(x => x.key === key)) return 1;
+    if (key === 'food' || /^meal\d$/.test(key) || RAW_ALL.some(x => x.key === key)) return 1;   // ДОПУЩЕНИЕ: пища любого уровня — 1
     const tier = +String(key).slice(-1);
     return CRAFT[tier - 1] ? CRAFT[tier - 1].need.reduce((a, n) => a + n, 0) : 1;
   }
@@ -483,7 +490,8 @@ const Colony = (() => {
   let holdUnit = 2000;
   const setHoldUnit = n => { if (n > 0) holdUnit = n; };
   const capacity = col => Math.max(1, live(col).length) * 2 * holdUnit;
-  const used = col => volSum(col.stock) + (col.food || 0) * volOf('food') + volSum(col.comp);   // объём
+  const mealVol = col => !col.meal ? 0 : ((col.meal[1] || 0) + (col.meal[2] || 0) + (col.meal[3] || 0)) * volOf('food');
+  const used = col => volSum(col.stock) + (col.food || 0) * volOf('food') + mealVol(col) + volSum(col.comp);   // объём
   const roomLeft = col => Math.max(0, capacity(col) - used(col));
   // ---------- ОТХОДЫ ----------
   // Решение пользователя: «позволь колониям выбрасывать ненужные ресурсы, если склад переполнен;
@@ -515,8 +523,10 @@ const Colony = (() => {
   // БРОНЬ ПИЩИ: сколько съедобного сырья нельзя выбрасывать — сутки выработки на нынешних
   // едоков (ДОПУЩЕНИЕ: сутки). Иначе склад выбрасывал микробиоту как «самую большую гору», и
   // фермы оставались без того, из чего делают пищу.
-  const foodReserve = (col, key) =>
-    (col.pop || 0) * COL.FOOD_PER_POP * COL.DAY_TICKS / (COL.FOOD_YIELD[key] || 1) * volOf(key);
+  // Теперь — сырьё пищи и питья куполов (ТЗ §5.6): сутки заселённых куполов на пище 1 ур.
+  const FOOD_RAW = { regolith: 'food', biomass: 'food', water: 'all' };
+  const foodReserve = (col, key) => !FOOD_RAW[key] ? 0 : domeLoad(col).filter(d => d.n > 0).length * COL.DAY_TICKS *
+    (key === 'water' ? COL.DOME_MEAL[1].water + COL.DOME_MEAL[1].food : COL.DOME_MEAL[1].food) * volOf(key);
 
   function makeRoom(col, need, keep, floor) {
     const heap = j => (col.stock[j] || 0) * volOf(j);
@@ -661,10 +671,7 @@ const Colony = (() => {
       addNeed(B.upkeep, (B.up || 0) * b.lvl / COL.UPKEEP_EVERY);
       addNeed('e', h2Of(b));
     }
-    const bioHave = (col.stock.microbiota || 0) * COL.FOOD_YIELD.microbiota + (col.stock.flora || 0) * COL.FOOD_YIELD.flora;
-    const eat = (col.pop || 0) * COL.FOOD_PER_POP;
-    if (bioHave < eat * COL.DAY_TICKS) addNeed('s', eat / COL.FOOD_YIELD.silicates);   // пища из силикатов
-    else addNeed('b', eat / COL.FOOD_YIELD.microbiota);
+    // Пища куполов — из нового сырья (реголит, вода, биомасса), шахт под него пока нет (План §0).
     // Добыча шахты за такт в единицах своей группы (для энергетической — в «водородах», за вычетом
     // её собственного расхода: она питается своей же добычей).
     const rate = b => {
@@ -683,9 +690,7 @@ const Colony = (() => {
     // Порядок: минимум, затем остальные по важности (COL_PRIO), а шахты одной важности — ПО НУЖДЕ:
     // раньше идёт та, чьей группы на складе не хватает на содержание зданий и пищу. Это и есть
     // «решения по ситуации»: колония сама ставит людей туда, где у неё дыра, а не по вечному списку.
-    const shortOf = g => !COL_GROUPS[g] ? 0 : upReserve(col, g)
-      + (g === 's' ? (col.pop || 0) * COL.FOOD_PER_POP * COL.DAY_TICKS / COL.FOOD_YIELD.silicates : 0)
-      - inGroup(col, g);
+    const shortOf = g => !COL_GROUPS[g] ? 0 : upReserve(col, g) - inGroup(col, g);
     const rest = need.filter(b => !vitalSet.has(b)).sort((a, b) =>
       (COL_PRIO[a.kind] - COL_PRIO[b.kind])
       || (shortOf(COL_BUILDING[b.kind].group || 'z') - shortOf(COL_BUILDING[a.kind].group || 'z')));
@@ -838,71 +843,8 @@ const Colony = (() => {
       }
     }
 
-    // 4. пища и население
-    const eaters = col.pop;
-    const farmL = L.reduce((a, b) => a + (b.kind === 'farm' && manned.has(b) && !b.off ? b.lvl : 0), 0);
-    // Запас пищи — на FOOD_KEEP тактов жителям и на дозарядку жизнеобеспечения своих кораблей
-    // (col.shipFood — сколько им не хватило при последнем вылете).
-    // Растущее население ест больше нормы (RACES.food.growEat), пока пищи вдоволь: росло в прошлом
-    // такте — фермы перерабатывают и запасают на усиленный паёк.
-    const raceF = (RACES[col.race || RACE_DEFAULT] || RACES[RACE_DEFAULT]).food || {};
-    const growing = !!(col.popRates && col.popRates.births > 0 && col.popRates.food >= 1);
-    const eatK = growing ? (raceF.growEat || 1) : 1;
-    const want = Math.max(0, eaters * COL.FOOD_PER_POP * eatK * COL.FOOD_KEEP + (col.shipFood || 0) - col.food);
-    // Пища из сырья по выходу FOOD_YIELD (Фибоначчи): микробиота 3, флора 5, искусственная из водорода 2.
-    const Y = COL.FOOD_YIELD, bioCap = COL.FARM_CAP * COL.FOOD_PER_POP * farmL, artCap = COL.FARM_ART_CAP * COL.FOOD_PER_POP * farmL;
-    let bio = 0;
-    for (const k of ['microbiota', 'flora']) {
-      const room = Math.min(want, bioCap) - bio; if (room <= 1e-9) break;
-      const units = Math.min(col.stock[k] || 0, room / Y[k]);
-      if (units > 0) { col.stock[k] -= units; bio += units * Y[k]; }
-    }
-    // ЕДА ИДЁТ ВПЕРЁД БРОНИ СОДЕРЖАНИЯ (ТЗ §8.30). На пропитание НЫНЕШНИХ едоков силикаты берутся
-    // из всего запаса: лучше потерять купол за долги, чем всю колонию — один такт без пищи стирает
-    // её целиком (§8.21), а разобранное здание можно построить снова. Сверх пропитания (запас
-    // FOOD_KEEP) — только из излишка над бронью, как раньше. Без этого правила колония на
-    // безжизненной планете вымирала при полном складе: бронь на содержание купола забирала
-    // силикаты, из которых ферма делает искусственную пищу (прогон Кисуриль c, 10,4 суток).
-    const sAll = () => col.stock.silicates || 0;
-    const sSpare = () => Math.max(0, Math.min(sAll(), inGroup(col, 's') - upReserve(col, 's')));
-    const sForFood = () => Math.min(sAll(),
-      Math.max(sSpare(), Math.max(0, eaters * COL.FOOD_PER_POP - bio) / Y.silicates));
-    let art = Math.min(Math.max(0, want - bio), artCap, sForFood() * Y.silicates);
-    if (art > 0) col.stock.silicates -= art / Y.silicates;
-    // Мощность ферм за такт (для избытка пищи в popRates): что фермы могли бы сделать из того, что есть.
-    const cap = Math.min(bioCap, (col.stock.microbiota || 0) * Y.microbiota + (col.stock.flora || 0) * Y.flora + bio)
-      + Math.min(artCap, sForFood() * Y.silicates + art);
-    col.foodCap = cap / COL.FOOD_PER_POP;   // скольких человек фермы реально кормят — граница роста населения
-    // ПИЩЕ МЕСТО НА СКЛАДЕ ОСВОБОЖДАЮТ, А НЕ ОТКАЗЫВАЮТ (ТЗ §8.30). Раньше было просто
-    // min(bio + art, roomLeft): склад, забитый добычей, останавливал выработку пищи — колония
-    // голодала посреди полной кладовой (сытость 0,54 и 3,5 смерти в сутки в прогоне), а один такт
-    // с нулём пищи вообще стирает колонию. Добыча в этом случае выбрасывает лишнее (store) —
-    // пища тем более вправе: гора битумов не стоит жизни людей.
-    if (bio + art > roomLeft(col)) makeRoom(col, (bio + art - roomLeft(col)) * volOf('food'), null,
-      j => j === 'microbiota' || j === 'flora' ? foodReserve(col, j) : 0);
-    const made = Math.min(bio + art, roomLeft(col));
-    col.food += made; // место, которое освободили биомасса и сырьё, уже учтено
-    const eaten = Math.min(col.food, eaters * COL.FOOD_PER_POP * eatK);   // растущие едят до ×growEat
-    col.food -= eaten;
-    const hungry = eaten < eaters * COL.FOOD_PER_POP - 1e-9;
-    // НАСЕЛЕНИЕ: движение к ёмкости K (popRates). Дробные рождения и смерти копятся.
-    const popR = popRates(col, surf, made, eaten, eaters, cap);
-    if (popR.wipe) {
-      const why = popR.critical.map(x => ({ tox: 'токсичность', rad: 'радиация', temp: 'температура', press: 'давление', food: 'нет пищи' }[x])).join(', ');
-      note(col, 'Колония вымерла: ' + (why || 'жить невозможно') + ' (было ' + col.pop + ')');
-      col.pop = 0; col.birth = 0; col.death = 0;
-    } else {
-      col.birth = (col.birth || 0) + popR.births / COL.DAY_TICKS;
-      col.death = (col.death || 0) + popR.deaths / COL.DAY_TICKS;
-      if (!popR.births) col.birth = Math.min(col.birth, 1);
-      if (!popR.deaths) col.death = Math.min(col.death, 1);
-      while (col.death >= 1 && col.pop > 0) {
-        col.death -= 1; col.pop--;
-        note(col, (popR.food < 1 ? 'Голод' : popR.slots * Math.min(1, popR.Q) < popR.slots ? 'Тяжёлые условия' : 'Теснота') + ': население ' + col.pop);
-      }
-      while (col.birth >= 1) { col.birth -= 1; col.pop++; note(col, 'Родился житель: население ' + col.pop); }
-    }
-    col.popRates = popR;   // для интерфейса
+    // 4. пища, вода и население — ПО КУПОЛАМ (ТЗ §5.6, решения пользователя 2026-12-04)
+    domeStep(col, surf, L, manned);
 
     // 5. крипта
     // Майнинг-ферма жжёт только ИЗЛИШЕК энергоносителей сверх брони (h2Reserve) — по тому же
@@ -993,6 +935,9 @@ const Colony = (() => {
   // Даётся ОДИН раз, первой колонии игрока.
   const START_KIT = ['dome', 'gen', 'farm'];
   const START_KIT_SILICATES = 10000;
+  // ДОПУЩЕНИЕ: сырьё на пищу и питьё первых суток одного купола на пище 1 ур. (ТЗ §5.6: 1 152 пищи
+  // = 1 152 реголита и 1 152 воды, плюс 432 воды на питьё), пока шахт под новое сырьё нет.
+  const START_KIT_FOOD = { regolith: 1200, water: 1600 };
   function startKit(col, surf) {
     const taken = new Set(col.buildings.map(b => b.q + ',' + b.r));
     // Ставим у центра карты: там же, где обычно садится корабль.
@@ -1005,7 +950,8 @@ const Colony = (() => {
       col.buildings.push({ kind, q: h.q, r: h.r, lvl: 1, missed: 0 });
     }
     add(col.stock, 'silicates', START_KIT_SILICATES);
-    note(col, 'Стартовый набор: купол, генератор, ферма и ' + START_KIT_SILICATES + ' силикатов');
+    for (const k in START_KIT_FOOD) add(col.stock, k, START_KIT_FOOD[k]);
+    note(col, 'Стартовый набор: купол, генератор, ферма, ' + START_KIT_SILICATES + ' силикатов, вода и реголит на пищу');
   }
 
   // ---------- стройка по приказу игрока ----------
@@ -1037,26 +983,91 @@ const Colony = (() => {
     const radCut = live(col).reduce((a, b) => a + (b.kind === 'eco' && COL_BUILDING.eco.upgrade ? (b.lvl - 1) * (COL_BUILDING.eco.upgrade.radiation || 0) : 0), 0);
     return { base, extra, clean, tox, radCut, terra: terraformed(col), bio: 1 - tox / 100, radiation: Math.max(0, (env.radiation || 0) - radCut), atmo: env.atmo !== false, tempK: env.tempK };
   }
-  // Множители рождаемости по условиям (0…1): токсичность, радиация, атмосфера, температура.
-  // Рождения и смерти за сутки (в жителях) — одна формула для такта и для интерфейса/проверок.
-  // made — сколько пищи сделано в такт, eaten/eaters — съедено и сколько едоков.
-  // Ёмкость и движение населения за сутки (в жителях). eaten/eaters — съедено и едоков в такт,
-  // farmCap — сколько пищи могут сделать фермы за такт (избыток мощностей).
-  function popRates(col, surf, made, eaten, eaters, farmCap) {
-    const race = RACES[col.race || RACE_DEFAULT] || RACES[RACE_DEFAULT];
-    const env = birthEnv(col, surf);
-    const need = eaters * COL.FOOD_PER_POP, pop = col.pop;
-    const share = need > 0 ? eaten / need : 1;
-    const food = need > 0 ? raceFoodK(race, share, (farmCap || 0) / need) : 1;
-    const Q = env.all * food;
-    const slots = domeCap(col), K = slots * Math.min(1, Q);
-    // Мгновенная гибель — только смертельный фактор среды или полное отсутствие пищи. Нет жилья
-    // (купол разобран) — это теснота: K = 0, люди уходят постепенно (POP_DECLINE).
-    const wipe = pop > 0 && (env.all <= 0 || (need > 0 && eaten <= 1e-9));
-    const births = pop > 0 && pop < K ? COL.POP_GROW * pop * (1 - pop / K) : 0;
-    const deaths = pop > K ? COL.POP_DECLINE * (pop - K) : 0;
-    return { births, deaths, net: births - deaths, K, Q, env: env.all, food, slots, wipe,
-      critical: env.critical.concat(need > 0 && eaten <= 1e-9 ? ['food'] : []) };
+  // ---------- КУПОЛА: ПИЩА, ВОДА, НАСЕЛЕНИЕ (ТЗ §5.6, решения пользователя 2026-12-04) ----------
+  // Места куполов по убыванию: жители живут ПЛОТНО и при любой смене лимита переселяются
+  // оптимально — в наименьшее число куполов. Поэтому раскладку по куполам не храним, а выводим
+  // из col.pop каждый такт: полные купола, потом один неполный, остальные пустые.
+  function domeLoad(col) {
+    const caps = live(col).filter(b => b.kind === 'dome').map(b => COL.DOME_CAP * b.lvl).sort((a, b) => b - a);
+    let left = col.pop || 0;
+    return caps.map(cap => { const n = Math.min(cap, left); left -= n; return { cap, n }; });
+  }
+  // Лучший набор, который купол может съесть целиком: 3 ур., затем 2-й, затем 1-й («Сначала лучшую»).
+  const fullMeal = col => {
+    for (let l = 3; l >= 1; l--) {
+      const m = COL.DOME_MEAL[l];
+      if ((col.meal[l] || 0) >= m.food - 1e-9 && (col.stock.water || 0) >= m.water - 1e-9) return l;
+    }
+    return 0;
+  };
+  // Ферма: рецепты пищи 1 + 1 (ТЗ §5.4.1) — реголит + вода = пища 1, биомасса + вода = пища 2,
+  // пища 2 + пища 1 = пища 3. Каждая сборка — одна операция; у фермы COL.FARM_OPS операций за такт
+  // на уровень (ДОПУЩЕНИЕ). Пища 3 выгоднее всего (купол ест 1 штуку и 1 воду), поэтому ферма
+  // собирает её, как только есть пара, а не хватает — делает ту половину пары, которой меньше.
+  // Вода на питьё на один такт всех заселённых куполов не трогается.
+  function farmFood(col, L, manned, domes) {
+    const ops0 = L.reduce((a, b) => a + (b.kind === 'farm' && manned.has(b) && !b.off ? COL.FARM_OPS * b.lvl : 0), 0);
+    const M = col.meal, S = col.stock;
+    const keep = domes * COL.DOME_MEAL[1].water;                       // питьё на такт
+    const target = Math.max(1, domes) * COL.FOOD_KEEP;                  // запас в «купол-тактах»
+    const stockT = () => (M[3] || 0) + (M[2] || 0) / COL.DOME_MEAL[2].food + (M[1] || 0) / COL.DOME_MEAL[1].food;
+    const water = () => (S.water || 0) - keep;
+    const can2 = () => (S.biomass || 0) >= 1 && water() >= 1, can1 = () => (S.regolith || 0) >= 1 && water() >= 1;
+    let ops = ops0, made = 0;
+    // Места на складе сборка не просит: из двух единиц выходит одна, объём только освобождается.
+    while (ops >= 1 && stockT() < target) {
+      if ((M[1] || 0) >= 1 && (M[2] || 0) >= 1) { M[1]--; M[2]--; M[3] = (M[3] || 0) + 1; }
+      else if (can2() && ((M[2] || 0) <= (M[1] || 0) || !can1())) { S.biomass--; S.water--; M[2] = (M[2] || 0) + 1; }
+      else if (can1()) { S.regolith--; S.water--; M[1] = (M[1] || 0) + 1; }
+      else break;
+      ops--; made++;
+    }
+    return { ops: ops0, made };
+  }
+  // Такт куполов: ферма, кормление по очереди, голод, рост. Состояние для интерфейса — col.domes.
+  function domeStep(col, surf, L, manned) {
+    col.meal = col.meal || { 1: 0, 2: 0, 3: 0 };
+    const load = domeLoad(col), slots = load.reduce((a, d) => a + d.cap, 0);
+    const lived = load.filter(d => d.n > 0);
+    const farm = farmFood(col, L, manned, lived.length);
+    const Q = birthEnv(col, surf).all;
+    const grow1 = Math.max(-1, Math.min(1, 2 * Q - 1));               // рост сытого купола за такт
+    let fed = 0, part = 0, starve = 0, dead = 0, dPop = 0, eat = { 1: 0, 2: 0, 3: 0 };
+    for (const d of lived) {
+      const l = fullMeal(col);
+      if (l) {                                                          // полный набор
+        const m = COL.DOME_MEAL[l];
+        col.meal[l] -= m.food; col.stock.water -= m.water; eat[l]++;
+        fed++; dPop += grow1;
+        continue;
+      }
+      // Часть набора: берётся всё, что осталось, на лучший уровень, где что-то есть.
+      const lv = [3, 2, 1].find(x => (col.meal[x] || 0) > 1e-9) || 1, m = COL.DOME_MEAL[lv];
+      const f = Math.min(col.meal[lv] || 0, m.food), w = Math.min(col.stock.water || 0, m.water);
+      if (f <= 1e-9 && w <= 1e-9) { starve++; dead += d.n; continue; } // ничего — купол вымирает
+      col.meal[lv] -= f; col.stock.water -= w; part++;
+      dPop -= 1;                                                        // часть — минус 1 за такт
+    }
+    if (dead > 0) {
+      col.pop = Math.max(0, col.pop - dead);
+      note(col, 'Голод: вымерло куполов ' + starve + ' (' + dead + ' жит.), население ' + col.pop);
+    }
+    // Дробная часть роста копится; рост — только пока есть свободные места (ДОПУЩЕНИЕ: полные
+    // купола не растут, ТЗ §5.6 — вопрос пользователю открыт).
+    col.grow = (col.grow || 0) + dPop;
+    if (col.pop >= slots && col.grow > 0) col.grow = 0;
+    if (col.pop > slots) { col.pop--; note(col, 'Нет жилья: население ' + col.pop); }   // купол разобран
+    while (col.grow >= 1 && col.pop < slots) { col.grow -= 1; col.pop++; }
+    while (col.grow <= -1 && col.pop > 0) { col.grow += 1; col.pop--; }
+    if (col.pop <= 0) col.grow = Math.max(0, col.grow);
+    if (col.grow >= 1) col.grow = 0;                                   // упёрлись в места
+    col.domes = { slots, domes: load.length, lived: lived.length, fed, part, starve, Q, grow1, farm, eat };
+  }
+  // Сводка куполов для интерфейса и проверок (без изменения колонии): места, Q и рост сытого купола.
+  function domeRates(col, surf) {
+    const load = domeLoad(col), Q = birthEnv(col, surf).all;
+    return { slots: load.reduce((a, d) => a + d.cap, 0), domes: load.length, lived: load.filter(d => d.n > 0).length,
+      Q, grow1: Math.max(-1, Math.min(1, 2 * Q - 1)) };
   }
   // Множители рождаемости по условиям планеты с поправкой колонии на токсичность (raceFactors).
   function birthEnv(col, surf) {
@@ -1255,7 +1266,6 @@ const Colony = (() => {
       if (B.h2) def.e += h2Of(b) * COL.UPKEEP_EVERY * NEED_HOURS;
       if (b.kind === 'mfarm') def.e += COL.MFARM_H2 * b.lvl * COL.UPKEEP_EVERY * NEED_HOURS;
     }
-    def.b += (col.pop || 0) * COL.FOOD_PER_POP * COL.UPKEEP_EVERY * NEED_HOURS / COL.FOOD_YIELD.microbiota;   // в единицах микробиоты
     for (const g in def) def[g] = Math.max(0, def[g] - inGroup(col, g));
     const t3 = !uniqPick(col);
     // МИССИЯ — КОСМОДРОМ: сырьё на улучшение производства, которого не хватает, — в путевой лист
@@ -1368,17 +1378,10 @@ const Colony = (() => {
       if (have(k) || skip[k]) continue;
       if (!add(k)) { skip[k] = true; note(col, 'Автостройка: на планете нет места или ресурса для «' + COL_BUILDING[k].name + '»'); }
     }
-    // 3. пища: фермы кормят меньше, чем едят жители (с запасом)
-    // Ферма из биомассы кормит 60, без биомассы (искусственная пища) — 10: на безжизненной планете
-    // ферм нужно вшестеро больше.
-    // МОЩНОСТЬ ФЕРМ БЕРЁМ ИЗМЕРЕННУЮ (col.foodCap из step) — сколько человек они кормят ИЗ ТОГО,
-    // ЧТО ЕСТЬ. Номинал (60 на ферму из биомассы, 10 на искусственной пище) врал в ту же сторону,
-    // что и номинал майнинг-фермы: одна ферма «обещала» 60 человек и блокировала постройку второй,
-    // а кормила 21 — колония годами жила при сытости 0,54 и 3,5 смертях в сутки (ТЗ §8.30).
-    const edible = (col.stock.microbiota || 0) + (col.stock.flora || 0);   // битумы несъедобны
-    const farmNom = L.filter(b => b.kind === 'farm').reduce((a, b) => a + (edible * COL.FOOD_YIELD.microbiota > col.pop * COL.FOOD_PER_POP * COL.FOOD_KEEP ? COL.FARM_CAP : COL.FARM_ART_CAP) * b.lvl, 0);
-    const farmCap = col.foodCap == null ? farmNom : Math.min(farmNom, col.foodCap);
-    if (have('farm') && farmCap < col.pop * 1.5) add('farm', 'не хватает пищи');   // мощность — в людях
+    // 3. пища: купол ел не полный набор, а сырьё на пищу есть — ещё ферма (ТЗ §5.6).
+    const D = col.domes;
+    const foodRaw = (col.stock.water || 0) >= 1 && ((col.stock.regolith || 0) >= 1 || (col.stock.biomass || 0) >= 1);
+    if (have('farm') && D && D.part + D.starve > 0 && D.farm.made >= D.farm.ops - 1 && foodRaw) add('farm', 'купола недоедают');
     // 3б. ещё майнинг-ферма: есть лишний водород, которым её кормить, и свободный житель.
     // Доход колонии упирается в ДОБЫЧУ ВОДОРОДА, а не в число ферм, — поэтому условие по водороду,
     // а не «жителей больше, чем окупает крипта» (ТЗ §8.30).
@@ -1386,22 +1389,11 @@ const Colony = (() => {
       add('mfarm', 'есть лишний водород на ещё одну ферму');
     // 3в. токсичность: если от неё уже страдает биомасса — очистные сооружения
     if (!supply) { const e = ecology(col, surf); if (e.tox >= 30 && (have('mine_b') || have('farm'))) add('eco', 'токсичность ' + e.tox); }
-    // 4. население: купол полон, никто не голодает → новый купол. Только когда майнинг-ферма уже
-    //    стоит: купол тоже просит планетарную единицу, и раньше он съедал её у фермы.
-    // Купол — когда занято 80 % мест: рождениям нужно свободное жильё (popRates: × свободная доля).
-    // ГРАНИЦА РОСТА НАСЕЛЕНИЯ — ПО ФАКТИЧЕСКОЙ МОЩНОСТИ ФЕРМ (ТЗ §8.30). Раньше условием был
-    // ОСТАТОК пищи на складе (col.food ≥ pop): остаток бывает и при фермах, которые не кормят
-    // нынешних жителей, — колония ставила купол, население росло выше ёмкости K и постоянно
-    // умирало от голода (в прогоне сытость 0,53–0,68 и 3 смерти в сутки при живой колонии).
-    // col.foodCap — скольких человек фермы кормят ИЗ ТОГО, ЧТО ЕСТЬ (считает step).
-    const K = col.popRates ? col.popRates.K : domeCap(col);
-    // Считаем не нынешних едоков, а тех, кого впустит НОВЫЙ купол: иначе население тут же
-    // дорождается до его мест и начинает голодать (в прогоне доходило до 66 человек на фермы,
-    // кормящие 70, при сытости 0,3 и смертях 6 в сутки).
-    const FOOD_MARGIN = 1.2;   // ДОПУЩЕНИЕ: растём, пока фермы кормят на 20 % больше едоков
-    const willHouse = domeCap(col) + COL.DOME_CAP;
-    const fed = col.foodCap == null || col.foodCap >= willHouse * COL.FOOD_PER_POP * FOOD_MARGIN;
-    if (!supply && have('dome') && have('mfarm') && col.pop >= 0.8 * K && fed) add('dome', 'жильё на исходе — растим население');
+    // 4. население: купола почти полны, все сыты и население растёт (рост сытого купола > 0) — новый купол.
+    //    Только когда майнинг-ферма уже стоит: купол тоже просит планетарную единицу.
+    const slotsNow = domeCap(col);
+    if (!supply && have('dome') && have('mfarm') && D && D.lived > 0 && D.fed === D.lived && D.grow1 > 0
+      && col.pop >= 0.8 * slotsNow) add('dome', 'жильё на исходе — растим население');
     // 5. раз в сутки — шахты там, где просело
     if (col.t % COL.DAY_TICKS === 0) {
       if (!uniqPick(col)) {
@@ -1621,9 +1613,7 @@ const Colony = (() => {
   // Сколько сырья группы g колония может отдать, не тронув бронь содержания и пищи.
   function spareOf(col, g) {
     const keep = upReserve(col, g)
-      + (g === 'e' ? h2Reserve(col) : 0)
-      + (g === 'b' ? (col.pop || 0) * COL.FOOD_PER_POP * COL.DAY_TICKS / COL.FOOD_YIELD.microbiota : 0)
-      + (g === 's' ? (col.pop || 0) * COL.FOOD_PER_POP * COL.DAY_TICKS / COL.FOOD_YIELD.silicates : 0);
+      + (g === 'e' ? h2Reserve(col) : 0);   // пища куполов — из нового сырья, вне старых групп
     return Math.max(0, inGroup(col, g) - keep);
   }
   // Чего базе не хватает: группы с нулевым или слабым притоком — по нуждам (needs) и по складу.
@@ -1664,7 +1654,6 @@ const Colony = (() => {
       perHourE += (B.h2 || 0) * COL.UPKEEP_EVERY;
     }
     perHourE += (COL_BUILDING.mine_e.h2 || 0) * COL.UPKEEP_EVERY;   // своя энергошахта тоже ест
-    perHourS += SUB.PAX * COL.FOOD_PER_POP * COL.UPKEEP_EVERY / COL.FOOD_YIELD.silicates;  // пища
     const mineS = (COL_BUILDING.mine_s.cost.s || 0) + (COL_BUILDING.mine_e.cost.s || 0);
     const wantS = mineS + perHourS * SUB_HOURS, wantE = perHourE * SUB_HOURS;
     const hold = opts.hold || (wantS + wantE);
@@ -1770,9 +1759,6 @@ const Colony = (() => {
       if (B.up) per[B.upkeep] = (per[B.upkeep] || 0) + (B.up || 0) * b.lvl;
       if (h2Of(b) > 0) per.e = (per.e || 0) + h2Of(b) * COL.UPKEEP_EVERY;
     }
-    const bio = inGroup(sub, 'b');
-    if (bio < (sub.pop || 0) * COL.FOOD_PER_POP * COL.DAY_TICKS / COL.FOOD_YIELD.microbiota)
-      per.s = (per.s || 0) + (sub.pop || 0) * COL.FOOD_PER_POP * COL.UPKEEP_EVERY / COL.FOOD_YIELD.silicates;
     return per;
   }
   // ЗАПРОС: сперва ВЫЖИТЬ (содержание на SUB_HOURS вперёд), потом ДОЙТИ ДО АВТОНОМНОСТИ (цена
@@ -1875,10 +1861,10 @@ const Colony = (() => {
       stock: col.stock, food: col.food, crypto: col.crypto, pop: col.pop, uniq: col.uniq,
       popCap: domeCap(col), site: col.site,
       // граница роста (ТЗ §8.30): минимум работает всегда, рост — по фактическому доходу
-      vital: crew.vital, wage: crew.wage, income: col.income || 0, foodCap: col.foodCap };
+      vital: crew.vital, wage: crew.wage, income: col.income || 0, domes: col.domes, meal: col.meal };
   }
 
-  return { blank, advance, step, build, canBuild, summary, live, has, inGroup, spendIn, add, startKit, ecology, birthEnv, popRates, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
+  return { blank, advance, step, build, canBuild, summary, live, has, inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum,
     compKey, compName, compCost, compTotal,
     shipOutput, mineOutput, tickAt, note, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste,
@@ -2079,6 +2065,12 @@ const Ship = (() => {
     let n = 0, left = 0;
     for (const k of Object.keys(ship.cargo || {})) {
       if (k === 'food') continue; // пища идёт в запас колонии, а не в сырьё
+      if (/^meal\d$/.test(k)) {  // пища куполов — в их запас
+        const got = Math.min(ship.cargo[k], Colony.roomLeft(col));
+        col.meal = col.meal || { 1: 0, 2: 0, 3: 0 }; col.meal[k.slice(-1)] = (col.meal[k.slice(-1)] || 0) + got; n += got;
+        if (got < ship.cargo[k]) { ship.cargo[k] -= got; left += ship.cargo[k]; } else delete ship.cargo[k];
+        continue;
+      }
       const isComp = !RAW_ALL.some(r => r.key === k);
       const room = Colony.roomLeft(col);
       const got = isComp ? Math.min(ship.cargo[k], room / Colony.volOf(k)) : Colony.store(col, k, ship.cargo[k]);
@@ -2108,17 +2100,19 @@ const Ship = (() => {
     for (const k in col.comp || {}) if (col.comp[k] > 0.5)
       out.push({ key: k, name: Colony.compName(k.slice(0, -1), +k.slice(-1)), qty: col.comp[k] });
     if (col.food > 0.5) out.push({ key: 'food', name: 'Пища', qty: col.food });
+    for (const l of [1, 2, 3]) if (((col.meal || {})[l] || 0) > 0.5) out.push({ key: 'meal' + l, name: 'Пища ' + l + ' ур.', qty: col.meal[l] });
     return out;
   }
   const takeFromColony = (col, key, q) => {
     if (key === 'food') { col.food -= q; return; }
+    if (/^meal\d$/.test(key)) { col.meal[key.slice(-1)] -= q; return; }
     if (col.stock[key] != null) { col.stock[key] -= q; return; }
     col.comp[key] -= q;
   };
   // Склад → трюм: сколько влезет в трюм и сколько есть на складе.
   function load(tbl, ship, col, key, qty) {
     const st = stats(tbl, ship);
-    const have = key === 'food' ? col.food : (col.stock[key] != null ? col.stock[key] : (col.comp || {})[key] || 0);
+    const have = key === 'food' ? col.food : /^meal\d$/.test(key) ? ((col.meal || {})[key.slice(-1)] || 0) : (col.stock[key] != null ? col.stock[key] : (col.comp || {})[key] || 0);
     const q = Math.min(qty, have, cargoFree(tbl, ship, st) / Colony.volOf(key));   // место в трюме — объём
     if (q <= 0) return 0;
     takeFromColony(col, key, q);
@@ -2156,9 +2150,18 @@ const Ship = (() => {
     const need = Math.max(0, cap - lifeLeft(tbl, ship, st));
     // Пищу колонии корабль берёт только сверх её запаса (FOOD_KEEP тактов на жителя): ноль пищи на
     // складе — мгновенная гибель колонии (ТЗ §8.21), шаттл не должен её устраивать.
-    const spare = Math.max(0, col.food - (col.pop || 0) * COL.FOOD_PER_POP * COL.FOOD_KEEP);
-    const got = Math.min(need, spare);
-    col.food -= got; ship.food = lifeLeft(tbl, ship, st) + got;
+    // ПЕРЕХОДНОЕ (План §0): экипаж ещё ест «пищу» 1 штука за такт на человека. Колония отдаёт старую
+    // пищу (col.food), затем пищу куполов 1 к 1 начиная с 1 уровня — только сверх запаса куполов
+    // на FOOD_KEEP тактов.
+    let got = Math.min(need, col.food || 0);
+    col.food -= got;
+    const M = col.meal || {}, lived = Colony.domeLoad(col).filter(d => d.n > 0).length;
+    for (const l of [1, 2, 3]) {
+      const keep = lived * COL.FOOD_KEEP * COL.DOME_MEAL[l].food;
+      const take = Math.min(need - got, Math.max(0, (M[l] || 0) - keep));
+      if (take > 0) { M[l] -= take; got += take; }
+    }
+    ship.food = lifeLeft(tbl, ship, st) + got;
     col.shipFood = Math.max(0, need - got);     // недостачу фермы колонии наработают к следующему вылету
     return got;
   }
@@ -2324,7 +2327,8 @@ const Habitat = (() => {
   function status(planet, gstar, gal, tox) {
     if (!solid(planet)) return { solid: false };
     const env = planetEnv(planet, gstar), k = raceFactors(env, tox);
-    return { solid: true, env, k, cls: classOf(k), perDome: Math.round(COL.DOME_CAP * Math.min(1, k.all) * 10) / 10,
+    return { solid: true, env, k, cls: classOf(k), grow1: Math.max(-1, Math.min(1, 2 * k.all - 1)),   // рост сытого купола за такт (ТЗ §5.6)
+     
       pct: gal ? Math.round(k.all / average(gal) * 100) : null };
   }
   function html(planet, gstar, gal, tox) {
@@ -2335,7 +2339,7 @@ const Habitat = (() => {
       (k <= 0 ? ' · смертельно' : ' · ×' + f(k)) + '</b></div>';
     return '<div class="hab"><span>Для заселения</span><b style="color:' + COLORS[s.cls[1]] + '">' + s.cls[0] +
       (s.pct != null ? ' · ' + s.pct + ' % от среднего' : '') + '</b></div>' +
-      '<div class="hab"><span>Жителей на купол</span><b style="color:' + COLORS[s.cls[1]] + '">' + String(s.perDome).replace('.', ',') + ' из ' + COL.DOME_CAP + '</b></div>' +
+      '<div class="hab"><span>Рост сытого купола</span><b style="color:' + COLORS[s.cls[1]] + '">' + (s.grow1 >= 0 ? '+' : '−') + Math.abs(s.grow1).toFixed(2).replace('.', ',') + ' за такт</b></div>' +
       row('Токсичность', (tox != null ? tox : s.env.toxicity) + ' / 100', s.k.tox) +
       row('Радиация', s.env.radiation + ' / 100', s.k.rad) +
       row('Температура', Math.round(s.env.tempK) + ' K', s.k.temp) +
