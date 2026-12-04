@@ -116,10 +116,8 @@
   }
 
   // ---------- Интерфейс ----------
-  // На гексе показываем не концентрацию, а ДОБЫЧУ ЗА 10 МИНУТ — столько возьмёт с него шахта
-  // 1 уровня за один такт (ТЗ §8.7: 10 × уровень × содержание). Корабль берёт вдвое меньше.
-  // Решение пользователя: «в гексах сразу отражай добычу за 10 минут».
-  const f2 = v => Math.round(v * COL.MINE_K).toLocaleString('ru');
+  // На гексе — число сырья (1…90 из 100); добыча за такт равна ему (ТЗ §5.2).
+  const f2 = v => Math.round(v).toLocaleString('ru');
   function renderHud() {
     const T = PLANET_TYPES[planet.type], e = surf.env;
     $('h-name').textContent = planet.name;
@@ -128,7 +126,7 @@
       + (lowOrbit ? ' · корабль на низкой орбите' : '');
     $('h-env').textContent = lowOrbit
       ? `Верхние слои атмосферы · твёрдой поверхности нет · ${planet.tempK} K`
-      : `Вода ${Math.round(e.water * 100)}% · атмосфера ${e.atmo ? 'есть' : 'нет'} · жизнь: ${LIFE_STATES[planet.life].name.toLowerCase()} · ${planet.tempK} K`;
+      : `${surf.hexes.some(h => h.type === 'water') ? 'Моря водные' : surf.hexes.some(h => h.type === 'hsea') ? 'Моря водородные' : 'Морей нет'} · атмосфера ${e.atmo ? 'есть' : 'нет'} · жизнь: ${LIFE_STATES[planet.life].name.toLowerCase()} · ${planet.tempK} K`;
     $('h-bh').hidden = !gstar.bh;
     if (gstar.bh) $('h-bh').textContent = `Донор чёрной дыры · индекс ${String(gstar.bh.index).replace('.', ',')} — мир нестабилен`;
   }
@@ -156,7 +154,9 @@
       $('c-swatch').style.background = ST.color;
       $('c-name').textContent = ST.name;
       $('c-type').textContent = `Гекс ${h.q}, ${h.r}` + (h.crater ? ' · кратеры' : '') + (h.fresh ? ' · пресная вода' : '') + (h.deposits ? ' · месторождение' : '');
-      $('c-body').innerHTML = resRows(h.res, h.deposits) + '<div class="note">Добыча за 10 минут: столько возьмёт шахта 1 уровня, корабль — вдвое меньше. ◆ — месторождение.</div>';
+      $('c-body').innerHTML = resRows(h.res, h.deposits) +
+        `<div class="rr"><span class="rn">${planet.type === 'gas' ? 'Примеси' : 'Пустая порода'}</span><span></span><span class="rv">${h.waste}</span></div>` +
+        '<div class="note">Гекс вмещает 100: сырьё и пустая порода. Добыча за такт (10 минут) — столько, сколько лежит на гексе. ◆ — месторождение.</div>';
     } else {
       const T = PLANET_TYPES[planet.type];
       const total = {};
@@ -168,7 +168,7 @@
       const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
       const tox = col && typeof Colony !== 'undefined' ? Colony.ecology(col, surf).tox : null;
       const hab = typeof Habitat !== 'undefined' ? '<div class="habbox">' + Habitat.html(planet, gstar, World.galaxy(), tox) + '</div>' : '';
-      $('c-body').innerHTML = hab + resRows(total) + '<div class="note">Сумма по всей планете в тех же единицах — добыча за 10 минут. Выберите гекс — покажутся его ресурсы.</div>';
+      $('c-body').innerHTML = hab + resRows(total) + '<div class="note">Сумма по всем гексам планеты — столько дали бы за такт все гексы сразу. Выберите гекс — покажется его сырьё.</div>';
     }
   }
   $('c-close').onclick = () => { selected = null; renderCard(); };

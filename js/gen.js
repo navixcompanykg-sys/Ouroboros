@@ -76,7 +76,8 @@ function generateSystem(gstar) {
 
     // Состояние жизни: только там, где у типа планеты есть биомасса в базе.
     const habitable = type === 'rocky' && d > 0.8 && d < 1.4;
-    const hasBioBase = BIOMASS.some(k => PLANET_TYPES[type].base[RESOURCES.findIndex(r => r.key === k)] > 0);
+    // Бросок жизни — по старой таблице (RESOURCES_OLD): условие менять нельзя, иначе сдвинется мир.
+    const hasBioBase = BIOMASS.some(k => PLANET_TYPES[type].base[RESOURCES_OLD.findIndex(r => r.key === k)] > 0);
     let life = 'none';
     if (hasBioBase) {
       const w = LIFE_CHANCE[habitable ? 'habitable' : type];
@@ -235,7 +236,7 @@ const ZONE_GAIN = 1;
 const ZONE_POINTS = GALAXY_ZONES
   .map(z => ({ r: GALAXY_RADIUS_KPC * (GALAXY_ZONES.length - z.n + 0.5) / GALAXY_ZONES.length, mult: z.mult }))
   .sort((a, b) => a.r - b.r); // от центра к краю
-const ZONE_MEAN = RESOURCES.map((r, i) => ZONE_POINTS.reduce((a, p) => a + p.mult[i], 0) / ZONE_POINTS.length);
+const ZONE_MEAN = RESOURCES_OLD.map((r, i) => ZONE_POINTS.reduce((a, p) => a + p.mult[i], 0) / ZONE_POINTS.length);
 
 function zoneMultAt(rKpc, i) {
   const P = ZONE_POINTS;
@@ -254,9 +255,11 @@ function zoneMultAt(rKpc, i) {
 
 // rKpc — расстояние звезды от центра галактики. Если не передано (инструменты, что считают по
 // сочетаниям зон), берётся ступенчатый множитель зоны, как раньше.
+// УСТАРЕЛО: состав по старой таблице 12 ресурсов. Ресурсы на гексах из него больше не берутся
+// (surface.js, RES_DIST); его ещё читают радиация планеты (изотопы) и экономика колонии (флора).
 function composition(typeKey, starType, zone, lifeKey, bhIndex = 0, rKpc = null) {
   const T = PLANET_TYPES[typeKey], L = LIFE_STATES[lifeKey];
-  return RESOURCES.map((r, i) => {
+  return RESOURCES_OLD.map((r, i) => {
     const base = T.base[i], mod = starType.mod[i];
     const zm = rKpc == null ? zone.mult[i] : zoneMultAt(rKpc, i);
     const bi = BIOMASS.indexOf(r.key);

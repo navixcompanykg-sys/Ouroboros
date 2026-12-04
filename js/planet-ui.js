@@ -62,7 +62,7 @@ const PlanetUI = (() => {
   const shipName = s => (s.design || 'корабль') + ' #' + s.id;
   const n0 = v => Math.round(v).toLocaleString('ru');
   const resName = k => k === 'food' ? 'Пища'
-    : (RESOURCES.find(r => r.key === k) || {}).name
+    : (RAW_ALL.find(r => r.key === k) || {}).name
     || (MAT_TYPE[k.slice(0, -1)] ? Colony.compName(k.slice(0, -1), +k.slice(-1)) : k);
   const hrs = ticks => {
     const m = ticks * 10;

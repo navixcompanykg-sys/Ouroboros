@@ -1,87 +1,43 @@
-// Редкость ресурсов в галактике: средняя концентрация каждого из 12 ресурсов по ВСЕМ планетам
-// галактики #1 и её отношение к среднему по всем ресурсам. Числа нужны справочнику — игроку
-// важно знать, что он ищет: водород встречается всюду, антиматерия почти нигде.
+// Редкость сырья в галактике (ТЗ §5.2): прогоняет НАСТОЯЩИЙ генератор поверхности (surface.js,
+// RES_DIST из data.js) по всем планетам галактики #1 и печатает для каждого из 8 видов сырья:
+// сколько планет его имеют, сколько месторождений (гексов с ним) на такой планете, среднее на гексе
+// и запас в галактике относительно водорода (водород = 1, решение пользователя).
+// Цели пользователя по запасу: вода 0,4, криолёд 0,08, биомасса 0,02.
 //
-// Запуск: node tools/resource-stats.js [--write]
-//   --write вписывает в js/data.js ДВА блока:
-//     RESOURCE_STATS — средняя концентрация каждого ресурса на планету,
-//     RESOURCE_VALUE — относительная стоимость сырья, ОДНА формула на всё, как в v2
-//                      (server/economy.go recommendedPriceFromTotals):
-//                      цена = 5 × (запас самого частого ÷ запас этого), кратно 5.
-//   Оба блока генерируются здесь, вручную их не править: следующий прогон перезапишет.
-// Распределение планет по сочетаниям берётся из кэша tools/.hist-g1.json (см. tools/lib.js) —
-// он не зависит от таблицы ресурсов, но зависит от генератора: поменял генератор — удали кэш.
-const fs = require('fs');
-const path = require('path');
-const { ROOT, load, histogram } = require('./lib.js');
+// Запуск: node tools/resource-stats.js        (~5 с)
+// Своих чисел у инструмента нет — только счёт по тому, что выдал генератор.
+const { load } = require('./lib.js');
 
 const ctx = load();
-const { hist, planets } = histogram(ctx);
-
-// Сумма концентраций по всем планетам: ключ сочетания — тип планеты|звезда|зона|жизнь|индекс ЧД.
-const total = {};
-for (const r of ctx.RESOURCES) total[r.key] = 0;
-for (const key in hist) {
-  const [type, star, zone, life, bh] = key.split('|');
-  const starType = ctx.STAR_TYPES.find(s => s.key === star);
-  const comp = ctx.composition(type, starType, ctx.GALAXY_ZONES[+zone], life, +bh);
-  const n = hist[key];
-  for (const c of comp) total[c.key] += c.value * n;
+const t0 = Date.now();
+const keys = ctx.RESOURCES.map(r => r.key);
+const st = Object.fromEntries(keys.map(k => [k, { planets: 0, dep: 0, sum: 0, max: 0 }]));
+let planets = 0, hexes = 0, waste = 0, empty = 0, poor = 0, hsea = 0, ocean = 0, waterPlanets = 0;
+for (const star of ctx.generateGalaxy(1).stars) for (const p of ctx.generateSystem(star).planets) {
+  planets++;
+  const surf = ctx.generateSurface(p, star);
+  const per = {};
+  for (const h of surf.hexes) {
+    hexes++; waste += h.waste;
+    if (h.waste >= 100) empty++; else if (h.waste > 60) poor++;
+    if (h.type === 'hsea') hsea++;
+    for (const k in h.res) {
+      const o = st[k];
+      per[k] = 1; o.dep++; o.sum += h.res[k]; if (h.res[k] > o.max) o.max = h.res[k];
+    }
+  }
+  for (const k in per) st[k].planets++;
 }
-
-const avg = {};                                   // средняя концентрация на планету
-for (const r of ctx.RESOURCES) avg[r.key] = total[r.key] / planets;
-const mean = Object.values(avg).reduce((a, b) => a + b, 0) / ctx.RESOURCES.length;
-
-const f = (x, k = 2) => x.toLocaleString('ru-RU', { minimumFractionDigits: k, maximumFractionDigits: k });
+const ref = st.hydrogen.sum || 1;
+const f = (x, d = 1) => x.toLocaleString('ru-RU', { minimumFractionDigits: d, maximumFractionDigits: d });
 const pad = (s, n) => String(s).padEnd(n), padl = (s, n) => String(s).padStart(n);
-
-console.log('РЕДКОСТЬ РЕСУРСОВ (галактика #1, ' + planets.toLocaleString('ru-RU') + ' планет)');
-console.log(pad('ресурс', 26) + pad('группа', 16) + padl('средняя', 10) + padl('× среднего', 12) + padl('реже среднего в', 18));
-const rows = ctx.RESOURCES.map(r => ({ r, a: avg[r.key], rel: avg[r.key] / mean }))
-  .sort((a, b) => b.a - a.a);
-for (const { r, a, rel } of rows)
-  console.log(pad(r.name, 26) + pad(r.group, 16) + padl(f(a), 10) + padl(f(rel), 12) +
-    padl(rel >= 1 ? '—' : f(1 / rel, 1) + ' раза', 18));
-console.log('\nсреднее по всем ресурсам: ' + f(mean) + ' на планету');
-
-if (process.argv.includes('--write')) {
-  const file = path.join(ROOT, 'js', 'data.js');
-  let src = fs.readFileSync(file, 'utf8');
-  const crlf = src.includes('\r\n');
-  let s = src.split('\r\n').join('\n');
-  const body = ctx.RESOURCES.map(r =>
-    `  ${r.key}: { avg: ${+avg[r.key].toFixed(3)}, rel: ${+(avg[r.key] / mean).toFixed(3)} },`).join('\n');
-  const block = `// ЗАМЕР РЕДКОСТИ (tools/resource-stats.js, галактика #1, ${planets} планет): avg — средняя
-// концентрация ресурса на планету, rel — во сколько раз это больше среднего по всем ресурсам
-// (${+mean.toFixed(3)}). Пересчитывать после правок генератора или таблицы ресурсов.
-const RESOURCE_STATS = {
-${body}
-};`;
-  // ---------- относительная стоимость: универсальный эталон ----------
-  const maxAvg = Math.max(...ctx.RESOURCES.map(r => avg[r.key]));
-  const round5 = v => Math.max(5, Math.round(v / 5) * 5);
-  const value = {};
-  for (const r of ctx.RESOURCES) value[r.key] = round5(5 * maxAvg / (avg[r.key] || 1e-9));
-  const vBody = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]]
-    .map(row => '  ' + row.map(i => ctx.RESOURCES[i].key + ': ' + value[ctx.RESOURCES[i].key]).join(', ') + ',').join('\n');
-  const vBlock = `// ОТНОСИТЕЛЬНАЯ СТОИМОСТЬ СЫРЬЯ — универсальный эталон, ОДНА формула на все двенадцать, как
-// в v2 (server/economy.go recommendedPriceFromTotals): цена = 5 × (запас самого распространённого
-// ресурса ÷ запас этого), округлённо до пятёрки. Никаких отдельных игродизайнерских
-// коэффициентов: кого в галактике меньше — тот дороже. Водород выходит в 5 у.е. не потому, что
-// так назначено, а потому что он самый частый по факту генерации. Через эти условные единицы
-// сравнивается что угодно: сырьё, компонент, постройка, корабль.
-// Считается из RESOURCE_STATS — tools/resource-stats.js --write. Руками не править.
-const RESOURCE_VALUE = {
-${vBody}
-};`;
-
-  const both = block + '\n\n' + vBlock;
-  s = s.includes('const RESOURCE_STATS = {')
-    ? s.replace(/\/\/ ЗАМЕР РЕДКОСТИ[\s\S]*?const RESOURCE_STATS = \{[\s\S]*?\n\};(\s*\/\/ ОТНОСИТЕЛЬНАЯ СТОИМОСТЬ[\s\S]*?const RESOURCE_VALUE = \{[\s\S]*?\n\};)?/, both)
-    : s.replace(/const RARITY_RANK = \{/, both + '\n\nconst RARITY_RANK = {');
-  fs.writeFileSync(file, crlf ? s.split('\n').join('\r\n') : s);
-  console.log('\nЭТАЛОН СТОИМОСТИ (у.е. за единицу сырья):');
-  for (const r of ctx.RESOURCES) console.log('  ' + r.name.padEnd(26) + String(value[r.key]).padStart(5));
-  console.log('\nЗаписано в js/data.js: RESOURCE_STATS и RESOURCE_VALUE');
+console.log(`СЫРЬЁ НА ГЕКСАХ — галактика #1: ${planets} планет, ${hexes} гексов (${((Date.now() - t0) / 1000).toFixed(1)} с)`);
+console.log(pad('сырьё', 13) + padl('планет', 9) + padl('мест./план.', 13) + padl('ср. на гексе', 14) + padl('макс', 6) + padl('к водороду', 12));
+for (const r of ctx.RESOURCES) {
+  const o = st[r.key];
+  console.log(pad(r.name, 13) + padl(f(100 * o.planets / planets) + ' %', 9) +
+    padl(f(o.dep / Math.max(1, o.planets)), 13) + padl(f(o.sum / Math.max(1, o.dep)), 14) +
+    padl(o.max, 6) + padl(f(o.sum / ref, 3), 12));
 }
+console.log(`\nпустая порода в среднем ${f(waste / hexes)} на гекс; пустых гексов ${f(100 * empty / hexes)} %, ` +
+  `бедных (порода > 60) ${f(100 * poor / hexes)} %; водородных морей ${hsea} гексов`);

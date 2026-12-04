@@ -10,7 +10,9 @@
 const COL = {
   TICK_MS: 10 * 60 * 1000,
 
-  MINE_K: 10,            // шахта: 10 × содержание гекса за такт × бонус уровня (ТЗ §8.7)
+  // ДОБЫЧА ЗА ТАКТ = ЧИСЛО НА ГЕКСЕ (решение пользователя 2026-12-04, ТЗ §5.2: «за такт дается столько,
+  // сколько на гексе число»). Было 10 × содержание при старой раскладке; новая сама задаёт 1…90 на гекс.
+  MINE_K: 1,             // шахта: содержание гекса за такт × бонус уровня
   // УРОВНИ ШАХТЫ (решение пользователя 2026-11-28): «улучшение шахт за компоненты 2 и 3 уровня, три
   // уровня; добычу 2 уровень увеличивает на 20 %, третий — на 30 % от базы; по цене — в 3 и в 5 раз
   // дороже обычной шахты (позже поднято до ×5 и ×8); содержание для 2 и 3 уровня — в компонентах». Энергия (водород) — по
@@ -19,7 +21,7 @@ const COL = {
   // Энергия шахты по уровням: ×1,5 и ×2 (пользователь сперва сказал ×2 и ×3 — не окупалось в 68 % случаев,
   // снизил: «слишком много неокупаемых — снизим рост потребления энергии до ×1,5 и ×2»).
   MINE_H2: { 1: 1, 2: 1.5, 3: 2 },
-  SHIP_MINE_K: 5,        // корабль ВДВОЕ слабее шахты 1 уровня (решение пользователя), зато берёт
+  SHIP_MINE_K: 0.5,      // корабль ВДВОЕ слабее шахты 1 уровня (решение пользователя), зато берёт
                          // все ресурсы гекса сразу и может привезти то, чего колонии не хватает
 
   H2_TICK: 100,          // ЭНЕРГИЯ: столько водорода (или его эквивалента) ест шахта за такт.
@@ -457,13 +459,13 @@ const Colony = (() => {
   const FOOD_MASS = 1;         // ДОПУЩЕНИЕ: пища лёгкая, как водород
   function massOf(key) {
     if (key === 'food') return FOOD_MASS;
-    const r = RESOURCES.find(x => x.key === key);
+    const r = RAW_ALL.find(x => x.key === key);
     if (r) return r.mass;
     return compMass[key] || 1;
   }
   const massSum = store => Object.keys(store || {}).reduce((a, k) => a + store[k] * massOf(k), 0);
   function volOf(key) {
-    if (key === 'food' || RESOURCES.some(x => x.key === key)) return 1;
+    if (key === 'food' || RAW_ALL.some(x => x.key === key)) return 1;
     const tier = +String(key).slice(-1);
     return CRAFT[tier - 1] ? CRAFT[tier - 1].need.reduce((a, n) => a + n, 0) : 1;
   }
@@ -538,7 +540,7 @@ const Colony = (() => {
 
   function store(col, key, qty) {
     let q = Math.min(qty, roomLeft(col) / volOf(key));   // место считается ОБЪЁМОМ
-    if (q < qty - 1e-9 && RESOURCES.some(r => r.key === key)) {
+    if (q < qty - 1e-9 && RAW_ALL.some(r => r.key === key)) {
       // Выбрасываем только то, чего на складе БОЛЬШЕ, чем станет привезённого: склад
       // выравнивается, а не меняет одну гору на другую.
       const bar = (col.stock[key] || 0) * volOf(key) + (qty - q) * volOf(key);
@@ -1446,7 +1448,7 @@ const Colony = (() => {
           const h = surf.hexes.filter(x => (x.res[k] || 0) > 0 && hexCells(col, x) + B.cells <= HEX_CELLS
             && !col.buildings.some(b => !b.dead && b.q === x.q && b.r === x.r && b.kind === kind))
             .sort((a, b) => b.res[k] - a.res[k])[0];
-          if (h) cands.push({ kind, hex: h, why: 'миссия: ' + (RESOURCES.find(r => r.key === k) || { name: k }).name.toLowerCase() + ' на улучшение производства' });
+          if (h) cands.push({ kind, hex: h, why: 'миссия: ' + (RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase() + ' на улучшение производства' });
         }
       }
     }
@@ -1517,7 +1519,7 @@ const Colony = (() => {
     if (col.site) return 'уже идёт стройка: ' + COL_BUILDING[col.site.kind].name;
     for (const m in U.comp || {}) if (((col.comp || {})[m + U.tier] || 0) < U.comp[m]) return 'мало компонентов: ' + compName(m, U.tier).toLowerCase();
     for (const k in U.raw || {}) if ((col.stock[k] || 0) < U.raw[k]) {
-      const r = RESOURCES.find(x => x.key === k);
+      const r = RAW_ALL.find(x => x.key === k);
       return 'мало сырья: ' + (r ? r.name.toLowerCase() : k) + ' ' + Math.floor(col.stock[k] || 0) + ' из ' + U.raw[k];
     }
     return null;
@@ -1553,7 +1555,7 @@ const Colony = (() => {
     if (withShip(col, ship, 'b') < (B.cost.b || 0)) return 'мало биомассы';
     for (const k in B.cost.raw || {}) {
       const have = (col.stock[k] || 0) + (ship ? ((ship.cargo || {})[k] || 0) : 0);
-      if (have < B.cost.raw[k]) return 'мало: ' + ((RESOURCES.find(r => r.key === k) || { name: k }).name.toLowerCase()) + ' ' + Math.floor(have) + ' из ' + B.cost.raw[k];
+      if (have < B.cost.raw[k]) return 'мало: ' + ((RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase()) + ' ' + Math.floor(have) + ' из ' + B.cost.raw[k];
     }
     if (col.uniq < (B.cost.uniq || 0)) return 'нужна планетарная единица';
     const tier = B.compTier || 1;
@@ -2077,7 +2079,7 @@ const Ship = (() => {
     let n = 0, left = 0;
     for (const k of Object.keys(ship.cargo || {})) {
       if (k === 'food') continue; // пища идёт в запас колонии, а не в сырьё
-      const isComp = !RESOURCES.some(r => r.key === k);
+      const isComp = !RAW_ALL.some(r => r.key === k);
       const room = Colony.roomLeft(col);
       const got = isComp ? Math.min(ship.cargo[k], room / Colony.volOf(k)) : Colony.store(col, k, ship.cargo[k]);
       if (isComp && got > 0) { col.comp = col.comp || {}; col.comp[k] = (col.comp[k] || 0) + got; }
@@ -2091,7 +2093,7 @@ const Ship = (() => {
     }
     let thrown = 0;
     if (dump && left > 0) for (const k of Object.keys(ship.cargo || {})) {
-      if (!RESOURCES.some(r => r.key === k)) continue;   // компоненты и пищу не выбрасываем
+      if (!RAW_ALL.some(r => r.key === k)) continue;   // компоненты и пищу не выбрасываем
       Colony.waste(col, k, ship.cargo[k]); thrown += ship.cargo[k]; delete ship.cargo[k];
     }
     if (n > 0 || thrown > 0) Colony.note(col, 'Корабль выгрузил ' + Math.round(n) + ' ед.'
@@ -2102,7 +2104,7 @@ const Ship = (() => {
   // 'struct1', 'compute2' и т. д., пищи — 'food'; по нему же добро кладётся в трюм.
   function colonyGoods(col) {
     const out = [];
-    for (const r of RESOURCES) if ((col.stock[r.key] || 0) > 0.5) out.push({ key: r.key, name: r.name, qty: col.stock[r.key] });
+    for (const r of RAW_ALL) if ((col.stock[r.key] || 0) > 0.5) out.push({ key: r.key, name: r.name, qty: col.stock[r.key] });
     for (const k in col.comp || {}) if (col.comp[k] > 0.5)
       out.push({ key: k, name: Colony.compName(k.slice(0, -1), +k.slice(-1)), qty: col.comp[k] });
     if (col.food > 0.5) out.push({ key: 'food', name: 'Пища', qty: col.food });

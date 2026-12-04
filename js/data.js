@@ -5,10 +5,62 @@
 // лесенка редкости 1/ранг², сумма ≤ 100 во всех сочетаниях). Исходник — tools/sheet-original.json.
 // Google-таблицу нужно обновить этими же числами (блок для вставки — tools/sheet-paste.tsv).
 // Здесь только данные — никакой логики, чтобы их было легко править.
-// Все массивы по ресурсам идут в порядке RESOURCES.
+// Массивы по ресурсам в PLANET_TYPES.base, STAR_TYPES.mod, GALAXY_ZONES.mult, BH_EFFECT — в порядке RESOURCES_OLD (устарело).
 
-// 12 видов сырья: 4 группы × 3 ступени. mass — относительная масса на единый объём (1…10).
+// СЫРЬЁ — 8 ВИДОВ (решение пользователя 2026-12-04, ТЗ §5). Заменили прежние 12 (4 группы × 3 ступени).
+// mass — относительная масса на единицу объёма (1…10): ДОПУЩЕНИЕ, пользователь чисел не давал.
+// Где лежит каждое и сколько — RES_DIST ниже, раскладка по гексам — surface.js distributeHexResources.
 const RESOURCES = [
+  { key: 'hydrogen',   name: 'Водород',     mass: 1 },
+  { key: 'regolith',   name: 'Реголит',     mass: 4 },
+  { key: 'water',      name: 'Вода',        mass: 2 },
+  { key: 'cryo',       name: 'Криолёд',     mass: 2 },
+  { key: 'biomass',    name: 'Биомасса',    mass: 3 },
+  { key: 'osmirid',    name: 'Осмирид',     mass: 10 },
+  { key: 'rhodium',    name: 'Родий',       mass: 8 },
+  { key: 'antimatter', name: 'Антиматерия', mass: 9 },  // на планетах нет — только в аномальных зонах космоса
+];
+
+// РАСКЛАДКА СЫРЬЯ ПО ГЕКСАМ (ТЗ §5.2, утверждено пользователем 2026-12-04). Вместо «состав планеты,
+// поделённый на гексы» — ВЕРОЯТНОСТЬ ресурса на гексе: тип планеты × местность × зона галактики,
+// бросок своим rng от seed планеты. Количество — случайное в интервале ресурса; гекс вмещает 100:
+// пустая порода (у газового — примеси) 10…60, остальное делят ресурсы гекса. Добыча за такт = число
+// на гексе. Числа подобраны прогоном на галактике #1 под цели пользователя (запас к водороду:
+// вода 0,4, криолёд 0,08, биомасса 0,02) — проверка: node tools/resource-stats.js.
+//   planet — вероятность по типу планеты; gate — сначала бросок «есть ли ресурс на планете вообще»;
+//   terr — множитель по местности (_ — прочие); range — интервал по местности (_ — прочие);
+//   zone — множитель вероятности по зоне 1 (край) … 5 (центр); north — только северная треть карты;
+//   pick — не вероятность по гексам, а 1…N месторождений в случайных гексах.
+const ZONE_DENSE = [0.6, 0.8, 1, 1.2, 1.4];   // к центру больше: осмирид, родий
+const ZONE_COLD  = [1.2, 1.1, 1, 0.9, 0.8];   // к краю больше: вода, криолёд, биомасса
+const RES_DIST = {
+  regolith: { planet: { rocky: 1, cold: 1, hot: 1, core: 1, asteroid: 1 }, terr: { water: 0, hsea: 0, _: 1 },
+    range: { mountains: [50, 80], hills: [40, 60], wasteland: [30, 50], desert: [25, 45], steppe: [20, 40],
+      forest: [10, 30], jungle: [10, 30], icecap: [10, 20], _: [30, 50] },
+    withOsmirid: [10, 30] },                   // на гексе с осмиридом реголита меньше — «Да, уменьшить»
+  hydrogen: { planet: { gas: 0.9, hot: 0.3, rocky: 0.12, cold: 0.12, asteroid: 0.15, core: 0.05 },
+    terr: { hsea: 8, _: 1 },                   // водородное море: 0,12 × 8 ≈ 96 %
+    range: { clouds: [40, 80], belt: [30, 70], storm: [50, 90], hsea: [30, 70], _: [5, 30] } },
+  water: { planet: { rocky: 1, cold: 1, asteroid: 1, hot: 1 }, zone: ZONE_COLD,
+    gate: { rocky: 0.5, cold: 0.7, asteroid: 0.3, hot: 0.01 },   // живая планета — с водой всегда
+    terr: { water: 1, icecap: 1, _: 0.2 }, range: { water: [50, 80], icecap: [50, 80], _: [1, 20] },
+    ocean: 0.7,                                // скалистая с водой → океаническая: равнины — море
+    icyAsteroid: [20, 50] },                   // астероид с водой — ледяной: вода на каждом гексе
+  cryo: { planet: { cold: 1 }, zone: ZONE_COLD, north: true, range: { _: [20, 45] } },
+  osmirid: { planet: { hot: 1 }, zone: ZONE_DENSE, terr: { mountains: 0.3, hills: 0.1, _: 0 }, range: { _: [20, 60] }, deposit: true },
+  rhodium: { planet: { rocky: 1, cold: 1, hot: 1, core: 1, asteroid: 1 }, zone: ZONE_DENSE,
+    gate: { rocky: 0.07, cold: 0.07, hot: 0.07, core: 0.07, asteroid: 0.07 }, pick: [1, 2], range: { _: [10, 40] }, deposit: true },
+  biomass: { planet: { rocky: 1, cold: 1, hot: 1, gas: 1 }, zone: ZONE_COLD, lifeOnly: true,
+    terr: { jungle: 1, forest: 0.9, steppe: 0.6, water: 0.5, clouds: 0.15, belt: 0.15, _: 0.1 },
+    range: { water: [5, 20], _: [15, 50] } },
+};
+const HEX_CAP = 100, HEX_WASTE = [10, 60];
+
+// ===== УСТАРЕЛО: прежние 12 ресурсов (силикаты … битумы) =====
+// Ниже — таблицы старой схемы «состав планеты по таблице». Генерация мира и экраны ими больше не
+// пользуются; их ещё читает экономика колонии, производство и цены (colony.js, components.js,
+// prices.js, routes.js), которые переводятся на новое сырьё постепенно — список в docs/План.md.
+const RESOURCES_OLD = [
   { key: 'silicates',  name: 'Силикаты',               group: 'Структурные',     mass: 4 },
   { key: 'rareEarth',  name: 'Редкоземельные металлы', group: 'Структурные',     mass: 6 },
   { key: 'superdense', name: 'Сверхплотные минералы',  group: 'Структурные',     mass: 10 },
@@ -22,6 +74,10 @@ const RESOURCES = [
   { key: 'flora',      name: 'Дикая флора',            group: 'Биомасса',        mass: 3 },
   { key: 'bitumen',    name: 'Битумы',                 group: 'Биомасса',        mass: 7 },
 ];
+
+// Сырьё старое и новое вместе — для экономики на время перевода: отличить сырьё от компонента и найти
+// имя ключа, который лежит на складах сохранённых колоний и в ценах зданий (data/prices.json).
+const RAW_ALL = RESOURCES.concat(RESOURCES_OLD.filter(o => !RESOURCES.some(r => r.key === o.key)));
 
 const RESOURCE_GROUPS = ['Структурные', 'Вычисления', 'Энергоносители', 'Биомасса'];
 const BIOMASS = ['microbiota', 'flora', 'bitumen'];

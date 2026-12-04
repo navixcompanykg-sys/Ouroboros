@@ -133,7 +133,7 @@
     $('t-res').innerHTML = '<tr><th>Тип компонента</th><th>Уровень</th><th>Ресурс</th>' +
       '<th>Масса единицы</th><th>Встречаемость в галактике</th><th>Средняя концентрация</th></tr>' +
       MAT_TYPES.map(m => m.res.map((key, i) => {
-        const r = RESOURCES.find(x => x.key === key), st = RESOURCE_STATS && RESOURCE_STATS[key];
+        const r = RAW_ALL.find(x => x.key === key), st = RESOURCE_STATS && RESOURCE_STATS[key];
         return `<tr><td>${i === 0 ? m.name : ''}</td><td>${lvl[i]}</td><td>${r ? r.name : key}</td>` +
           `<td>${r ? r.mass : '—'}</td><td>${relText(rel(key))}</td><td>${st ? f(st.avg, 2) : '—'}</td></tr>`;
       }).join('')).join('');

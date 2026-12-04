@@ -142,7 +142,7 @@
   function renderHex() {
     const st = hexStats(+$('hex-n').value || 150);
     const K = COL.MINE_K; // в гексе показываем добычу за 10 минут
-    const rows = RESOURCES.map(r => {
+    const rows = RESOURCES_OLD.map(r => {
       const avg = (st.sum[r.key] || 0) / st.hexes, best = st.best(r.key);
       return `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]]}</td>` +
         `<td class="n">${n0(avg * K)}</td><td class="n">${n0(best * K)}</td>` +
@@ -224,10 +224,10 @@
 
   // ---------- эталон стоимости ----------
   function renderValue() {
-    const rows = RESOURCES.map(r => `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]]}</td>` +
+    const rows = RESOURCES_OLD.map(r => `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]]}</td>` +
       `<td class="n">${n0(RESOURCE_VALUE[r.key])}</td><td class="n">${RESOURCE_STATS[r.key].avg}</td></tr>`).join('');
     const comps = MAT_TYPES.map(m => `<tr><td>Компонент: ${m.name}</td><td class="g">1 уровень</td>` +
-      `<td class="n">${n0(compValue(m.key))}</td><td class="n g">3 × ${RESOURCES.find(r => r.key === m.res[0]).name.toLowerCase()}</td></tr>`).join('');
+      `<td class="n">${n0(compValue(m.key))}</td><td class="n g">3 × ${RESOURCES_OLD.find(r => r.key === m.res[0]).name.toLowerCase()}</td></tr>`).join('');
     $('val-body').innerHTML = rows + comps;
   }
 
@@ -288,7 +288,7 @@
       for (const [to, U] of list) {
         const comp = Object.keys(U.comp || {}).filter(m => U.comp[m] > 0)
           .map(m => n0(U.comp[m]) + ' ' + MAT_TYPE[m].name.toLowerCase() + ' ' + U.tier + ' ур.').join(', ');
-        const raw = Object.keys(U.raw || {}).map(k => n0(U.raw[k]) + ' ' + (RESOURCES.find(r => r.key === k) || { name: k }).name.toLowerCase()).join(', ');
+        const raw = Object.keys(U.raw || {}).map(k => n0(U.raw[k]) + ' ' + (RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase()).join(', ');
         // в штуках сырья: сырьё + сырьё внутри компонентов (CRAFT: 50 / 30 / 20)
         const units = Object.values(U.raw || {}).reduce((a, x) => a + x, 0)
           + Object.values(U.comp || {}).reduce((a, x) => a + x, 0) * CRAFT[(U.tier || 1) - 1].need.reduce((x, y) => x + y, 0);

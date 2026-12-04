@@ -7,6 +7,7 @@
   let sys, ship, simT = 0, selected = null;
   const cam = createViewport(cvs, {
     onTap: (x, y) => handleTap(x, y),
+    onHover: (x, y) => hoverPlanet(x, y),
     onPanStart: () => setFollow(false),
     minZoom: () => (Math.min(cam.W, cam.H) * 0.46) / sys.radius, // вся система в экран — дальше не отдаляем
     maxZoom: () => 40,
@@ -1155,7 +1156,7 @@
   }
 
   const planetScreenR = p => Math.max(p.type === 'asteroid' ? 2.5 : 4, p.r * cam.zoom);
-  function handleTap(sx, sy) {
+  function planetAt(sx, sy) {
     // Планета под пальцем — с запасом, чтобы маленькие легко попадались на телефоне.
     let best = null, bestD = Infinity;
     for (const p of sys.planets) {
@@ -1163,6 +1164,45 @@
       const d = Math.hypot(s.x - sx, s.y - sy);
       if (d < Math.max(planetScreenR(p) + 10, 22) && d < bestD) { best = p; bestD = d; }
     }
+    return best;
+  }
+  // СЫРЬЁ ПЛАНЕТЫ = СУММА ПО ЕЁ ГЕКСАМ (ТЗ §5.2, пользователь: «считаться она будет по сумме
+  // месторождений»). Поверхность пересоздаётся из seed — тот же generateSurface, что на экране планеты.
+  const totalsCache = new Map();
+  function planetTotals(p) {
+    if (totalsCache.has(p)) return totalsCache.get(p);
+    const surf = generateSurface(p, sys.gstar), sum = {};
+    for (const h of surf.hexes) for (const k in h.res) sum[k] = (sum[k] || 0) + h.res[k];
+    const out = { sum, hexes: surf.hexes.length };
+    totalsCache.set(p, out);
+    return out;
+  }
+  const fmtN = n => Math.round(n).toLocaleString('ru-RU');
+  function totalsRows(p) {
+    const { sum } = planetTotals(p);
+    const rows = RESOURCES.filter(r => sum[r.key]);
+    if (!rows.length) return '<div class="note">Сырья нет.</div>';
+    const mx = Math.max(...rows.map(r => sum[r.key]));
+    return rows.map(r => `<div class="rr"><span class="rn">${r.name}</span>` +
+      `<span class="rb"><i style="width:${sum[r.key] / mx * 100}%"></i></span><span class="rv">${fmtN(sum[r.key])}</span></div>`).join('');
+  }
+  // Наведение на планету — подсказка с суммой сырья (пользователь: «наведение на планету так же
+  // будет показывать сумму ресурсов того или иного типа»).
+  let hoverKey = null;
+  function hoverPlanet(sx, sy) {
+    const tip = $('tip'), p = planetAt(sx, sy);
+    if (!p) { tip.hidden = true; hoverKey = null; return; }
+    if (hoverKey !== p) {
+      hoverKey = p;
+      tip.innerHTML = `<b>${p.name}</b><div class="note">${PLANET_TYPES[p.type].name} · сырьё — сумма по гексам, столько же за такт со всех</div>` + totalsRows(p);
+    }
+    tip.hidden = false;
+    tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
+    tip.style.top = Math.min(sy + 16, cam.H - tip.offsetHeight - 8) + 'px';
+  }
+
+  function handleTap(sx, sy) {
+    const best = planetAt(sx, sy);
     if (best) {
       // Только выбор: как лететь — кнопками «Экономно»/«Быстро» в карточке (пользователь).
       selected = best;
@@ -1346,30 +1386,11 @@
     const res = $('c-res');
     res.hidden = !showScan;
     if (showScan) {
-      const comp = p.composition;
-      const total = Math.round(comp.reduce((s, x) => s + x.value, 0) * 10) / 10;
-      const fmt = n => String(n).replace('.', ',');
-      // Строка формулы: (база ± звезда) × зона [× жизнь] — раскрывается по нажатию на ресурс.
-      const formula = x => {
-        const sum = x.mod ? `(${x.base} ${x.mod > 0 ? '+' : '−'} ${Math.abs(x.mod)} звезда)` : `${x.base}`;
-        if (x.base === 0) return 'базы нет — ресурса нет';
-        return `база ${sum} × ${fmt(x.zoneMult)} зона` + (x.lifeMult !== null ? ` × ${fmt(x.lifeMult)} жизнь` : '') +
-          (x.bhMult !== null && x.bhMult !== 1 ? ` × ${fmt(Math.round(x.bhMult * 100) / 100)} чёрная дыра` : '');
-      };
+      const { hexes } = planetTotals(p);
       res.innerHTML =
         `<div class="note">${sys.star.type.name} · ${sys.zone.name} · жизнь: ${LIFE_STATES[p.life].name.toLowerCase()}</div>` +
-        RESOURCE_GROUPS.map(g => {
-          const rows = RESOURCES.map((r, i) => ({ r, x: comp[i] })).filter(o => o.r.group === g);
-          return `<div class="rg"><div class="rg-h">${g}</div>` + rows.map(({ r, x }) =>
-            `<div class="rr${x.value ? '' : ' zero'}"><span class="rn">${r.name}</span>` +
-            `<span class="rb"><i style="width:${Math.min(100, x.value * 2)}%"></i></span><span class="rv">${fmt(x.value)}</span>` +
-            `<div class="rf">${formula(x)}</div></div>`).join('') + '</div>';
-        }).join('') +
-        `<div class="rtot"><span>Итого ресурсов</span><b>${fmt(total)}</b></div>` +
-        (total > 100
-          ? `<div class="rtot warn"><span>Больше 100 — таблицу нужно поправить</span><b>+${fmt(Math.round((total - 100) * 10) / 10)}</b></div>`
-          : `<div class="rtot"><span>Пустая порода</span><b>${fmt(Math.round((100 - total) * 10) / 10)}</b></div>`) +
-        '<div class="note">Единиц массы на 100 единиц массы планеты. Нажмите на ресурс — покажется расчёт.</div>';
+        totalsRows(p) +
+        `<div class="note">Сумма по ${hexes} гексам планеты. Добыча за такт с гекса — столько, сколько на нём лежит; гекс вмещает 100, остальное — пустая порода.</div>`;
     }
   }
   $('c-res').addEventListener('click', e => {

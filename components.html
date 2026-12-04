@@ -272,7 +272,7 @@
   // ---------- Справка ----------
   $('t-mat').innerHTML = '<tr><th>Тип</th><th>1 уровень</th><th>2 уровень</th><th>3 уровень</th></tr>' +
     MAT_TYPES.map(m => `<tr><td>${m.name}</td>` +
-      m.res.map(k => { const r = RESOURCES.find(x => x.key === k); return `<td>${r ? r.name : k}</td>`; }).join('') + '</tr>').join('');
+      m.res.map(k => { const r = RAW_ALL.find(x => x.key === k); return `<td>${r ? r.name : k}</td>`; }).join('') + '</tr>').join('');
   $('t-craft').innerHTML = '<tr><th>Компонент</th><th>Сырьё 1 ур.</th><th>Сырьё 2 ур.</th><th>Сырьё 3 ур.</th></tr>' +
     CRAFT.map(c => `<tr><td>Компонент ${c.tier} уровня</td>` + c.need.map(n => `<td>${n || '—'}</td>`).join('') + '</tr>').join('');
   $('sec-d').textContent = `${f(SECTOR_UNITS / UNITS_PER_KPC, 1)} кпк ≈ ${f(SECTOR_UNITS / UNITS_PER_KPC * 3261.56)} св. лет`;
@@ -357,7 +357,7 @@
 
   // Энергоёмкость единицы топлива по трём уровням энергетического сырья.
   $('t-fuel').innerHTML = '<tr><th>Топливо</th><th>Уровень</th><th>Энергии за единицу</th></tr>' +
-    FUEL_RES.map((k, i) => { const r = RESOURCES.find(x => x.key === k);
+    FUEL_RES.map((k, i) => { const r = RAW_ALL.find(x => x.key === k);
       const v = (tbl.fuel || [])[i], e = v === null || v === undefined;
       return `<tr><td class="pname">${r ? r.name : k}</td><td>${i + 1} ур.</td>` +
         `<td style="width:120px"><input inputmode="decimal" data-tb="fuel" data-i="${i}"` +
@@ -421,7 +421,7 @@
       `<option value="${t}"${t === s.power ? ' selected' : ''}>Источники энергии: ${t} ур.</option>`).join('')}</select>` +
     `<select data-s="${i}" data-f="gun">${guns.map((g, j) =>
       `<option value="${g.key}"${j === 0 ? ' selected' : ''}>${g.name}</option>`).join('')}</select>` +
-    `<select data-s="${i}" data-f="fuel">${FUEL_RES.map((k, j) => { const r = RESOURCES.find(x => x.key === k);
+    `<select data-s="${i}" data-f="fuel">${FUEL_RES.map((k, j) => { const r = RAW_ALL.find(x => x.key === k);
       return `<option value="${j + 1}"${j + 1 === s.fuel ? ' selected' : ''}>Топливо: ${r ? r.name : k}</option>`; }).join('')}</select>` +
     `<div class="out" data-s="${i}"></div></div>`).join('');
 
