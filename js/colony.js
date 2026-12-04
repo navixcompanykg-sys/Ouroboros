@@ -24,7 +24,7 @@ const COL = {
   SHIP_MINE_K: 0.5,      // корабль ВДВОЕ слабее шахты 1 уровня (решение пользователя), зато берёт
                          // все ресурсы гекса сразу и может привезти то, чего колонии не хватает
 
-  H2_TICK: 100,          // ЭНЕРГИЯ: столько водорода (или его эквивалента) ест шахта за такт.
+  H2_TICK: 10,           // ЭНЕРГИЯ (новая экономика 2026-12-04: старые числа ÷ 10, ТЗ §5.8): столько водорода (или его эквивалента) ест шахта за такт.
                          // Решение пользователя: «потребление шахты порядка 100 водорода в
                          // 10 минут, такая же цена добычи и у шахтёра на корабле».
   // Во сколько водородов идёт единица — ВЫВОДИТСЯ из единой энергоёмкости FUEL.yield (таблица
@@ -34,7 +34,7 @@ const COL = {
     get tritium() { return FUEL.tritium.yield / FUEL.hydrogen.yield; },
     get antimatter() { return FUEL.antimatter.yield / FUEL.hydrogen.yield; },
   },
-  UPKEEP_RAW: 700,       // содержание здания 1 уровня за ЧАС, сырьём своего типа (любым внутри типа)
+  UPKEEP_RAW: 70,       // содержание здания 1 уровня за ЧАС, сырьём своего типа (любым внутри типа)
   UPKEEP_EVERY: 6,       // содержание раз в час, добыча раз в 10 минут
   GRACE: 3,              // три часа подряд без оплаты → здание разбирают
 
@@ -95,22 +95,10 @@ const COL = {
   TOX_CLEAN: 10,         // очистные сооружения — −10 (число пользователя)
   TOX_MAX: 100,
 
-  // НАСЕЛЕНИЕ — ЁМКОСТЬ И ДВИЖЕНИЕ К НЕЙ (ТЗ §8.21; решения пользователя 2026-11-27).
-  //   Q = токсичность × радиация × температура × давление × пища — множители относительно нормы
-  //       расы (RACES, data.js). Каждый может быть больше 1 (лучше нормы) — так игрок компенсирует
-  //       одни факторы другими; любой может стать НУЛЁМ — критическое требование, колония гибнет.
-  //   K = места в куполах × min(1, Q) — сколько жителей планета реально держит: на хорошей 10 на
-  //       купол, на тяжёлой 3, хотя мест тоже 10.
-  //   N < K: рождения = POP_GROW × N × (1 − N / K) — от числа жителей, быстрее на середине;
-  //   N > K: смерти   = POP_DECLINE × (N − K)      — постепенно, от избытка над ёмкостью;
-  //   K = 0 (нет пищи совсем или смертельный фактор) — колония вымирает сразу.
-  POP_GROW: 0.4,         // ДОПУЩЕНИЕ: рождений в сутки на жителя при пустом куполе и Q ≥ 1
-  POP_DECLINE: 0.3,      // ДОПУЩЕНИЕ: доля лишних (сверх K) жителей, умирающих за сутки
-
   CRYPTO_START: 20000,   // крипта, с которой начинает высаженная колония: деньги игрока,
                          // вложенные в высадку. Без неё рабочие не выходят с первой же минуты.
   WAGE: 6,               // крипты рабочему за такт
-  TOKEN_PER_EN: 0.0004,  // крипты за единицу энергии
+  TOKEN_PER_EN: 0.004,   // крипты за единицу энергии (×10 при переходе: энергия зданий ÷ 10, жалованье прежнее)
   // МАЙНИНГ-ФЕРМА 1 УРОВНЯ ПОКРЫВАЕТ ВСЕ РАСХОДЫ МИНИМАЛЬНОЙ КОЛОНИИ (требование пользователя:
   // «1 криптоферма по выработке должна покрывать все расходы минимальной колонии, потребляя
   // водород»). Минимальная колония — один купол, то есть до DOME_CAP жителей, и все её расходы
@@ -135,16 +123,37 @@ const COL = {
   ALERT_LIFE: 0.5,       // оповещение, когда жизнеобеспечение истощено больше чем наполовину
 };
 
-// Группы сырья по уровням: [1 уровень, 2 уровень, 3 уровень] — ступени внутри группы (ТЗ §5).
+// ГРУППЫ СЫРЬЯ НА СКЛАДЕ — для цен и содержания зданий (новое сырьё, ТЗ §5.1, 2026-12-04). Группы не
+// пересекаются: цена «1 000 твёрдых» платится любым сырьём группы, начиная с самого обильного.
+// Порядок — от частого к редкому. Прежние группы были по 3 уровня старого сырья.
+// Группа c пуста: прежнее «вычислительное» сырьё (кремний) по аналогии ушло в твёрдые, а буква
+// оставлена за подводной шахтой (mine_c), которая тоже даёт твёрдое.
 const COL_GROUPS = {
-  s: ['silicates', 'rareEarth', 'superdense'],
-  c: ['silicon', 'niobium', 'isotopes'],
-  e: ['hydrogen', 'tritium', 'antimatter'],
-  b: ['microbiota', 'flora', 'bitumen'],
+  s: ['regolith', 'cryo', 'osmirid', 'rhodium'],
+  c: [],
+  e: ['hydrogen', 'antimatter'],
+  b: ['water', 'biomass'],
 };
-const COL_GROUP_NAME = { s: 'Структурные', c: 'Вычислительные', e: 'Энергоносители', b: 'Биомасса' };
+const COL_GROUP_NAME = { s: 'Твёрдые', c: 'Твёрдые со дна', e: 'Энергоносители', b: 'Вода и биомасса' };
+// ШАХТЫ — 4 вида (решение пользователя 2026-12-04): «1 вид шахты добывает воду с гексов воды и жидкий
+// водород, этот же вид добывает биомассу с моря»; «1 вид шахты добывает все виды твёрдых ископаемых на
+// гексе»; «1 вид шахты добывает биомассу, водород и воду с земного гекса»; «1 вид шахты может извлекать
+// ресурсы из-под моря и будет, как было, 4». Море — водный гекс и водородное море. Шахта берёт с гекса
+// всё своё сырьё сразу, по числу на гексе (§5.3).
+const SEA_HEX = h => !!h && (h.type === 'water' || h.type === 'hsea');
+const SOLID_RAW = ['regolith', 'cryo', 'osmirid', 'rhodium'];
+const COL_MINES = {
+  mine_e: { sea: true,  keys: ['water', 'hydrogen', 'biomass'] },   // жидкостная
+  mine_c: { sea: true,  keys: SOLID_RAW },                           // подводная
+  mine_s: { sea: false, keys: SOLID_RAW },                           // твёрдых ископаемых
+  mine_b: { sea: false, keys: ['biomass', 'hydrogen', 'water'] },    // наземная
+};
+// Какое сырьё шахта kind берёт на гексе h (пусто — не та местность).
+const mineKeys = (kind, h) => { const M = COL_MINES[kind]; return M && h && SEA_HEX(h) === M.sea ? M.keys : []; };
 const COL_KEY_GROUP = {};
 for (const g in COL_GROUPS) COL_GROUPS[g].forEach(k => { COL_KEY_GROUP[k] = g; });
+// Сколько «водородов» энергии в единице сырья: только энергоносители, вода и биомасса — 0.
+const h2Val = k => COL_KEY_GROUP[k] === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 0;
 
 // Постройки 1 уровня.
 //   cost — цена в СЫРЬЕ (s — структурное, c — вычислительное) и планетарных единицах (§8.6);
@@ -186,15 +195,17 @@ for (const g in COL_GROUPS) COL_GROUPS[g].forEach(k => { COL_KEY_GROUP[k] = g; }
 // (RESOURCE_STATS), на 2 уровне энергетика ×2,5, на 3 — ЭВМ и биохимия ×1,5: 2 ур. 37/24/30/10, 3 ур.
 // 17/45/13/25 (констр./ЭВМ/энерг./био). Число компонентов в цене — прежнее (цены пользователя в штуках).
 const COL_BUILDINGS = [
-  { key: 'mine_s', name: 'Шахта структурная', group: 's', cost: { s: 10000 }, upkeep: 's', up: 0, h2: 100, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
-    desc: 'Силикаты, редкоземельные металлы, сверхплотные минералы с гекса' },
-  { key: 'mine_c', name: 'Шахта вычислительная', group: 'c', cost: { s: 10000 }, upkeep: 'c', up: 0, h2: 100, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
-    desc: 'Кремний, ниобий, изотопы с гекса' },
-  { key: 'mine_e', name: 'Шахта энергетическая', group: 'e', cost: { s: 10000 }, upkeep: 'e', up: 0, h2: 100, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
-    desc: 'Водород, тритий, антиматерия с гекса' },
-  { key: 'mine_b', name: 'Шахта биохимическая', group: 'b', cost: { s: 10000 }, upkeep: 'b', up: 0, h2: 100, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
-    desc: 'Микробиота, дикая флора, битумы с гекса' },
-  { key: 'gen', name: 'Генератор', cost: { s: 8000, c: 2000 }, upkeep: 's', up: 200, h2: 0, work: true,
+  // ЧЕТЫРЕ ШАХТЫ (COL_MINES, решение пользователя 2026-12-04). Ключи прежние — на них завязаны
+  // автостройка, рейсы и сохранённые колонии; смысл новый.
+  { key: 'mine_s', name: 'Шахта твёрдых ископаемых', group: 's', cost: { s: 1000 }, upkeep: 's', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+    desc: 'Суша: реголит, криолёд, осмирид, родий — всё твёрдое на гексе' },
+  { key: 'mine_c', name: 'Шахта подводная', group: 'c', cost: { s: 1000 }, upkeep: 's', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+    desc: 'Море: твёрдое со дна — реголит, криолёд, осмирид, родий' },
+  { key: 'mine_e', name: 'Шахта жидкостная', group: 'e', cost: { s: 1000 }, upkeep: 'e', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+    desc: 'Море: вода, жидкий водород и биомасса' },
+  { key: 'mine_b', name: 'Шахта наземная', group: 'b', cost: { s: 1000 }, upkeep: 'b', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+    desc: 'Суша: биомасса, водород и вода' },
+  { key: 'gen', name: 'Генератор', cost: { s: 1000 }, upkeep: 's', up: 20, h2: 0, work: true,
     desc: 'Сжигает тритий и антиматерию, а не только водород: единица трития идёт за три водорода, антиматерии — за восемь' },
   // ПРОИЗВОДСТВО ДЕЛАЕТ КОМПОНЕНТЫ НЕ ВЫШЕ СВОЕГО УРОВНЯ (решение пользователя 2026-11-28): 1 уровень —
   // только компоненты 1 уровня; чтобы прокачать — заплатить компонентами 1 уровня и сырьём 2 уровня,
@@ -207,22 +218,22 @@ const COL_BUILDINGS = [
   //         редкоземельные 40 000, ниобий 35 000, тритий 20 000, флора 5 000;
   //   2 → 3 ≈ 200 тыс. (×20): 300 + 200 + 50 компонентов 2 ур. + битумы 120 000 (главные отходы),
   //         сверхплотные 40 000, изотопы 30 000, антиматерия 10 000.
-  { key: 'prod', name: 'Производство', cost: { s: 3000, c: 7000 }, upkeep: 's', up: 0, h2: 100, work: true,
+  { key: 'prod', name: 'Производство', cost: { s: 1000 }, upkeep: 's', up: 0, h2: 10, work: true,
     upgrades: {
-      2: { tier: 1, comp: { struct: 190, compute: 106, bio: 34, energy: 220 }, raw: { rareEarth: 40000, niobium: 35000, tritium: 20000, flora: 5000 } },
-      3: { tier: 2, comp: { struct: 238, compute: 147, bio: 54, energy: 111 }, raw: { bitumen: 120000, superdense: 40000, isotopes: 30000, antimatter: 10000 } },
+      2: { tier: 1, comp: { struct: 190, compute: 106, bio: 34, energy: 220 }, raw: { osmirid: 4000, cryo: 3500, water: 2000, biomass: 500 } },
+      3: { tier: 2, comp: { struct: 238, compute: 147, bio: 54, energy: 111 }, raw: { biomass: 12000, rhodium: 7000, antimatter: 1000 } },
     }, maxLvl: 3,
     desc: 'Делает компоненты из сырья или планетарную единицу (§8.14). Уровень производства — наивысший уровень компонентов' },
-  { key: 'farm', name: 'Фермы', cost: { s: 1500, c: 1500, b: 2000, uniq: 1 }, upkeep: 'e', up: 700, h2: 30, work: true,
-    desc: 'Пища: из биомассы 1 к 1 либо искусственно за сырьё и энергию' },
-  { key: 'mfarm', name: 'Майнинг-ферма', cost: {}, comp: { struct: 47, compute: 94, bio: 20, energy: 159 }, upkeep: 'c', up: 700, h2: 0, work: true,
+  { key: 'farm', name: 'Фермы', cost: { s: 300, b: 200 }, upkeep: 'e', up: 70, h2: 3, work: true,
+    desc: 'Пища куполов: реголит + вода, биомасса + вода, пища 2 + пища 1 (ТЗ §5.6)' },
+  { key: 'mfarm', name: 'Майнинг-ферма', cost: {}, comp: { struct: 47, compute: 94, bio: 20, energy: 159 }, upkeep: 's', up: 70, h2: 0, work: true,
     desc: 'Жжёт энергию в крипту — ею платят рабочим' },
-  { key: 'dome', name: 'Купол', cost: { s: 1100, c: 1100, b: 1100, uniq: 1 }, upkeep: 's', up: 500, h2: 100, work: false,
-    desc: 'Жильё: предел населения 10 на уровень. Содержится силикатами и водородом' },
+  { key: 'dome', name: 'Купол', cost: { s: 220, b: 110 }, upkeep: 's', up: 50, h2: 10, work: false,
+    desc: 'Жильё: 10 мест на уровень. Содержится твёрдым сырьём и водородом' },
   // Космодром — из компонентов 2 УРОВНЯ (решение пользователя 2026-11-28: «космодром нужно делать из
   // компонентов второго уровня»). compTier — уровень компонентов в цене здания, по умолчанию 1;
   // ведётся на prices.html вместе с ценой.
-  { key: 'port', name: 'Космодром', cost: {}, comp: { struct: 259, compute: 101, bio: 59, energy: 181 }, compTier: 2, upkeepDays: 15, upkeep: 's', up: 700, h2: 40, work: true,
+  { key: 'port', name: 'Космодром', cost: {}, comp: { struct: 259, compute: 101, bio: 59, energy: 181 }, compTier: 2, upkeepDays: 15, upkeep: 's', up: 70, h2: 4, work: true,
     desc: 'Собирает корабли из компонентов колонии' },
   // ОЧИСТНЫЕ СООРУЖЕНИЯ — снижают токсичность планеты на 10 (решение пользователя: «здание,
   // улучшающее экологию на 10»). Сами не загрязняют. Решения пользователя 2026-11-28: строятся из
@@ -235,7 +246,7 @@ const COL_BUILDINGS = [
   // за ступень, до 3 уровня (ДОПУЩЕНИЕ). Энергия растёт с уровнем (h2 × уровень).
   { key: 'eco', name: 'Очистные сооружения', cost: {}, comp: { struct: 53, compute: 27, bio: 48, energy: 32 }, compTier: 2,
     upgrade: { comp: { struct: 19, compute: 22, bio: 30, energy: 9 }, tier: 3, maxLvl: 3, radiation: 10 },
-    upkeep: 's', up: 0, h2: 50, work: true,
+    upkeep: 's', up: 0, h2: 5, work: true,
     desc: 'Снижают токсичность планеты на 10; улучшение (компоненты 3 ур.) — ещё −10 радиации за ступень' },
   // ЗДАНИЯ ИЗ ТЗ §8.7, КОТОРЫХ ЕЩЁ НЕТ В ИГРЕ (замечание пользователя 2026-11-28: «это не все типы
   // зданий, что есть в игре»). Стоят в списке, чтобы пользователь задал им цену на prices.html
@@ -274,7 +285,7 @@ const COL_BUILDINGS = [
   // слоёв. Строить там можно только станцию, и эта ветка пока НЕ РАЗВИВАЕТСЯ (решение
   // пользователя) — кнопка есть, постройка отказывает.
   { key: 'station', name: 'Орбитальная станция', cost: {}, comp: { struct: 3510, compute: 4130, bio: 5620, energy: 1740 }, compTier: 3,
-    upkeep: 's', up: 700, h2: 50, work: true, orbital: true, todo: true,
+    upkeep: 's', up: 70, h2: 5, work: true, orbital: true, todo: true,
     desc: 'Станция на орбите планеты (планетарная и орбитальная — одно и то же). Ещё не работает' },
 ];
 // ЦЕНА ЗДАНИЙ — ТОЛЬКО КОМПОНЕНТЫ, кроме стартовых зданий 1 уровня (шахты, генератор, производство,
@@ -581,15 +592,16 @@ const Colony = (() => {
   const domeCap = col => live(col).reduce((a, b) => a + (b.kind === 'dome' ? COL.DOME_CAP * b.lvl : 0), 0);
   function mineOutput(hex, kind, lvl) { // ед./такт по каждому ресурсу группы
     const out = {};
-    const g = COL_BUILDING[kind].group;
     const kL = COL.MINE_LVL[lvl] || 1;
-    for (const k of COL_GROUPS[g]) { const v = COL.MINE_K * kL * (hex.res[k] || 0); if (v) out[k] = v; }
+    for (const k of mineKeys(kind, hex)) { const v = COL.MINE_K * kL * (hex.res[k] || 0); if (v) out[k] = v; }
     return out;
   }
-  // Корабельная добыча: ВСЕ ресурсы гекса, вдвое слабее шахты 1 уровня.
+  // Корабельная добыча: ВСЕ ресурсы гекса, вдвое меньше шахты 1 уровня С ОКРУГЛЕНИЕМ ВВЕРХ (решение
+  // пользователя 2026-12-04: «корабли с гексов добывают в два раза меньше шахт с округлением в большую
+  // сторону») — по каждому ресурсу: 45 → 23, 1 → 1.
   function shipOutput(hex) {
     const out = {};
-    for (const k in hex.res) { const v = COL.SHIP_MINE_K * hex.res[k]; if (v) out[k] = v; }
+    for (const k in hex.res) { const v = Math.ceil(COL.SHIP_MINE_K * COL.MINE_K * (hex.res[k] || 0) - 1e-9); if (v > 0) out[k] = v; }
     return out;
   }
 
@@ -609,10 +621,10 @@ const Colony = (() => {
     const L = live(col);
     const hexAt = (q, r) => surf && surf.hexes.find(h => h.q === q && h.r === r);
     const into = L.reduce((a, b) => {
-      if (COL_BUILDING[b.kind].group !== 'e') return a;
+      if (!COL_BUILDING[b.kind].group) return a;   // водород копают жидкостная и наземная
       const h = hexAt(b.q, b.r); if (!h) return a;
       const out = mineOutput(h, b.kind, b.lvl);
-      return a + Object.keys(out).reduce((v, k) => v + out[k] * (COL.H2_PER_UNIT[k] || 1), 0);
+      return a + Object.keys(out).reduce((v, k) => v + out[k] * h2Val(k), 0);
     }, 0);
     const spent = L.reduce((a, b) => a + h2Of(b)
       + (COL_BUILDING[b.kind].upkeep === 'e' ? (COL_BUILDING[b.kind].up || 0) * b.lvl / COL.UPKEEP_EVERY : 0), 0);
@@ -677,7 +689,7 @@ const Colony = (() => {
     const rate = b => {
       const h = surf && surf.hexes.find(x => x.q === b.q && x.r === b.r); if (!h) return 0;
       const o = mineOutput(h, b.kind, b.lvl), g = COL_BUILDING[b.kind].group;
-      const sum = Object.keys(o).reduce((v, k) => v + o[k] * (g === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 1), 0);
+      const sum = Object.keys(o).reduce((v, k) => v + o[k] * (g === 'e' ? h2Val(k) : 1), 0);
       return g === 'e' ? sum - h2Of(b) : sum;
     };
     const keep = [];
@@ -744,9 +756,9 @@ const Colony = (() => {
       // запас водорода кончился → шахта стоит → водорода не будет → ничего не работает. Прогон
       // tools/colony.js вставал так на стартовой планете, где шахта даёт 650 за такт, а чтобы
       // начать ей нужно было 100 из пустого склада.
-      const self = COL_BUILDING[b.kind].group === 'e' && manned.has(b)
-        ? (h => h ? Object.keys(mineOutput(h, b.kind, b.lvl))
-            .reduce((a2, k) => a2 + mineOutput(h, b.kind, b.lvl)[k] * (COL.H2_PER_UNIT[k] || 1), 0) : 0)(hexAt(b.q, b.r))
+      // Своей добычей питается любая шахта, что копает водород (жидкостная, наземная).
+      const self = COL_BUILDING[b.kind].group && manned.has(b)
+        ? (h => { if (!h) return 0; const o = mineOutput(h, b.kind, b.lvl); return Object.keys(o).reduce((a2, k) => a2 + o[k] * h2Val(k), 0); })(hexAt(b.q, b.r))
         : 0;
       if (self >= q) { h2Got += q; continue; }   // своей добычи хватает — со склада не берём
       const got = self + burnH2(col, q - self, hasGen);
@@ -770,8 +782,7 @@ const Colony = (() => {
       if (!COL_BUILDING[b.kind].group || !manned.has(b) || b.off) continue;
       const h = hexAt(b.q, b.r); if (!h) continue;
       const out = mineOutput(h, b.kind, b.lvl);
-      const k0 = COL_BUILDING[b.kind].group === 'b' ? eco.bio : 1;    // токсичность снижает базу биомассы
-      for (const k in out) mined[k] = (mined[k] || 0) + out[k] * k0;
+      for (const k in out) mined[k] = (mined[k] || 0) + out[k] * (k === 'biomass' ? eco.bio : 1);   // токсичность снижает биомассу
     }
     const rare = k => (RESOURCE_STATS[k] ? RESOURCE_STATS[k].avg : 1);
     // СНАЧАЛА ТОПЛИВО НА СВОЮ ЭНЕРГЕТИКУ, и только потом редкое. Водород — самый
@@ -934,7 +945,7 @@ const Colony = (() => {
   // купол и ферма ещё и требуют биомассы, которой на стартовой планете может не быть вовсе.
   // Даётся ОДИН раз, первой колонии игрока.
   const START_KIT = ['dome', 'gen', 'farm'];
-  const START_KIT_SILICATES = 10000;
+  const START_KIT_SILICATES = 1000;   // твёрдых (реголит) — ровно на первую шахту (было 10 000 силикатов)
   // ДОПУЩЕНИЕ: сырьё на пищу и питьё первых суток одного купола на пище 1 ур. (ТЗ §5.6: 1 152 пищи
   // = 1 152 реголита и 1 152 воды, плюс 432 воды на питьё), пока шахт под новое сырьё нет.
   const START_KIT_FOOD = { regolith: 1200, water: 1600 };
@@ -949,9 +960,9 @@ const Colony = (() => {
       taken.add(h.q + ',' + h.r);
       col.buildings.push({ kind, q: h.q, r: h.r, lvl: 1, missed: 0 });
     }
-    add(col.stock, 'silicates', START_KIT_SILICATES);
+    add(col.stock, 'regolith', START_KIT_SILICATES);
     for (const k in START_KIT_FOOD) add(col.stock, k, START_KIT_FOOD[k]);
-    note(col, 'Стартовый набор: купол, генератор, ферма, ' + START_KIT_SILICATES + ' силикатов, вода и реголит на пищу');
+    note(col, 'Стартовый набор: купол, генератор, ферма, ' + START_KIT_SILICATES + ' реголита на шахту, вода и реголит на пищу');
   }
 
   // ---------- стройка по приказу игрока ----------
@@ -1176,13 +1187,16 @@ const Colony = (() => {
   // на пустой гекс, где меньше ресурсов. Свободного гекса нет — на гекс с другим зданием, но это
   // портит экологию, поэтому сначала всегда пустые.
   const AUTO_PLAN = ['mine_e', 'mine_s', 'mine_c', 'prod', 'farm', 'mfarm', 'dome', 'gen', 'mine_b'];
+  // Гексы для шахты группы g (шахта 'mine_' + g) по ценности: энергетическая — по водороду, прочие —
+  // по всему, что шахта там берёт (её местность — море или суша, COL_MINES).
   function hexRank(surf, group) {
-    const weight = k => group === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 1 / (RESOURCE_STATS[k] ? RESOURCE_STATS[k].avg : 1);
+    const kind = 'mine_' + group;
+    const weight = k => group === 'e' ? h2Val(k) + 0.1 : 1;
     const t3 = COL_GROUPS[group][2];
     return surf.hexes
-      .filter(h => COL_GROUPS[group].some(k => (h.res[k] || 0) > 0))
-      .map(h => ({ h, three: group !== 'e' && (h.res[t3] || 0) > 0 ? 1 : 0,
-        v: COL_GROUPS[group].reduce((a, k) => a + (h.res[k] || 0) * weight(k), 0) }))
+      .filter(h => mineKeys(kind, h).some(k => (h.res[k] || 0) > 0))
+      .map(h => ({ h, three: group !== 'e' && t3 && (h.res[t3] || 0) > 0 ? 1 : 0,
+        v: mineKeys(kind, h).reduce((a, k) => a + (h.res[k] || 0) * weight(k), 0) }))
       // сначала гексы с сырьём 3 уровня — без него нет планетарной единицы (§8.5)
       .sort((a, b) => b.three - a.three || b.v - a.v)
       .map(x => x.h);
@@ -1293,10 +1307,10 @@ const Colony = (() => {
     const jobs = L.filter(b => COL_BUILDING[b.kind].work).length;
     const hexAt = (q, r) => surf.hexes.find(h => h.q === q && h.r === r);
     const h2In = L.reduce((a, b) => {
-      if (COL_BUILDING[b.kind].group !== 'e') return a;
+      if (!COL_BUILDING[b.kind].group) return a;   // водород копают жидкостная и наземная
       const h = hexAt(b.q, b.r); if (!h) return a;
       const out = mineOutput(h, b.kind, b.lvl);
-      return a + Object.keys(out).reduce((v, k) => v + out[k] * (COL.H2_PER_UNIT[k] || 1), 0);
+      return a + Object.keys(out).reduce((v, k) => v + out[k] * h2Val(k), 0);
     }, 0);
     const h2Out = L.reduce((a, b) => a + h2Of(b)
       + (COL_BUILDING[b.kind].upkeep === 'e' ? (COL_BUILDING[b.kind].up || 0) * b.lvl / COL.UPKEEP_EVERY : 0), 0);
@@ -1340,9 +1354,11 @@ const Colony = (() => {
       const B = COL_BUILDING[kind];
       if (!B.group || !hex) return true;
       const out = mineOutput(hex, kind, 1);
-      const per = Object.keys(out).reduce((a, k) => a + out[k] * (B.group === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 1), 0);
+      const per = Object.keys(out).reduce((a, k) => a + out[k], 0);
       if (per <= 0) return false;
-      return B.group !== 'e' || per > (B.h2 || 0);   // энергетическая — строго больше своего расхода
+      // жидкостная: водорода строго больше своего расхода — или она даёт воду
+      const h2 = Object.keys(out).reduce((a, k) => a + out[k] * h2Val(k), 0);
+      return B.group !== 'e' || h2 > (B.h2 || 0) || (out.water || 0) > 0;
     };
     const affordCost = kind => {
       const B = COL_BUILDING[kind], C = B.cost || {};
@@ -1409,7 +1425,8 @@ const Colony = (() => {
       for (const g of ['e', 's', 'c']) {
         if (hist[g] == null || inGroup(col, g) >= hist[g]) continue;
         const h = autoHex(col, surf, 'mine_' + g); if (!h) continue;
-        const perHour = COL.UPKEEP_EVERY * COL.MINE_K * COL_GROUPS[g].reduce((a, k) => a + (h.res[k] || 0), 0);
+        const o = mineOutput(h, 'mine_' + g, 1);
+        const perHour = COL.UPKEEP_EVERY * Object.keys(o).reduce((a, k) => a + o[k], 0);
         if (perHour <= (COL_BUILDING['mine_' + g].up || 0) + COL.UPKEEP_EVERY * (COL_BUILDING['mine_' + g].h2 || 0)) continue;
         cands.push({ kind: 'mine_' + g, hex: h, why: COL_GROUP_NAME[g].toLowerCase() + ' просели' });
       }
@@ -1431,13 +1448,13 @@ const Colony = (() => {
         const U = upgradeSpec(COL_BUILDING.prod, prodB.lvl + 1);
         for (const k in (U && U.raw) || {}) {
           if ((col.stock[k] || 0) >= U.raw[k]) continue;
-          const g = COL_KEY_GROUP[k], kind = 'mine_' + g;
+          const kind = Object.keys(COL_MINES).find(m => COL_MINES[m].keys.includes(k)) || 'mine_s';
           // уже копают этот ресурс так, что недостача наберётся за MISSION_DAYS суток, — хватит;
           // иначе ещё шахта на лучшем гексе по этому ресурсу
           const rate = L.reduce((a, b) => a + (b.kind === kind && hexAt(b.q, b.r) ? mineOutput(hexAt(b.q, b.r), kind, b.lvl)[k] || 0 : 0), 0);
           if (rate * COL.DAY_TICKS * MISSION_DAYS >= U.raw[k] - (col.stock[k] || 0)) continue;
           const B = COL_BUILDING[kind];
-          const h = surf.hexes.filter(x => (x.res[k] || 0) > 0 && hexCells(col, x) + B.cells <= HEX_CELLS
+          const h = surf.hexes.filter(x => (x.res[k] || 0) > 0 && mineKeys(kind, x).includes(k) && hexCells(col, x) + B.cells <= HEX_CELLS
             && !col.buildings.some(b => !b.dead && b.q === x.q && b.r === x.r && b.kind === kind))
             .sort((a, b) => b.res[k] - a.res[k])[0];
           if (h) cands.push({ kind, hex: h, why: 'миссия: ' + (RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase() + ' на улучшение производства' });
@@ -1540,11 +1557,12 @@ const Colony = (() => {
     // пользователя: «не каждого типа, а только шахты; другие типы можно ставить на один гекс несколько»).
     if (B.group && col.buildings.some(b => !b.dead && b.q === hex.q && b.r === hex.r && b.kind === key))
       return 'на этом гексе уже есть ' + B.name.toLowerCase();
-    if (B.group && !COL_GROUPS[B.group].some(k => (hex.res[k] || 0) > 0))
-      return 'на этом гексе нет ' + COL_GROUP_NAME[B.group].toLowerCase();
-    if (withShip(col, ship, 's') < (B.cost.s || 0)) return 'мало структурного сырья';
-    if (withShip(col, ship, 'c') < (B.cost.c || 0)) return 'мало вычислительного сырья';
-    if (withShip(col, ship, 'b') < (B.cost.b || 0)) return 'мало биомассы';
+    if (B.group && !mineKeys(key, hex).some(k => (hex.res[k] || 0) > 0))
+      return COL_MINES[key] && COL_MINES[key].sea !== SEA_HEX(hex)
+        ? (COL_MINES[key].sea ? 'эта шахта ставится только на море' : 'эта шахта ставится только на суше')
+        : 'на этом гексе нечего добывать этой шахте';
+    for (const g in COL_GROUPS)
+      if (withShip(col, ship, g) < (B.cost[g] || 0)) return 'мало сырья: ' + COL_GROUP_NAME[g].toLowerCase();
     for (const k in B.cost.raw || {}) {
       const have = (col.stock[k] || 0) + (ship ? ((ship.cargo || {})[k] || 0) : 0);
       if (have < B.cost.raw[k]) return 'мало: ' + ((RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase()) + ' ' + Math.floor(have) + ' из ' + B.cost.raw[k];
@@ -1658,14 +1676,14 @@ const Colony = (() => {
     const wantS = mineS + perHourS * SUB_HOURS, wantE = perHourE * SUB_HOURS;
     const hold = opts.hold || (wantS + wantE);
     // Сперва шахты и содержание силикатами, остаток трюма — под энергоносители.
-    const takeS = Math.min(wantS, spareOf(col, 's'), hold / volOf('silicates'));
+    const takeS = Math.min(wantS, spareOf(col, 's'), hold / volOf('regolith'));
     if (takeS < mineS) return say(takeS < wantS * 0.5
-      ? 'силикатов сверх брони не хватает: нужно ' + Math.round(mineS)
+      ? 'твёрдого сырья сверх брони не хватает: нужно ' + Math.round(mineS)
       : 'трюм мал: не увезти две шахты');
-    const roomE = Math.max(0, hold - takeS * volOf('silicates'));
+    const roomE = Math.max(0, hold - takeS * volOf('regolith'));
     const takeE = Math.min(wantE, spareOf(col, 'e'), roomE / volOf('hydrogen'));
     if (takeE < perHourE) return say('водорода сверх брони не хватает: нужно ' + Math.round(wantE));
-    const take = { silicates: takeS, hydrogen: takeE };
+    const take = { regolith: takeS, hydrogen: takeE };
     // 3. КУДА. Планета своей системы, где больше всего того, чего базе не хватает.
     const gal = env.galaxy(), star = gal.stars[col.star];
     const sys = generateSystem(star);
@@ -1680,7 +1698,8 @@ const Colony = (() => {
       let v = 0;
       for (const g in lack) {
         const h = hexRank(s2, g)[0]; if (!h) continue;
-        v += COL_GROUPS[g].reduce((a, k) => a + COL.MINE_K * (h.res[k] || 0), 0);
+        const o = mineOutput(h, 'mine_' + g, 1);
+        v += Object.keys(o).reduce((a, k) => a + o[k], 0);
       }
       if (v <= 0) continue;
       if (!best || v > best.v) best = { planet: p.index, name: p.name, v, surf: s2 };
@@ -1977,7 +1996,7 @@ const Ship = (() => {
   // Съём с гекса стоит столько же, сколько такт работы шахты — 100 водорода (решение
   // пользователя: «такая же цена добычи и у шахтёра на корабле»). Водород берётся ИЗ ТРЮМА:
   // корабль должен возить топливо, чтобы копать.
-  const HARVEST_H2 = 100;
+  const HARVEST_H2 = 10;   // водорода за съём (было 100; новая экономика ÷ 10)
   // ДВА ЖУРНАЛА СЪЁМА (решения пользователя 2026-11-27):
   //  1. ЖУРНАЛ КОРАБЛЯ — «один гекс на планету в 10 минут остаётся, это журнал самого корабля»:
   //     ship.hv, по записи на планету {t, q, r}; старше текущего такта — выбрасывается.
@@ -2252,7 +2271,8 @@ function paxCap(design) { return designModules(design).filter(k => k === 'coloni
 // шахту, водород на первые часы, пища на колонистов. Делается один раз на новую игру.
 // Трюм стартового шаттла — 40 000 объёма (2,5 грузовых отсека). Грузим так, чтобы хватило на
 // первые часы: водород нужен и на съём кораблём (100 за раз), и на содержание первой шахты.
-const START_LOAD = { silicates: 2000, silicon: 1000, hydrogen: 6000, food: 2000, pax: 10 };
+// СТАРТОВЫЙ ТРЮМ (новая экономика 2026-12-04, по аналогии: прежнее ÷ 10, силикаты и кремний → реголит).
+const START_LOAD = { regolith: 300, hydrogen: 600, food: 200, pax: 10 };
 function ensureStart(ship) {
   if (ship.seeded || ship.id !== 1) return false;
   ship.seeded = true;

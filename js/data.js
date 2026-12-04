@@ -55,8 +55,10 @@ const COMPONENT_MASS = (() => {
 const ZONE_DENSE = [0.6, 0.8, 1, 1.2, 1.4];   // к центру больше: осмирид, родий
 const ZONE_COLD  = [1.2, 1.1, 1, 0.9, 0.8];   // к краю больше: вода, криолёд, биомасса
 const RES_DIST = {
-  regolith: { planet: { rocky: 1, cold: 1, hot: 1, core: 1, asteroid: 1 }, terr: { water: 0, hsea: 0, _: 1 },
-    range: { mountains: [50, 80], hills: [40, 60], wasteland: [30, 50], desert: [25, 45], steppe: [20, 40],
+  // Под морем — ОТЛОЖЕНИЯ НА ДНЕ 5–10 (пользователь: «водный гекс может содержать и 80 (10 отведено на
+  // отложения на дне…)»; 2026-12-04 — их берёт подводная шахта). Вероятность 1 бросков rng не добавляет.
+  regolith: { planet: { rocky: 1, cold: 1, hot: 1, core: 1, asteroid: 1 }, terr: { water: 1, hsea: 1, _: 1 },
+    range: { water: [5, 10], hsea: [5, 10], mountains: [50, 80], hills: [40, 60], wasteland: [30, 50], desert: [25, 45], steppe: [20, 40],
       forest: [10, 30], jungle: [10, 30], icecap: [10, 20], _: [30, 50] },
     withOsmirid: [10, 30] },                   // на гексе с осмиридом реголита меньше — «Да, уменьшить»
   hydrogen: { planet: { gas: 0.9, hot: 0.3, rocky: 0.12, cold: 0.12, asteroid: 0.15, core: 0.05 },

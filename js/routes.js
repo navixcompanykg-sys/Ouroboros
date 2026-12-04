@@ -36,9 +36,9 @@ const ROUTE_TARGETS = {
   need: { name: 'Нужды колонии', unit: 'ед. нужного', w: k => ROUTE_NEED_W[k] || 0 },
   crypto: { name: 'Крипта', unit: 'крипты', w: k => COL_KEY_GROUP[k] === 'e' && FUEL[k] ? FUEL[k].yield * COL.TOKEN_PER_EN : 0 },
   e: { name: 'Энергия', unit: 'водорода', w: k => COL_KEY_GROUP[k] === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 0 },
-  s: { name: 'Структурные', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 's' ? 1 : 0 },
-  c: { name: 'Вычислительные', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 'c' ? 1 : 0 },
-  b: { name: 'Биомасса', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 'b' ? 1 : 0 },
+  s: { name: 'Твёрдые', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 's' ? 1 : 0 },
+  c: { name: 'Твёрдые со дна', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 'c' ? 1 : 0 },
+  b: { name: 'Вода и биомасса', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 'b' ? 1 : 0 },
   value: { name: 'Всё по ценности', unit: 'у.е.', w: k => RESOURCE_VALUE[k] || 0 },
 };
 

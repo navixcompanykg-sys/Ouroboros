@@ -142,7 +142,7 @@
   function renderHex() {
     const st = hexStats(+$('hex-n').value || 150);
     const K = COL.MINE_K; // в гексе показываем добычу за 10 минут
-    const rows = RESOURCES_OLD.map(r => {
+    const rows = RESOURCES.map(r => {
       const avg = (st.sum[r.key] || 0) / st.hexes, best = st.best(r.key);
       return `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]]}</td>` +
         `<td class="n">${n0(avg * K)}</td><td class="n">${n0(best * K)}</td>` +
@@ -224,7 +224,7 @@
 
   // ---------- эталон стоимости ----------
   function renderValue() {
-    const rows = RESOURCES_OLD.map(r => `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]]}</td>` +
+    const rows = RESOURCES_OLD.map(r => `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]] || "старое сырьё"}</td>` +
       `<td class="n">${n0(RESOURCE_VALUE[r.key])}</td><td class="n">${RESOURCE_STATS[r.key].avg}</td></tr>`).join('');
     const comps = MAT_TYPES.map(m => `<tr><td>Компонент: ${m.name}</td><td class="g">1 уровень</td>` +
       `<td class="n">${n0(compValue(m.key))}</td><td class="n g">3 × ${RESOURCES_OLD.find(r => r.key === m.res[0]).name.toLowerCase()}</td></tr>`).join('');
