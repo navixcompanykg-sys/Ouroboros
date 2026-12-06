@@ -40,6 +40,12 @@
     if (r.justLow) Notify.shipAlert(ship, 'low',
       'Жизнеобеспечение ' + (ship.design || 'корабль') + ' #' + ship.id + ' истощено больше чем наполовину — нужно пополнить пищей', 'bad');
     if (!r.low) Notify.drop('ship' + ship.id + ':low');
+    // БЕЗ ЭНЕРГИИ (решение пользователя 2026-12-06): час на то, чтобы заметить, потом экипаж гибнет.
+    if (r.died) Notify.shipAlert(ship, 'power',
+      'Экипаж ' + (ship.design || 'корабля') + ' #' + ship.id + ' погиб: энергия кончилась, жизнеобеспечение встало', 'bad');
+    else if (r.noPower) Notify.shipAlert(ship, 'power',
+      (ship.design || 'Корабль') + ' #' + ship.id + ' без энергии: нет ни заряда в баке, ни сырья на новый — экипаж продержится час', 'bad');
+    else Notify.drop('ship' + ship.id + ':power');
 
     for (const { star, planet, col } of World.colonyList()) {
       const surf = surfaceOf(star, planet);

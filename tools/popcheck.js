@@ -62,7 +62,10 @@ function scenario(name, stock) {
   for (let t = 1; t <= TICKS; t++) {
     Colony.step(col, surf);
     if (t % 6 === 0 || t === 1) {
-      const D = col.domes, M = col.meal;
+      // Пища куполов лежит на общем складе компонентов (col.comp): отдельного col.meal больше
+      // нет — его убрали как вторую сущность на ту же вещь (js/colony.js §5.6).
+      const D = col.domes, C = col.comp || {};
+      const M = { 1: C.food1 || 0, 2: C.food2 || 0, 3: C.food3 || 0 };
       line.push('т' + t + ': ' + col.pop + ' жит. (сыто ' + D.fed + ', впроголодь ' + D.part + ', без еды ' + D.starve +
         '; пища ' + Math.round(M[1]) + '/' + Math.round(M[2]) + '/' + Math.round(M[3]) + ', вода ' + Math.round(col.stock.water || 0) + ')');
     }

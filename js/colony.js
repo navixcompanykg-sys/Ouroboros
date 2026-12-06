@@ -29,10 +29,12 @@ const COL = {
                          // 10 минут, такая же цена добычи и у шахтёра на корабле».
   // Во сколько водородов идёт единица — ВЫВОДИТСЯ из единой энергоёмкости FUEL.yield (таблица
   // пользователя, 100 / 300 / 800 → 1 / 3 / 8), а не задаётся вторым числом рядом.
+  // Ключи здесь — СЫРЬЁ группы «энергоносители», а не топливо корабля: топливом стали
+  // энергоносители-компоненты (energy1/2/3, ТЗ §5.4), и их энергоёмкость — ENERGY_PER_COMP.
   H2_PER_UNIT: {
     get hydrogen() { return 1; },
-    get tritium() { return FUEL.tritium.yield / FUEL.hydrogen.yield; },
-    get antimatter() { return FUEL.antimatter.yield / FUEL.hydrogen.yield; },
+    get tritium() { return this.antimatter / 2; },      // старое сырьё, осталось ради сохранённых колоний
+    get antimatter() { return COL.ENERGY_PER_COMP[3] / COL.ENERGY_PER_COMP[1]; },
   },
   UPKEEP_RAW: 70,       // содержание здания 1 уровня за ЧАС, сырьём своего типа (любым внутри типа)
   // СОДЕРЖАНИЕ — СУТОЧНОЕ И 10 % ЦЕНЫ ЗДАНИЯ (решение пользователя 2026-12-06: «сделаем его
@@ -117,7 +119,7 @@ const COL = {
   MFARM: { 1: { en: 100, crypto: 100 }, 2: { en: 200, crypto: 150 }, 3: { en: 300, crypto: 200 } },
   get MFARM_CRYPTO() { return this.MFARM[1].crypto; },
   get MFARM_EN() { return this.MFARM[1].en; },
-  get MFARM_H2() { return this.MFARM_EN / FUEL.hydrogen.yield; },     // осталось для старых расчётов
+  get MFARM_H2() { return this.MFARM_EN / this.ENERGY_PER_COMP[1]; },  // осталось для старых расчётов
 
   // ДОЛЯ ДОХОДА, КОТОРУЮ КОЛОНИЯ КОПИТ, А НЕ ТРАТИТ НА ЖАЛОВАНЬЕ (ТЗ §8.30). ДОПУЩЕНИЕ по решению
   // пользователя 2026-11-28: «плавно копить ресурсы для торговли или медленного накопления на
@@ -153,7 +155,7 @@ const COL = {
   GEN_KEEP: 300,
   GEN_BURN: 1,           // сжигает за такт × уровень — не больше
   GEN_CAP: 1000,         // ёмкость аккумулятора генератора × уровень
-  get ENERGY_PER_COMP() { return { 1: FUEL.hydrogen.yield, 2: FUEL.tritium.yield, 3: FUEL.antimatter.yield }; },
+  get ENERGY_PER_COMP() { return { 1: FUEL.energy1.yield, 2: FUEL.energy2.yield, 3: FUEL.energy3.yield }; },
 
   DAY_TICKS: 144,        // реальные сутки
   ALERT_LIFE: 0.5,       // оповещение, когда жизнеобеспечение истощено больше чем наполовину
@@ -190,6 +192,13 @@ const COL_KEY_GROUP = {};
 for (const g in COL_GROUPS) COL_GROUPS[g].forEach(k => { COL_KEY_GROUP[k] = g; });
 // Сколько «водородов» энергии в единице сырья: только энергоносители, вода и биомасса — 0.
 const h2Val = k => COL_KEY_GROUP[k] === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 0;
+// Сколько ЭНЕРГИИ даёт одна единица: энергоноситель-компонент — по своему уровню (ТЗ §8.33),
+// сырьё группы «энергоносители» — по своей доле от первого уровня. Одно место на всю игру.
+function energyPerUnit(k) {
+  const m = /^energy([123])$/.exec(k);
+  if (m) return COL.ENERGY_PER_COMP[+m[1]];
+  return COL_KEY_GROUP[k] === 'e' ? (COL.H2_PER_UNIT[k] || 1) * COL.ENERGY_PER_COMP[1] : 0;
+}
 
 // Постройки 1 уровня.
 //   cost — цена в СЫРЬЕ (s — структурное, c — вычислительное) и планетарных единицах (§8.6);
@@ -441,7 +450,7 @@ const Colony = (() => {
     let need = en;
     for (const k of COL_GROUPS.e) {
       if (need <= 1e-9) break;
-      const per = FUEL[k] ? FUEL[k].yield : 100;
+      const per = energyPerUnit(k);
       const take = Math.min(col.stock[k] || 0, need / per);
       col.stock[k] = (col.stock[k] || 0) - take; need -= take * per;
     }
@@ -599,24 +608,17 @@ const Colony = (() => {
   //     компонент — сколько сырья на него ушло (CRAFT: 50 / 30 / 20), ДОПУЩЕНИЕ: сырьё в
   //     компоненте не сжимается.
   //   МАССА — только для корабля: груз утяжеляет его и снижает разгон (Ship.cargoK). Масса сырья
-  //     RESOURCES.mass — тонны на единицу (компонент из 50 силикатов по 4 весит в таблице 120 т),
-  //     компонента — параметр «Масса» из таблицы.
-  // Масса компонента по ключу вида 'struct1'. Таблица грузится асинхронно, а экрану полёта масса
-  // груза нужна сразу при открытии — поэтому последние известные массы лежат и в localStorage.
-  const COMP_MASS_KEY = 'ouro.v3.compMass';
-  let compMass = (() => { try { return JSON.parse(localStorage.getItem(COMP_MASS_KEY)) || {}; } catch (_) { return {}; } })();
-  function setMasses(tbl) {    // вызывает экран, когда загрузил таблицу компонентов
-    compMass = {};
-    for (const m of MAT_TYPES) for (const t of TIERS) compMass[m.key + t] = influence(tbl, m.key, 'mass', t);
-    try { localStorage.setItem(COMP_MASS_KEY, JSON.stringify(compMass)); } catch (_) { /* приватный режим */ }
-  }
+  //     RESOURCES.mass — тонны на единицу, масса компонента — COMPONENT_MASS (ТЗ §5.7: сумма масс
+  //     рецепта минус отходы передела). Из таблицы влияния масса БОЛЬШЕ не берётся: её вернули
+  //     в вывод по цепочке рецептов решением 2026-12-04, и держать второе число незачем.
+  function setMasses() { /* масса компонентов выводится из рецептов (COMPONENT_MASS) — хранить нечего */ }
   const FOOD_MASS = 1;         // ДОПУЩЕНИЕ: пища лёгкая, как водород
   function massOf(key) {
     if (/^meal\d$/.test(key)) return COMPONENT_MASS['food' + key.slice(-1)];   // пища куполов — масса по цепочке (ТЗ §5.7)
     if (key === 'food') return FOOD_MASS;
     const r = RAW_ALL.find(x => x.key === key);
     if (r) return r.mass;
-    return compMass[key] || 1;
+    return COMPONENT_MASS[key] || 1;
   }
   const massSum = store => Object.keys(store || {}).reduce((a, k) => a + store[k] * massOf(k), 0);
   // ОБЪЁМ — ПО УРОВНЮ КОМПОНЕНТА (решение пользователя 2026-12-06: «сырьё занимает в трюме
@@ -2105,7 +2107,7 @@ const Colony = (() => {
   }
 
   return { blank, advance, step, build, canBuild, summary, live, has, inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
-    capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum,
+    capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
     shipOutput, mineOutput, tickAt, note, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste,
     enOf, enCap, setShut, works, upkeepOf, buildCost,
@@ -2144,20 +2146,18 @@ const Ship = (() => {
 
   const cargoUsed = ship => Colony.volSum(ship.cargo);    // трюм меряется ОБЪЁМОМ
   const cargoMass = ship => Colony.massSum(ship.cargo);   // а масса груза — тонны, она тормозит корабль
-  // ГРУЖЁНЫЙ КОРАБЛЬ МЕДЛЕННЕЕ: тяга та же, масса больше — ускорение × корпус / (корпус + груз).
-  // Корпус — масса корабля из таблицы пользователя (Ship.stats, т). Запас Δv падает в ту же долю:
+  // ГРУЖЁНЫЙ КОРАБЛЬ МЕДЛЕННЕЕ, НО ЛОГАРИФМИЧЕСКИ (loadFactor в data.js, решение пользователя):
+  // тяга та же, масса больше, но спад замедляется — иначе полный трюм в сотни корпусов обнулял
+  // разгон. Корпус — масса корабля из таблицы (Ship.stats, т). Запас Δv падает в ту же долю:
   // время горения то же, ускорение меньше. Полётные числа порожнего корабля не меняются.
-  const cargoK = (tbl, ship, extraT = 0) => {
-    const hull = stats(tbl, ship).mass || 0;
-    const m = cargoMass(ship) + extraT;
-    return hull > 0 ? hull / (hull + m) : 1;
-  };
+  const cargoK = (tbl, ship, extraT = 0) =>
+    loadFactor(stats(tbl, ship).mass || 0, cargoMass(ship) + extraT);
   const loaded = (st, k) => Object.assign({}, st, { accel: st.accel * k, dv: st.dv * k, idleDv: (st.idleDv || 0) * k, cargoK: k });
   // То же для РУЧНОГО полёта (экраны системы и галактики): там таблицы может ещё не быть, поэтому
   // масса корпуса берётся из ship.hullT — её записывают экраны, у которых таблица загружена
   // (rememberHull). Пока её нет ни разу — корабль летит как порожний.
   const rememberHull = (tbl, ship) => { const m = stats(tbl, ship).mass; if (m > 0 && ship.hullT !== m) ship.hullT = m; };
-  const flightK = ship => ship && ship.hullT > 0 ? ship.hullT / (ship.hullT + cargoMass(ship)) : 1;
+  const flightK = ship => ship && ship.hullT > 0 ? loadFactor(ship.hullT, cargoMass(ship)) : 1;
   const cargoFree = (tbl, ship, st) => Math.max(0, st.capacity - cargoUsed(ship));
   const hasMiner = ship => designModules(findDesign(ship.design)).includes('miner');
 
@@ -2167,6 +2167,10 @@ const Ship = (() => {
   // пользователя). Если игрока не было, выдаём всё, что он накопил бы за это время.
   function advance(tbl, ship, surf, now) {
     const st = stats(tbl, ship);
+    // Корабль с погибшим экипажем ничего не делает: не ест, не добывает, не летит. Он просто
+    // висит там, где встал, пока игрок не придёт за ним (решение пользователя 2026-12-06).
+    if (ship.dead) { ship.at = now; ship.mine = null; ship.route = null;
+      return { st, ticks: 0, full: false, low: true, justLow: false, auto: 0, got: null, stop: 'экипаж погиб', madeFuel: 0, died: false, dead: true, noPower: false }; }
     if (ship.food == null) ship.food = lifeCap(tbl, st);
     const wasLow = lifeShare(tbl, ship, st) <= COL.ALERT_LIFE;
     const last = ship.at || now;
@@ -2175,6 +2179,12 @@ const Ship = (() => {
     const foodTicks = Math.floor(lifeLeft(tbl, ship, st) / (crew(ship) * COL.FOOD_PER_POP));
     ship.at = now;
     if (ticks > 0) ship.food = Math.max(0, ship.food - ticks * crew(ship) * COL.FOOD_PER_POP);
+
+    // Генератор делает энергоносители из сырья трюма и сам доливает бак — корабль может
+    // пересидеть безтопливье, если есть из чего (ТЗ §7.0).
+    const madeFuel = ticks > 0 ? makeFuel(tbl, ship, ticks) : 0;
+    if (madeFuel > 0) refuel(ship, null);
+    const died = ticks > 0 ? powerCheck(ship, now) : false;
 
     let auto = 0, got = null, stop = null;
     const h = ship.mine && ship.landed && surf
@@ -2204,7 +2214,7 @@ const Ship = (() => {
     }
     const full = cargoFree(tbl, ship, st) <= 0, low = lifeShare(tbl, ship, st) <= COL.ALERT_LIFE;
     if (full || ship.food <= 0 || ((ship.cargo || {}).hydrogen || 0) < HARVEST_H2) ship.mine = null;
-    return { st, ticks, full, low, justLow: low && !wasLow, auto, got, stop };
+    return { st, ticks, full, low, justLow: low && !wasLow, auto, got, stop, madeFuel, died, noPower: !!ship.noPower && !ship.dead };
   }
 
   // МГНОВЕННЫЙ СЪЁМ ДОБЫЧИ С ГЕКСА (решение пользователя: «чтоб игроку всегда было чем
@@ -2362,6 +2372,73 @@ const Ship = (() => {
     return q;
   }
 
+  // ---------- ГЕНЕРАТОР КОРАБЛЯ ДЕЛАЕТ ЭНЕРГОНОСИТЕЛИ ИЗ СЫРЬЯ ТРЮМА ----------
+  // ТЗ §7.0 и решение пользователя 2026-12-06: «корабль без топлива может собрать ресурсы и
+  // подождать накопления зарядов, для чего нужно научить генератор производить энергоносители
+  // как на планетах». Работает как планетарный: COL.GEN_MAKE × уровень генератора за такт,
+  // рецепт — тот же (compMix), предел запаса — SHIP_GEN_KEEP штук в трюме.
+  // Выше своего уровня генератор не делает; если он слабее бака, топливо придётся возить.
+  function makeFuel(tbl, ship, ticks) {
+    const n = Math.floor(ticks); if (!(n > 0)) return 0;
+    const d = findDesign(ship.design);
+    const gens = designPlaced(d).filter(m => m.key === 'generator');
+    if (!gens.length) return 0;
+    const genTier = Math.max(...gens.map(m => m.tier));
+    const fuelTier = Math.max(1, FUEL_KEYS.indexOf(designFuel(d)) + 1);
+    const tier = Math.min(genTier, fuelTier), key = 'energy' + tier;
+    const mix = compMix('energy', tier), out = compOut('energy', tier);
+    if (!mix) return 0;
+    ship.cargo = ship.cargo || {};
+    const have = FUEL_KEYS.reduce((a, k) => a + (ship.cargo[k] || 0), 0);
+    let room = Math.max(0, SHIP_GEN_KEEP - have);
+    const limit = n * SHIP_GEN_MAKE * genTier;      // сколько штук успел бы сделать за эти такты
+    let made = 0;
+    while (made < limit && room > 0) {
+      let can = true;
+      for (const k in mix) if ((ship.cargo[k] || 0) < mix[k]) { can = false; break; }
+      if (!can) break;
+      for (const k in mix) { ship.cargo[k] -= mix[k]; if (ship.cargo[k] <= 1e-9) delete ship.cargo[k]; }
+      const add = Math.min(out, room);
+      ship.cargo[key] = (ship.cargo[key] || 0) + add;
+      made += out; room -= add;
+    }
+    return made;
+  }
+  // Может ли генератор сделать хоть одну партию прямо сейчас — от этого зависит, обречён ли экипаж.
+  function canMakeFuel(ship) {
+    const d = findDesign(ship.design);
+    const gens = designPlaced(d).filter(m => m.key === 'generator');
+    if (!gens.length) return false;
+    const genTier = Math.max(...gens.map(m => m.tier));
+    const fuelTier = Math.max(1, FUEL_KEYS.indexOf(designFuel(d)) + 1);
+    const mix = compMix('energy', Math.min(genTier, fuelTier)); if (!mix) return false;
+    for (const k in mix) if (((ship.cargo || {})[k] || 0) < mix[k]) return false;
+    return true;
+  }
+
+  // ---------- ЭНЕРГИЯ КОНЧИЛАСЬ СОВСЕМ ----------
+  // Решение пользователя 2026-12-06: «если корабль совсем потеряет энергию и не будет хватать на
+  // жизнеобеспечение — экипаж умирает, корабль замедляется и встаёт. Хоть физически и должен
+  // лететь по инерции, мы делаем так, чтоб корабли можно было найти, иначе они улетят далеко в
+  // межзвёздное пространство».
+  // Даётся час на то, чтобы игрок успел заметить (POWER_GRACE тактов): всё это время корабль
+  // помечен «без энергии», и если за час ничего не изменилось — экипаж погиб.
+  const POWER_GRACE = 6;                 // тактов (час)
+  function powerCheck(ship, now) {
+    if (ship.landed || ship.dead) return false;
+    const st = shipStats(findDesign(ship.design));
+    if (!(st.burnPerCycle > 0)) return false;        // двигатели кормит реактор — энергия есть всегда
+    const fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
+    const inHold = FUEL_KEYS.reduce((a, k) => a + ((ship.cargo || {})[k] || 0), 0);
+    if (fuel > 1e-9 || inHold > 0 || canMakeFuel(ship)) { ship.noPower = null; return false; }
+    const tick = Colony.tickAt(now);
+    if (ship.noPower == null) { ship.noPower = tick; return false; }
+    if (tick - ship.noPower < POWER_GRACE) return false;
+    // Час без энергии — жизнеобеспечение встало.
+    ship.dead = true; ship.mine = null; ship.route = null; ship.pax = 0; ship.food = 0;
+    return true;
+  }
+
   // ---------- ЗАПРАВКА ----------
   // Решение пользователя: «корабли могут потреблять ресурсы, добытые на планетах быстрой добычей;
   // в колониях корабли берут топливо со склада, а не просто заполняют бак бесплатно». Бак наполняется
@@ -2427,7 +2504,7 @@ const Ship = (() => {
   }
 
   return { stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner,
-    advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, HARVEST_H2, unload, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit,
+    advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, HARVEST_H2, unload, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps };
 })();
@@ -2452,23 +2529,24 @@ function valueOfComps(comps) {
   return v;
 }
 
-// ЧАСТИ КОРАБЛЯ СОБИРАЮТСЯ ИЗ КОМПОНЕНТОВ, А НЕ ИЗ СЫРЬЯ (решение пользователя). Состав предмета
-// в таблице пользователя (data/parts.json) — это сколько компонентов каждого типа в него идёт;
-// с масштабом корабля ×10 (см. SHIP_SCALE) это и есть цена сборки. Сырьё в компоненты превращает
+// ЧАСТИ КОРАБЛЯ СОБИРАЮТСЯ ИЗ КОМПОНЕНТОВ, А НЕ ИЗ СЫРЬЯ (решение пользователя). Состав модуля
+// задан в ТЗ §5.7 (partComp, data.js) — он же и есть цена сборки. Сырьё в компоненты превращает
 // постройка «Производство» (ТЗ §8.14), поэтому верфь без производства бесполезна.
 //
-// Ключ компонента — 'struct1', 'compute1' и т. д.: на этом этапе игры всё оборудование 1 уровня
-// с базовыми настройками, значит и компоненты первого уровня.
+// УРОВЕНЬ КОМПОНЕНТОВ — ПО УРОВНЮ МОДУЛЯ (ТЗ §7.0): модуль 2 уровня собран из компонентов
+// 2 уровня, улучшения модуля нет. Каркас палубы в цену не входит — он убран из перечня.
+// Масштаба ×3 больше нет: прежние составы были в разы меньше, а нынешние уже дают нужный
+// масштаб — укомплектованный шаттл 1 уровня стоит около двух шахт (проверка tools/shipspec.js).
+// КОРПУС ТОЖЕ СТОИТ (решение пользователя 2026-12-06: «нужно задать цену самого корпуса корабля
+// по числу палуб, ведь сами палубы тоже должны чего-то стоить»): каждая палуба — это DECK_FRAME
+// компонентов (data.js), корпус = число палуб × её состав.
 function shipCost(tbl, design) {
   const out = {};
-  const mods = designModules(design).concat(design.decks.map(() => 'frame'));
-  for (const key of mods) {
-    const comp = (tbl.comp || {})[key]; if (!comp) continue;
-    for (const m of MAT_TYPES) {
-      const n = (+comp[m.key] || 0) * SHIP_SCALE;
-      if (n) Colony.add(out, m.key + '1', n);
-    }
+  for (const m of designPlaced(design)) {
+    const comp = partComp(m.key);
+    for (const k in comp) if (comp[k]) Colony.add(out, k + m.tier, comp[k]);
   }
+  for (const k in DECK_FRAME) Colony.add(out, k + DECK_TIER, DECK_FRAME[k] * design.decks.length);
   return out;
 }
 // Во что эти компоненты обошлись бы сырьём — справка для расценок: компонент 1 уровня стоит
@@ -2513,13 +2591,12 @@ function ensureStart(ship) {
 // растут тем же множителем, поэтому ускорение, время разгона и все полётные числа НЕ меняются —
 // в ships.js и components.js править нечего, множитель нужен только там, где платят сырьём.
 //
-// Сперва множитель был 10 — тогда компонент стоил 3 единицы сырья. Когда компонент подорожал
-// до 50/30/20, корабль стал дороже шахты, и пользователь поправил: «можешь снизить число
-// компонентов для кораблей, так как они стали дороже; корабль уровня корвет или шатл должен
-// в совокупности обходиться в 2 раза дешевле шахты, чтоб у игрока была развилка: построить одну
-// шахту для пассивной добычи или пару кораблей для активной». При ×3 укомплектованный шаттл
-// стоит 4 650 сырья против 10 000 за шахту — ровно вдвое дешевле.
-const SHIP_SCALE = 3;
+// МАСШТАБ КОРАБЛЯ ОТМЕНЁН: множитель был нужен, пока состав модуля задавался парой компонентов
+// (сперва ×10, потом ×3). Теперь состав задан в ТЗ §5.7 целиком и сам даёт нужный масштаб —
+// шаттл 1 уровня в полной сборке стоит 2,01…2,06 средней шахты, как и просил пользователь
+// («цена небольшого корабля в полной сборке должна быть эквивалентна паре шахт»).
+// Значение оставлено равным 1, чтобы прежние вызовы не считали вслепую.
+const SHIP_SCALE = 1;
 
 // ПОЛЁТНЫЕ ЧИСЛА КОРАБЛЯ С ГРУЗОМ (решение пользователя: «масса определит, на сколько изменится
 // скорость, когда трюм будет забит»; «в ручном полёте тоже нужно учитывать массу груза»).

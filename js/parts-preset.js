@@ -1,8 +1,9 @@
 // Таблица компонентов — СОБРАНА АВТОМАТОМ из tools/parts-balance.js, правки сюда бессмысленны.
-// Числа влияния и сжигания топлива — из таблицы пользователя; состав и места оборудования —
-// настройка по умолчанию. Это только НАЧАЛЬНОЕ заполнение: всё правится на странице.
+// Числа влияния и сжигания топлива — из таблицы пользователя; список мест — настройка по
+// умолчанию из ТЗ. Состав, массы, цены, прочность и орудия сюда НЕ входят: они в ТЗ (data.js).
+// Это только НАЧАЛЬНОЕ заполнение: всё правится на странице компонентов.
 const PARTS_PRESET = {
- "v": 3,
+ "v": 4,
  "params": [
   {
    "key": "mass",
@@ -43,19 +44,19 @@ const PARTS_PRESET = {
   {
    "key": "enPassive",
    "name": "Пассивное потребление",
-   "unit": "за цикл",
+   "unit": "в секунду",
    "role": "enPassive"
   },
   {
    "key": "enActive",
    "name": "Активное потребление",
-   "unit": "за цикл",
+   "unit": "в секунду",
    "role": "enActive"
   },
   {
    "key": "enGen",
    "name": "Выработка энергии",
-   "unit": "за цикл",
+   "unit": "в секунду",
    "role": "enGen"
   },
   {
@@ -173,42 +174,6 @@ const PARTS_PRESET = {
   "cooldown"
  ],
  "slots": {
-  "weapon_mount": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   null,
-   null,
-   null,
-   null,
-   null,
-   null
-  ],
-  "frame": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   null,
-   null,
-   null,
-   null,
-   null,
-   null
-  ],
-  "ecm": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "ecmPower",
-   "ecmDef",
-   "ecmFreq",
-   "enPassive",
-   null,
-   null
-  ],
   "engine": [
    "mass",
    "dur",
@@ -221,31 +186,19 @@ const PARTS_PRESET = {
    null,
    null
   ],
-  "engine_ion": [
+  "generator": [
    "mass",
    "dur",
    "heat",
    "rad",
-   "thrust",
-   "turn",
-   "enActive",
    "capEnergy",
    null,
-   null
-  ],
-  "solar_sail": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "thrust",
-   "enGen",
-   "capEnergy",
+   null,
    null,
    null,
    null
   ],
-  "reactor": [
+  "reactor_atomic": [
    "mass",
    "dur",
    "heat",
@@ -253,18 +206,6 @@ const PARTS_PRESET = {
    "enGen",
    "capEnergy",
    "overheat",
-   null,
-   null,
-   null
-  ],
-  "gas_storage": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "capGas",
-   "capEnergy",
-   null,
    null,
    null,
    null
@@ -281,7 +222,7 @@ const PARTS_PRESET = {
    null,
    null
   ],
-  "gun_autocannon": [
+  "gun_kinetic": [
    "mass",
    "dur",
    "heat",
@@ -293,40 +234,16 @@ const PARTS_PRESET = {
    null,
    null
   ],
-  "gun_railgun": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "dmgPhys",
-   "fireRange",
-   "enActive",
-   "overheat",
-   null,
-   null
-  ],
-  "gun_laser": [
+  "gun_energy": [
    "mass",
    "dur",
    "heat",
    "rad",
    "dmgHeat",
-   "dmgRad",
    "fireRange",
    "enActive",
    "overheat",
-   null
-  ],
-  "gun_plasma": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "dmgRad",
-   "dmgPhys",
-   "fireRange",
-   "overheat",
-   "enActive",
+   null,
    null
   ],
   "gun_missile": [
@@ -341,15 +258,51 @@ const PARTS_PRESET = {
    null,
    null
   ],
-  "gun_torpedo": [
+  "ecm": [
    "mass",
    "dur",
    "heat",
    "rad",
-   "dmgPhys",
-   "fireRange",
+   "ecmPower",
+   "ecmDef",
+   "ecmFreq",
+   "enPassive",
+   null,
+   null
+  ],
+  "radar": [
+   "mass",
+   "dur",
+   "heat",
+   "rad",
+   "radar",
+   "ecmDef",
+   "enPassive",
+   null,
+   null,
+   null
+  ],
+  "shield": [
+   "mass",
+   "dur",
+   "heat",
+   "rad",
+   "capEnergy",
    "enActive",
-   "overheat",
+   null,
+   null,
+   null,
+   null
+  ],
+  "armor": [
+   "mass",
+   "dur",
+   "heat",
+   "rad",
+   null,
+   null,
+   null,
+   null,
    null,
    null
   ],
@@ -372,42 +325,6 @@ const PARTS_PRESET = {
    "rad",
    "capSolid",
    "enPassive",
-   null,
-   null,
-   null,
-   null
-  ],
-  "radar": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "radar",
-   "enPassive",
-   null,
-   null,
-   null,
-   null
-  ],
-  "computer": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "ecmDef",
-   "enActive",
-   null,
-   null,
-   null,
-   null
-  ],
-  "teleport": [
-   "mass",
-   "dur",
-   "heat",
-   "rad",
-   "enActive",
-   null,
    null,
    null,
    null,
@@ -443,7 +360,7 @@ const PARTS_PRESET = {
    "heat",
    "rad",
    "capSolid",
-   null,
+   "capGas",
    null,
    null,
    null,
@@ -460,9 +377,265 @@ const PARTS_PRESET = {
    null,
    null,
    null
+  ],
+  "teleport": [
+   "mass",
+   "dur",
+   "heat",
+   "rad",
+   "enActive",
+   null,
+   null,
+   null,
+   null,
+   null
   ]
  },
  "inf": {
+  "energy": {
+   "mass": [
+    3,
+    4,
+    10
+   ],
+   "dur": [
+    0,
+    0,
+    0
+   ],
+   "heat": [
+    0,
+    0,
+    0
+   ],
+   "rad": [
+    0,
+    0,
+    0
+   ],
+   "thrust": [
+    0,
+    0,
+    300
+   ],
+   "turn": [
+    0,
+    0,
+    4
+   ],
+   "enPassive": [
+    0,
+    0,
+    0
+   ],
+   "enActive": [
+    0,
+    0,
+    0
+   ],
+   "enGen": [
+    0,
+    0,
+    500
+   ],
+   "durRegen": [
+    0,
+    0,
+    0
+   ],
+   "capSolid": [
+    0,
+    0,
+    0
+   ],
+   "capGas": [
+    0,
+    0,
+    0
+   ],
+   "capEnergy": [
+    100,
+    200,
+    300
+   ],
+   "lifeSup": [
+    0,
+    0,
+    0
+   ],
+   "dmgPhys": [
+    null,
+    null,
+    null
+   ],
+   "dmgRad": [
+    null,
+    null,
+    null
+   ],
+   "dmgHeat": [
+    null,
+    null,
+    null
+   ],
+   "fireRange": [
+    null,
+    null,
+    null
+   ],
+   "radar": [
+    0,
+    0,
+    400
+   ],
+   "ecmPower": [
+    0,
+    0,
+    200
+   ],
+   "ecmFreq": [
+    0,
+    0,
+    1
+   ],
+   "ecmDef": [
+    0,
+    0,
+    100
+   ],
+   "overheat": [
+    0,
+    0,
+    10
+   ],
+   "cooldown": [
+    0,
+    0,
+    0
+   ]
+  },
+  "food": {
+   "mass": [
+    5,
+    7,
+    9
+   ],
+   "dur": [
+    0,
+    0,
+    2
+   ],
+   "heat": [
+    0,
+    0,
+    3
+   ],
+   "rad": [
+    0,
+    0,
+    5
+   ],
+   "thrust": [
+    0,
+    0,
+    0
+   ],
+   "turn": [
+    0,
+    0,
+    0
+   ],
+   "enPassive": [
+    0,
+    0,
+    0
+   ],
+   "enActive": [
+    0,
+    0,
+    0
+   ],
+   "enGen": [
+    0,
+    0,
+    0
+   ],
+   "durRegen": [
+    0,
+    0,
+    0
+   ],
+   "capSolid": [
+    0,
+    0,
+    0
+   ],
+   "capGas": [
+    0,
+    0,
+    0
+   ],
+   "capEnergy": [
+    0,
+    0,
+    0
+   ],
+   "lifeSup": [
+    2,
+    3,
+    5
+   ],
+   "dmgPhys": [
+    null,
+    null,
+    null
+   ],
+   "dmgRad": [
+    null,
+    null,
+    null
+   ],
+   "dmgHeat": [
+    null,
+    null,
+    null
+   ],
+   "fireRange": [
+    null,
+    null,
+    null
+   ],
+   "radar": [
+    0,
+    0,
+    0
+   ],
+   "ecmPower": [
+    0,
+    0,
+    0
+   ],
+   "ecmFreq": [
+    0,
+    0,
+    0
+   ],
+   "ecmDef": [
+    0,
+    0,
+    0
+   ],
+   "overheat": [
+    0,
+    0,
+    0
+   ],
+   "cooldown": [
+    2,
+    3,
+    5
+   ]
+  },
   "struct": {
    "mass": [
     10,
@@ -535,24 +708,24 @@ const PARTS_PRESET = {
     1
    ],
    "dmgPhys": [
-    4,
-    6,
-    10
+    null,
+    null,
+    null
    ],
    "dmgRad": [
-    0,
-    0,
-    0
+    null,
+    null,
+    null
    ],
    "dmgHeat": [
-    0,
-    0,
-    0
+    null,
+    null,
+    null
    ],
    "fireRange": [
-    50,
-    80,
-    120
+    null,
+    null,
+    null
    ],
    "radar": [
     20,
@@ -657,24 +830,24 @@ const PARTS_PRESET = {
     3
    ],
    "dmgPhys": [
-    1,
-    2,
-    3
+    null,
+    null,
+    null
    ],
    "dmgRad": [
-    0,
-    1,
-    2
+    null,
+    null,
+    null
    ],
    "dmgHeat": [
-    2,
-    3,
-    6
+    null,
+    null,
+    null
    ],
    "fireRange": [
-    200,
-    400,
-    800
+    null,
+    null,
+    null
    ],
    "radar": [
     300,
@@ -707,7 +880,7 @@ const PARTS_PRESET = {
     0
    ]
   },
-  "bio": {
+  "equip": {
    "mass": [
     5,
     7,
@@ -779,24 +952,24 @@ const PARTS_PRESET = {
     5
    ],
    "dmgPhys": [
-    0,
-    0,
-    0
+    null,
+    null,
+    null
    ],
    "dmgRad": [
-    0,
-    0,
-    0
+    null,
+    null,
+    null
    ],
    "dmgHeat": [
-    0,
-    0,
-    0
+    null,
+    null,
+    null
    ],
    "fireRange": [
-    0,
-    0,
-    0
+    null,
+    null,
+    null
    ],
    "radar": [
     0,
@@ -829,36 +1002,36 @@ const PARTS_PRESET = {
     5
    ]
   },
-  "energy": {
+  "weapon": {
    "mass": [
-    3,
-    4,
-    10
+    10,
+    12,
+    16
    ],
    "dur": [
-    0,
-    0,
-    0
+    3,
+    2,
+    5
    ],
    "heat": [
-    0,
-    0,
-    0
+    2,
+    1,
+    3
    ],
    "rad": [
-    0,
-    0,
-    0
+    1,
+    3,
+    2
    ],
    "thrust": [
     0,
     0,
-    300
+    0
    ],
    "turn": [
     0,
     0,
-    4
+    0
    ],
    "enPassive": [
     0,
@@ -873,7 +1046,7 @@ const PARTS_PRESET = {
    "enGen": [
     0,
     0,
-    500
+    0
    ],
    "durRegen": [
     0,
@@ -891,9 +1064,9 @@ const PARTS_PRESET = {
     0
    ],
    "capEnergy": [
-    100,
-    200,
-    300
+    0,
+    0,
+    0
    ],
    "lifeSup": [
     0,
@@ -901,49 +1074,49 @@ const PARTS_PRESET = {
     0
    ],
    "dmgPhys": [
-    0,
-    0,
-    20
+    null,
+    null,
+    null
    ],
    "dmgRad": [
-    2,
-    6,
-    30
+    null,
+    null,
+    null
    ],
    "dmgHeat": [
-    1,
-    3,
-    10
+    null,
+    null,
+    null
    ],
    "fireRange": [
-    0,
-    0,
-    500
+    null,
+    null,
+    null
    ],
    "radar": [
     0,
     0,
-    400
+    0
    ],
    "ecmPower": [
     0,
     0,
-    200
+    0
    ],
    "ecmFreq": [
     0,
     0,
-    1
+    0
    ],
    "ecmDef": [
     0,
     0,
-    100
+    0
    ],
    "overheat": [
-    0,
-    0,
-    10
+    1,
+    2,
+    3
    ],
    "cooldown": [
     0,
@@ -953,149 +1126,105 @@ const PARTS_PRESET = {
   }
  },
  "comp": {
-  "weapon_mount": {
-   "struct": 3,
-   "compute": 1,
-   "bio": 0,
-   "energy": 0
-  },
-  "frame": {
-   "struct": 8,
-   "compute": 0,
-   "bio": 0,
-   "energy": 0
-  },
-  "ecm": {
-   "struct": 1,
-   "compute": 3,
-   "bio": 1,
-   "energy": 0
-  },
   "engine": {
-   "struct": 3,
+   "struct": 9,
+   "equip": 5,
+   "compute": 2
+  },
+  "generator": {
+   "struct": 5,
+   "equip": 7,
    "compute": 1,
-   "bio": 1,
-   "energy": 1
+   "energy": 2
   },
-  "engine_ion": {
-   "struct": 3,
-   "compute": 3,
-   "bio": 0,
-   "energy": 5
-  },
-  "solar_sail": {
-   "struct": 1,
-   "compute": 1,
-   "bio": 1,
-   "energy": 0
-  },
-  "reactor": {
-   "struct": 4,
-   "compute": 3,
-   "bio": 0,
-   "energy": 4
-  },
-  "gas_storage": {
-   "struct": 2,
-   "compute": 0,
-   "bio": 1,
-   "energy": 1
+  "reactor_atomic": {
+   "struct": 120,
+   "equip": 102,
+   "compute": 50,
+   "energy": 50
   },
   "battery": {
-   "struct": 1,
-   "compute": 1,
-   "bio": 0,
-   "energy": 2
-  },
-  "gun_autocannon": {
-   "struct": 4,
-   "compute": 1,
-   "bio": 0,
-   "energy": 0
-  },
-  "gun_railgun": {
+   "energy": 12,
    "struct": 3,
-   "compute": 1,
-   "bio": 0,
-   "energy": 1
+   "equip": 2
   },
-  "gun_laser": {
-   "struct": 2,
-   "compute": 2,
-   "bio": 0,
-   "energy": 2
+  "gun_kinetic": {
+   "weapon": 10,
+   "struct": 6,
+   "equip": 3,
+   "compute": 1
   },
-  "gun_plasma": {
-   "struct": 2,
-   "compute": 1,
-   "bio": 1,
-   "energy": 1
+  "gun_energy": {
+   "weapon": 4,
+   "compute": 3,
+   "equip": 4,
+   "energy": 4,
+   "struct": 3
   },
   "gun_missile": {
+   "weapon": 12,
+   "compute": 3,
    "struct": 4,
-   "compute": 1,
-   "bio": 0,
-   "energy": 1
+   "equip": 1
   },
-  "gun_torpedo": {
-   "struct": 3,
-   "compute": 1,
-   "bio": 1,
-   "energy": 1
-  },
-  "life_support": {
-   "struct": 2,
-   "compute": 1,
-   "bio": 2,
-   "energy": 0
-  },
-  "colonist": {
-   "struct": 3,
-   "compute": 1,
-   "bio": 3,
-   "energy": 0
+  "ecm": {
+   "compute": 8,
+   "equip": 4,
+   "struct": 2
   },
   "radar": {
-   "struct": 1,
-   "compute": 2,
-   "bio": 0,
-   "energy": 1
+   "compute": 6,
+   "equip": 5,
+   "struct": 3
   },
-  "computer": {
-   "struct": 1,
+  "shield": {
+   "energy": 7,
    "compute": 3,
-   "bio": 0,
-   "energy": 1
+   "equip": 4,
+   "struct": 2
   },
-  "teleport": {
-   "struct": 2,
-   "compute": 3,
-   "bio": 0,
-   "energy": 3
+  "armor": {
+   "struct": 20,
+   "weapon": 12,
+   "equip": 7,
+   "compute": 3
+  },
+  "life_support": {
+   "food": 7,
+   "equip": 5,
+   "struct": 5,
+   "compute": 1
+  },
+  "colonist": {
+   "food": 10,
+   "equip": 4,
+   "struct": 6,
+   "compute": 1
   },
   "miner": {
-   "struct": 4,
-   "compute": 1,
-   "bio": 0,
-   "energy": 1
+   "struct": 7,
+   "equip": 7,
+   "compute": 1
   },
   "repair": {
-   "struct": 2,
-   "compute": 2,
-   "bio": 1,
-   "energy": 0
+   "equip": 8,
+   "struct": 3,
+   "compute": 2
   },
   "cargo": {
-   "struct": 3,
-   "compute": 0,
-   "bio": 1,
-   "energy": 0
+   "struct": 20,
+   "equip": 1
   },
   "hangar": {
-   "struct": 5,
-   "compute": 1,
-   "bio": 1,
-   "energy": 0
+   "struct": 14,
+   "equip": 4,
+   "compute": 1
+  },
+  "teleport": {
+   "struct": 95,
+   "equip": 42,
+   "compute": 25,
+   "energy": 5
   }
  },
  "fuel": [
@@ -1103,5 +1232,5 @@ const PARTS_PRESET = {
   300,
   800
  ],
- "build": "2026-11-13 21:29"
+ "build": "2026-12-06 14:23"
 };

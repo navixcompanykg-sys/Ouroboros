@@ -78,14 +78,11 @@
   window.addEventListener('focus', () => { if (!dirty) reload(false); });
 
   // ---------- расчёт по таблице компонентов ----------
-  // Сколько сырья уходит на предмет по составу из data/parts.json, с масштабом корабля ×10
-  // (ТЗ §8.10). Это справка: цена может быть назначена и другая.
-  // Части корабля собираются ИЗ КОМПОНЕНТОВ (решение пользователя): состав предмета из таблицы
-  // компонентов × масштаб корабля ×10 (ТЗ §8.10).
+  // Состав модуля задан в ТЗ §5.7 (partComp в data.js), масштаба корабля больше нет — см.
+  // SHIP_SCALE в colony.js. Это справка: цена может быть назначена и другая.
   function computedPart(key) {
-    const comp = (tbl.comp || {})[key] || {};
-    const out = {};
-    for (const m of MAT_TYPES) out[m.key] = (+comp[m.key] || 0) * SHIP_SCALE;
+    const comp = partComp(key), out = {};
+    for (const m of MAT_TYPES) out[m.key] = comp[m.key] || 0;
     return out;
   }
   // Один компонент 1 уровня в условных единицах (RESOURCE_VALUE, data.js).
@@ -178,9 +175,12 @@
     mineRef = mineValue();
     $('bld-body').innerHTML = COL_BUILDINGS.map(B => {
       const v = prices.buildings[B.key];
-      v.comp = v.comp || { struct: 0, compute: 0, bio: 0, energy: 0 };
+      // Виды компонентов — шесть (ТЗ §5.4); у цен, сохранённых до перевода, лежат старые ключи,
+      // поэтому недостающие просто добавляем нулями, а чужие не трогаем.
+      v.comp = v.comp || {};
+      for (const m of MAT_TYPES) if (v.comp[m.key] === undefined) v.comp[m.key] = 0;
       const num = (f, title) => `<td class="n"><input type="number" min="0" step="10" data-b="${B.key}" data-f="${f}" value="${v[f] || 0}" title="${title}"></td>`;
-      const cnum = m => `<td class="n"><input type="number" min="0" step="10" data-b="${B.key}" data-cf="${m}" value="${v.comp[m] || 0}" title="компонентов типа «${MAT_TYPE[m].name}»"></td>`;
+      const cnum = m => `<td class="n"><input type="number" min="0" step="10" data-b="${B.key}" data-cf="${m}" value="${v.comp[m] || 0}" title="компонентов типа «${(MAT_TYPE[m] || { name: m }).name}»"></td>`;
       const val = v.s * (RESOURCE_VALUE.silicates || 0) + v.c * (RESOURCE_VALUE.silicon || 0) +
         (v.b || 0) * (RESOURCE_VALUE.microbiota || 0) + rawValue(v) +
         MAT_TYPES.reduce((a, m) => a + (v.comp[m.key] || 0) * compValue(m.key, v.compTier || 1), 0);
@@ -191,7 +191,7 @@
         `<td class="g">${COL_GROUP_NAME[B.upkeep]}</td>` +
         num('s', 'структурного сырья на постройку') + num('c', 'вычислительного сырья на постройку') +
         num('b', 'биомассы на постройку — нужна только куполу и ферме') +
-        cnum('struct') + cnum('compute') + cnum('bio') + cnum('energy') + tierSel +
+        MAT_TYPES.map(m => cnum(m.key)).join('') + tierSel +
         `<td class="n"><input type="number" min="0" step="1" data-b="${B.key}" data-f="uniq" value="${v.uniq}" title="планетарных единиц"></td>` +
         num('up', 'содержание за час, сырьём своего типа; у шахт его нет') +
         num('h2', 'водорода за такт на энергию') +
@@ -206,28 +206,38 @@
       if (P.group !== group) {
         group = P.group;
         const G = PART_GROUPS.find(x => x.key === group);
-        out += `<tr class="hd"><td colspan="7">${G ? G.name : group}</td></tr>`;
+        out += `<tr class="hd"><td colspan="${MAT_TYPES.length + 3}">${G ? G.name : group}</td></tr>`;
       }
-      const v = prices.parts[P.key], calc = computedPart(P.key);
-      const comp = (tbl.comp || {})[P.key] || {};
-      const compTxt = MAT_TYPES.filter(m => comp[m.key]).map(m => m.name.toLowerCase() + ' ' + comp[m.key]).join(', ') || '—';
-      const num = m => `<td class="n"><input type="number" min="0" step="10" data-p="${P.key}" data-f="${m}" value="${v[m] || 0}"></td>`;
-      const total = MAT_TYPES.reduce((a, m) => a + (v[m.key] || 0), 0);
-      const calcTotal = MAT_TYPES.reduce((a, m) => a + (calc[m.key] || 0), 0);
-      out += `<tr><td>${P.name}<i>состав: ${compTxt}</i></td>` +
-        MAT_TYPES.map(m => num(m.key)).join('') +
-        `<td class="n" data-ptot="${P.key}"><b>${n0(total)}</b>${total !== calcTotal ? `<i>расчёт ${n0(calcTotal)}</i>` : ''}</td>` +
-        `<td class="n" data-pval="${P.key}">${n0(partValue(v))}</td></tr>`;
+      // СОСТАВ ЗАДАН В ТЗ §5.7 — здесь он показан, а не вводится: цена модуля выводится из него
+      // и из цен компонентов, править её отдельно значило бы завести второе число на ту же вещь.
+      const comp = partComp(P.key);
+      const total = MAT_TYPES.reduce((a, m) => a + (comp[m.key] || 0), 0);
+      out += `<tr><td>${P.name}<i>уровень модуля = уровень компонентов</i></td>` +
+        MAT_TYPES.map(m => `<td class="n">${comp[m.key] || 0}</td>`).join('') +
+        `<td class="n"><b>${n0(total)}</b></td>` +
+        `<td class="n">${TIERS.map(t => n0(partPrice(P.key, t))).join(' / ')}</td></tr>`;
     }
+    // Корпус — отдельной строкой: он не модуль, но стоит денег по числу палуб (ТЗ §5.7).
+    out += `<tr class="hd"><td colspan="${MAT_TYPES.length + 3}">Корпус</td></tr>` +
+      `<tr><td>Палуба (каркас и обшивка)<i>цена корпуса = число палуб × эта цена</i></td>` +
+      MAT_TYPES.map(m => `<td class="n">${DECK_FRAME[m.key] || 0}</td>`).join('') +
+      `<td class="n"><b>${n0(Object.values(DECK_FRAME).reduce((a, x) => a + x, 0))}</b></td>` +
+      `<td class="n">${n0(deckPrice())}</td></tr>`;
     $('part-body').innerHTML = out;
   }
 
   // ---------- эталон стоимости ----------
   function renderValue() {
     const rows = RESOURCES_OLD.map(r => `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]] || "старое сырьё"}</td>` +
-      `<td class="n">${n0(RESOURCE_VALUE[r.key])}</td><td class="n">${RESOURCE_STATS[r.key].avg}</td></tr>`).join('');
-    const comps = MAT_TYPES.map(m => `<tr><td>Компонент: ${m.name}</td><td class="g">1 уровень</td>` +
-      `<td class="n">${n0(compValue(m.key))}</td><td class="n g">3 × ${RESOURCES_OLD.find(r => r.key === m.res[0]).name.toLowerCase()}</td></tr>`).join('');
+      `<td class="n">${n0(RESOURCE_VALUE[r.key])}</td><td class="n">${(RESOURCE_STATS[r.key] || {}).avg ?? '—'}</td></tr>`).join('');
+    // Рецепт компонента — из ТЗ §5.4.1 (compMix в data.js): два ингредиента, а не «3 × своё сырьё».
+    const ingName = k => { const r = RAW_ALL.find(x => x.key === k); if (r) return r.name.toLowerCase();
+      const c = COMPONENTS.find(x => x.key === k.slice(0, -1));
+      return c ? c.name.split(' ')[0].toLowerCase() + ' ' + k.slice(-1) + ' ур.' : k; };
+    const comps = MAT_TYPES.map(m => { const mix = compMix(m.key, 1) || {};
+      return `<tr><td>Компонент: ${m.name}</td><td class="g">1 уровень</td>` +
+        `<td class="n">${n0(compValue(m.key))}</td><td class="n g">${
+          Object.keys(mix).map(k => mix[k] + ' × ' + ingName(k)).join(' + ')}</td></tr>`; }).join('');
     $('val-body').innerHTML = rows + comps;
   }
 
@@ -235,13 +245,22 @@
   // было видно сразу на итоге, а не считать в уме.
   function renderShips() {
     const rows = loadDesigns().map(d => {
-      const cost = {}, mods = designModules(d).concat(d.decks.map(() => 'frame'));
-      for (const key of mods) {
-        const v = prices.parts[key]; if (!v) continue;
-        for (const m of MAT_TYPES) cost[m.key] = (cost[m.key] || 0) + (v[m.key] || 0);
+      // Состав модуля — из ТЗ §5.7, уровень компонентов = уровень модуля (ТЗ §7.0);
+      // плюс КОРПУС: число палуб × состав палубы (DECK_FRAME).
+      const cost = {};
+      let tot = 0, val = 0;
+      for (const m of designPlaced(d)) {
+        const comp = partComp(m.key);
+        for (const k in comp) {
+          cost[k] = (cost[k] || 0) + comp[k];
+          tot += comp[k];
+          val += comp[k] * compValue(k, m.tier);
+        }
       }
-      const tot = MAT_TYPES.reduce((a, m) => a + (cost[m.key] || 0), 0);
-      const val = MAT_TYPES.reduce((a, m) => a + (cost[m.key] || 0) * compValue(m.key), 0);
+      for (const k in DECK_FRAME) {
+        const n = DECK_FRAME[k] * d.decks.length;
+        cost[k] = (cost[k] || 0) + n; tot += n; val += n * compValue(k, DECK_TIER);
+      }
       return { name: d.name, mods: designModules(d).length, tot, val };
     }).sort((a, b) => a.val - b.val);
     $('ship-body').innerHTML = rows.map(r =>

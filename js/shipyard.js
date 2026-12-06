@@ -14,18 +14,31 @@
   const fmtN = (x, k = 0) => x.toFixed(k).replace('.', ',');
   const kms = v => isFinite(v) ? `${Math.round(v * KMS_PER_UNIT).toLocaleString('ru-RU')} км/с` : '∞';
 
-  // Цитадель: первые слоты — обязательные модули.
+  // Цитадель: первые места — обязательные модули (уровень, который игрок им задал, сохраняется).
   function fixCitadel(d) {
-    const cls = shipClass(d.decks.length);
     for (const dk of d.decks) if (deckSector(dk[0], dk[1]) === CITADEL_SECTOR)
-      CITADEL_MANDATORY.forEach((m, i) => { if (i < cls.perDeck) dk[2][i] = m; });
+      CITADEL_MANDATORY.forEach((m, i) => {
+        const t = dk[2][i] && modKey(dk[2][i]) === m ? modTier(dk[2][i]) : 1;
+        dk[2][i] = modId(m, t);
+      });
+  }
+  // Сколько слотов занято на палубе и сколько осталось (модуль 1/2/3 уровня — 1/2/4 слота).
+  function deckUse(dk) {
+    const cap = deckSlots(dk[0], dk[1]);
+    let used = 0;
+    for (const x of dk[2] || []) { const k = modKey(x); if (!SHIP_PART[k]) continue;
+      const s = partSlotSize(modTier(x)); if (used + s > cap) continue; used += s; }
+    return { cap, used, free: cap - used };
+  }
+  // Палуба целиком занята двигателями — условие установки двигателя кормовее (v2 canPlaceEngine).
+  function deckAllEngines(dk) {
+    const { cap, used } = deckUse(dk);
+    return used >= cap && (dk[2] || []).every(x => !SHIP_PART[modKey(x)] || isEngine(x));
   }
   // Двигатель на палубе (r, c) — только если все построенные палубы левее в том же ряду (ближе к корме)
   // целиком заняты двигателями (v2 canPlaceEngine: «чтоб не устанавливался задним числом»).
   function canPlaceEngine(d, r, c) {
-    const per = shipClass(d.decks.length).perDeck;
-    for (const dk of d.decks) if (dk[0] === r && dk[1] < c)
-      for (let s = 0; s < per; s++) if (!isEngine(dk[2][s])) return false;
+    for (const dk of d.decks) if (dk[0] === r && dk[1] < c && !deckAllEngines(dk)) return false;
     return true;
   }
 
@@ -75,14 +88,14 @@
 
   // ---------- Палубы ----------
   function renderGrid() {
-    const d = design(), g = $('deck-grid'), per = shipClass(d.decks.length).perDeck;
+    const d = design(), g = $('deck-grid');
     let html = '';
     for (let r = 0; r < DECK_ROWS; r++) for (let c = 0; c < DECK_COLS; c++) {
       const sec = deckSector(r, c), dk = deckAt(d, r, c), key = r + ':' + c;
-      const used = dk ? dk[2].slice(0, per).filter(Boolean).length : 0;
+      const u = dk ? deckUse(dk) : null;
       html += `<button class="deck${dk ? ' built' : ''}${sec === CITADEL_SECTOR ? ' citadel' : ''}${key === selDeck ? ' sel' : ''}"` +
         ` data-r="${r}" data-c="${c}" title="${SECTOR_NAMES[sec]}">${sec === CITADEL_SECTOR ? 'Ц' : sec}` +
-        (dk ? `<i>${used}/${per}</i>` : '') + '</button>';
+        (u ? `<i>${u.used}/${u.cap}</i>` : '') + '</button>';
     }
     g.innerHTML = html;
   }
@@ -107,30 +120,48 @@
     if (!selDeck) { el.innerHTML = ''; return; }
     const [r, c] = selDeck.split(':').map(Number), dk = deckAt(d, r, c);
     if (!dk) { el.innerHTML = ''; return; }
-    const cls = shipClass(d.decks.length), sec = deckSector(r, c), cit = sec === CITADEL_SECTOR;
+    const sec = deckSector(r, c), cit = sec === CITADEL_SECTOR, u = deckUse(dk);
     const engOk = canPlaceEngine(d, r, c);
-    let html = `<h3>Палуба ${r + 1}·${c + 1} — ${SECTOR_NAMES[sec]} · модулей на палубу: ${cls.perDeck}</h3>`;
-    for (let s = 0; s < cls.perDeck; s++) {
-      const curK = dk[2][s] || '';
-      if (cit && s < CITADEL_MANDATORY.length) {
-        html += `<div class="slot"><span>${s + 1}</span><div class="lock">🔒 ${SHIP_MODULE[curK].name} — обязательно</div></div>`;
-        continue;
-      }
-      html += `<div class="slot"><span>${s + 1}</span><select data-s="${s}"><option value="">— пусто —</option>` +
-        SHIP_MODULES.map(m => {
-          const lock = isEngine(m.key) && !engOk;
-          return `<option value="${m.key}"${m.key === curK ? ' selected' : ''}${lock ? ' disabled' : ''}>${m.name} · ${m.mass} т${lock ? ' (левее не двигатели)' : ''}</option>`;
-        }).join('') + '</select></div>';
-    }
-    const extra = dk[2].slice(cls.perDeck).filter(Boolean).length;
-    if (extra) html += `<div class="warn">При классе «${cls.name}» на палубе ${cls.perDeck} слота — ещё ${extra} модул. не учитываются.</div>`;
-    html += '<div class="muted small-text">Форма корабля закреплена — палубы не добавляются и не снимаются.</div>';
-    el.innerHTML = html;
-    el.querySelectorAll('select').forEach(sel => sel.onchange = () => {
-      dk[2][+sel.dataset.s] = sel.value || null;
-      while (dk[2].length && !dk[2][dk[2].length - 1]) dk[2].pop();
-      save(); render();
+    // МЕСТО НА ПАЛУБЕ — В СЛОТАХ (ТЗ §7.0): модуль 1 уровня занимает 1 слот, 2 уровня — 2,
+    // 3 уровня — 4, то есть обычную палубу целиком. Поэтому палуба — это СПИСОК модулей со
+    // своими уровнями, а не набор пронумерованных ячеек: уровень меняет размер модуля.
+    const mods = (dk[2] || []).filter(x => SHIP_PART[modKey(x)]);
+    let html = `<h3>Палуба ${r + 1}·${c + 1} — ${SECTOR_NAMES[sec]} · слотов занято ${u.used} из ${u.cap}</h3>`;
+    const tierOpts = (key, t) => [1, 2, 3].map(x => {
+      const size = partSlotSize(x), fits = size <= u.free + partSlotSize(t);
+      return `<option value="${x}"${x === t ? ' selected' : ''}${fits ? '' : ' disabled'}>${x} ур. · ${size} слот${size > 1 ? 'а' : ''} · ${partMass(key, x)} т</option>`;
+    }).join('');
+    mods.forEach((x, i) => {
+      const key = modKey(x), t = modTier(x), lock = cit && i < CITADEL_MANDATORY.length;
+      html += `<div class="slot"><span>${i + 1}</span>` +
+        (lock ? `<div class="lock">🔒 ${SHIP_PART[key].name} — обязательно</div>`
+              : `<select data-i="${i}" data-f="key">` + SHIP_MODULES.map(m => {
+                  const no = isEngine(m.key) && !engOk;
+                  return `<option value="${m.key}"${m.key === key ? ' selected' : ''}${no ? ' disabled' : ''}>${m.name}${no ? ' (левее не двигатели)' : ''}</option>`;
+                }).join('') + '</select>') +
+        `<select data-i="${i}" data-f="tier">${tierOpts(key, t)}</select>` +
+        (lock ? '' : `<button class="x" data-i="${i}" title="снять">✕</button>`) + '</div>';
     });
+    if (u.free > 0) html += '<div class="slot"><span>+</span><select data-f="add"><option value="">— добавить модуль —</option>' +
+      SHIP_MODULES.map(m => {
+        const no = isEngine(m.key) && !engOk;
+        return `<option value="${m.key}"${no ? ' disabled' : ''}>${m.name} · ${m.mass} т${no ? ' (левее не двигатели)' : ''}</option>`;
+      }).join('') + '</select></div>';
+    const skipped = mods.length - designPlaced({ decks: [dk] }).length;
+    if (skipped > 0) html += `<div class="warn">Не помещается ${skipped} модул. — слотов на палубе ${u.cap}.</div>`;
+    html += '<div class="muted small-text">Форма корабля закреплена — палубы не добавляются и не снимаются. ' +
+      'Уровень модуля = уровень его компонентов; улучшения нет, но модуль выше уровнем занимает больше слотов.</div>';
+    el.innerHTML = html;
+    const put = (i, key, t) => { dk[2][i] = modId(key, t); save(); render(); };
+    el.querySelectorAll('select[data-f="key"]').forEach(sel => sel.onchange = () =>
+      put(+sel.dataset.i, sel.value, modTier(mods[+sel.dataset.i])));
+    el.querySelectorAll('select[data-f="tier"]').forEach(sel => sel.onchange = () =>
+      put(+sel.dataset.i, modKey(mods[+sel.dataset.i]), +sel.value));
+    el.querySelectorAll('button.x').forEach(b => b.onclick = () => {
+      dk[2].splice(+b.dataset.i, 1); save(); render();
+    });
+    const add = el.querySelector('select[data-f="add"]');
+    if (add) add.onchange = () => { if (add.value) { dk[2].push(modId(add.value, 1)); save(); render(); } };
   }
 
   // ---------- Характеристики ----------
@@ -141,8 +172,9 @@
     const ms2 = st.accel * KMS_PER_UNIT * 1000 / (365.25 * 86400 / 240), g = ms2 / 9.81;
     const rows = [
       ['Класс', st.cls.name],
-      ['Палуб / слотов / модулей', `${st.decks} / ${st.slots} / ${st.modules}`],
+      ['Палуб / слотов / модулей', `${st.decks} / ${st.used} из ${st.slots} / ${st.modules}`],
       ['Масса', `${fmtN(st.mass)} т`],
+      ['Корпус', `${st.decks} × ${fmtN(deckMass())} т = ${fmtN(st.decks * deckMass())} т · ${(st.decks * deckPrice()).toLocaleString('ru-RU')} токенов`],
       ['Прочность', st.durability],
       ['Двигателей', st.engines],
       ['Выработка энергии', `${st.energyGen} / с`],
@@ -157,23 +189,23 @@
       ['Топливо', `${st.fuelName} (${FUEL[st.fuelKey].tier})` + (st.burnPerCycle > 0 ? `, ${st.fuelUnits} ед.` : st.engines ? ' — двигатели кормит реактор' : '')],
       ['Запас Δv', st.burnPerCycle > 0 ? kms(st.dv) : st.engines ? '∞' : '—'],
       ['Орудий', st.weapons],
-      ['Грузовых отсеков', st.cargo],
+      ['Трюмов', st.cargo],
       ['Аккумуляторы', st.battery ? `${st.battery.toLocaleString('ru-RU')} энергии` : '—'],
     ];
     let html = '<div class="kv">' + rows.map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join('') + '</div>';
-    if (st.engines && st.ratio < 1) html += `<div class="warn">Энергии хватает на ${Math.round(st.ratio * 100)}% тяги: спрос ${st.energyDemand}, подача ${st.supply} (реакторы + газохранилища).</div>`;
+    if (st.engines && st.ratio < 1) html += `<div class="warn">Энергии хватает на ${Math.round(st.ratio * 100)}% тяги: спрос ${st.energyDemand}, подача ${st.supply} (атомный реактор + сжигание топлива в генераторах).</div>`;
     if (!st.engines) html += '<div class="warn">Нет двигателей — корабль не полетит.</div>';
-    html += '<div class="muted small-text">Массы модулей — по умолчанию, цен нет (экономика v3 другая). Расчёт тяги — в <a href="reference.html">справочнике</a>: ускорение растёт со скоростью; средний корабль на тритии пересекает систему за 1,5 мин и разгоняется до c за 2 мин.</div>';
+    html += '<div class="muted small-text">Массы и прочность модулей — из ТЗ §5.7 и §7.4.1 (состав в компонентах, 20 % массы в отходы при сборке); цена — в <a href="reference.html">справочнике</a>. Расчёт тяги: ускорение растёт со скоростью, эталон на тритии пересекает систему за 1,5 мин и разгоняется до c за 2 мин.</div>';
     $('st-main').innerHTML = html;
 
     // Секторы: прочность палуб (3 + модули) и орудия — без цитадели (v2 sectorStats).
-    const per = st.cls.perDeck, sec = Array.from({ length: 6 }, () => ({ pp: 0, om: 0, n: 0 }));
-    for (const [r, c, mods] of d.decks) {
-      const s = deckSector(r, c); if (s === CITADEL_SECTOR) continue;
+    const sec = Array.from({ length: 6 }, () => ({ pp: 0, om: 0, n: 0 }));
+    for (const dk of d.decks) {
+      const s = deckSector(dk[0], dk[1]); if (s === CITADEL_SECTOR) continue;
       let pp = 3;
-      for (const k of mods.slice(0, per)) if (k && SHIP_MODULE[k]) {
-        pp += SHIP_MODULE[k].dur;
-        if (k === 'weapon_mount') sec[s].om++;
+      for (const m of designPlaced({ decks: [dk] })) {
+        pp += partDurability(m.key, m.tier);
+        if (isGun(m.key)) sec[s].om++;
       }
       sec[s].pp += pp; sec[s].n++;
     }
@@ -189,7 +221,8 @@
   // Конструктор и экран «Компоненты и производство» считают ОДНИМ кодом (js/components.js) по
   // ОДНОЙ таблице (data/parts.json): состав оборудования и влияние компонентов — оттуда, тут
   // только выбор уровней и показ. Правило «одна величина — одно место» (docs/Уроки.md §3).
-  let parts = null, cmpOpt = { tier: 2, power: 2, fuel: 2, gun: 'gun_autocannon' };
+  // По умолчанию — всё 1 уровня: именно так собраны стартовые корабли (решение пользователя).
+  let parts = null, cmpOpt = { tier: 1, power: 1, fuel: 1, gun: 'gun_kinetic' };
   const cmpNum = (x, k = 0) => !isFinite(x) ? '—'
     : x.toLocaleString('ru-RU', { minimumFractionDigits: k, maximumFractionDigits: k });
   const cmpTime = t => !isFinite(t) ? '—' : t < 120 ? cmpNum(t, 1) + ' с'
@@ -268,7 +301,9 @@
         : 'таблица: начальный пресет';
     } catch (e) { $('cmp-src').textContent = 'таблицу компонентов загрузить не вышло'; }
     renderCmpControls();
-    renderCmpStats();
+    // ПЕРЕРИСОВЫВАЕМ ВСЁ, а не только сводку по компонентам: до загрузки таблицы полёт считался
+    // запасным расчётом (ships.js), и в «Характеристиках» стояли другие ускорение и время.
+    render();
   })();
 
   $('b-mine').onclick = () => { World.setDesign(design().name); renderList(); renderStats(); };
@@ -280,7 +315,7 @@
   function render() {
     $('d-name').value = design().name;
     $('d-fuel').value = designFuel(design());
-    $('d-class').textContent = `${shipClass(design().decks.length).name} — палуб ${design().decks.length}, на каждой до ${shipClass(design().decks.length).perDeck} модулей`;
+    $('d-class').textContent = `${shipClass(design().decks.length).name} — палуб ${design().decks.length}, слотов ${designSlots(design())} (цитадель ${CITADEL_SLOTS}, прочие по ${DECK_SLOTS})`;
     renderList(); renderGrid(); renderDeckEdit(); renderStats();
   }
   render();

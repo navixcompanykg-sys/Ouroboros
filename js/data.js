@@ -102,6 +102,276 @@ const COMPONENT_MASS = (() => {
   return m;
 })();
 
+// ---------- ОБОРУДОВАНИЕ КОРАБЛЯ: 18 модулей × 3 уровня (ТЗ §7.0, §5.7, §7.4.1) ----------
+// Решения пользователя 2026-12-01…06. ЕДИНЫЙ перечень на всю игру: отсюда его берут и конструктор
+// (SHIP_MODULES в ships.js), и таблица компонентов (PARTS в components.js). Двух списков модулей,
+// как было раньше, больше нет (docs/Уроки.md §3).
+//   comp  — СОСТАВ в компонентах (§5.7, доли задал пользователь «по логике реального мира»).
+//           Уровень модуля = уровень ВСЕХ его компонентов, улучшения модуля нет; состав от уровня
+//           не зависит. Отсюда выводятся и масса, и цена — руками они не задаются.
+//   grade — СТЕПЕНЬ ПРОЧНОСТИ 1…10 (§7.4.1): перечень степеней задал пользователь, из сырья
+//           прочность не выводится («исходя из реальной хрупкости без оглядки на компоненты»).
+//   tiers — как называется модуль или что у него меняется на каждом уровне (§7.0).
+const SHIP_PART_GROUPS = [
+  { key: 'drive',   name: 'Двигатели' },
+  { key: 'power',   name: 'Энергетика' },
+  { key: 'guns',    name: 'Орудия' },
+  { key: 'systems', name: 'Системы корабля' },
+  { key: 'service', name: 'Служебные модули' },
+];
+const SHIP_PARTS = [
+  { key: 'engine',       group: 'drive',   grade: 4,  name: 'Двигатель',
+    comp: { struct: 9, equip: 5, compute: 2 },  tiers: ['химический', 'ионный', 'термоядерный'] },
+  { key: 'generator',    group: 'power',   grade: 8,  name: 'Генератор',
+    comp: { struct: 5, equip: 7, compute: 1, energy: 2 },
+    tiers: ['1 энергоноситель/с', '3 в секунду', '8 в секунду'] },
+  { key: 'reactor_atomic', group: 'power',   grade: 3,  name: 'Атомный реактор',
+    comp: { struct: 120, equip: 102, compute: 50, energy: 50 },
+    tiers: ['1 000 энергии/с', '2 000 в секунду', '3 000 в секунду'] },
+  { key: 'battery',      group: 'power',   grade: 4,  name: 'Аккумулятор',
+    comp: { energy: 12, struct: 3, equip: 2 } },
+  { key: 'gun_kinetic',  group: 'guns',    grade: 6,  name: 'Кинетическое орудие',
+    comp: { weapon: 10, struct: 6, equip: 3, compute: 1 },
+    tiers: ['автопушка', 'рельсотрон', 'гаусс-пушка'] },
+  { key: 'gun_energy',   group: 'guns',    grade: 3,  name: 'Энергетическое орудие',
+    comp: { weapon: 4, compute: 3, equip: 4, energy: 4, struct: 3 },
+    tiers: ['лазер', 'плазмапушка', 'пучковое орудие'] },
+  { key: 'gun_missile',  group: 'guns',    grade: 6,  name: 'Ракеты',
+    // 2 уровень пользователь обозначил «…» — название ДОПУЩЕНИЕ, механика по уровню задана (§5.4).
+    comp: { weapon: 12, compute: 3, struct: 4, equip: 1 },
+    tiers: ['ракеты', 'тяжёлые ракеты', 'торпеды'] },
+  { key: 'ecm',          group: 'systems', grade: 1,  name: 'Модуль РЭБ',
+    comp: { compute: 8, equip: 4, struct: 2 } },
+  { key: 'radar',        group: 'systems', grade: 1,  name: 'Радар',
+    comp: { compute: 6, equip: 5, struct: 3 } },
+  { key: 'shield',       group: 'systems', grade: 8,  name: 'Щит',
+    comp: { energy: 7, compute: 3, equip: 4, struct: 2 } },
+  { key: 'armor',        group: 'systems', grade: 10, name: 'Броня',
+    comp: { struct: 20, weapon: 12, equip: 7, compute: 3 } },
+  { key: 'life_support', group: 'service', grade: 9,  name: 'Жизнеобеспечение',
+    comp: { food: 7, equip: 5, struct: 5, compute: 1 } },
+  { key: 'colonist',     group: 'service', grade: 5,  name: 'Колониальный модуль',
+    comp: { food: 10, equip: 4, struct: 6, compute: 1 } },
+  { key: 'miner',        group: 'service', grade: 5,  name: 'Шахтёр',
+    comp: { struct: 7, equip: 7, compute: 1 } },
+  { key: 'repair',       group: 'service', grade: 2,  name: 'Ремонтный модуль',
+    comp: { equip: 8, struct: 3, compute: 2 } },
+  { key: 'cargo',        group: 'service', grade: 7,  name: 'Трюм',
+    comp: { struct: 20, equip: 1 } },
+  { key: 'hangar',       group: 'service', grade: 7,  name: 'Ангар',
+    comp: { struct: 14, equip: 4, compute: 1 } },
+  { key: 'teleport',     group: 'service', grade: 2,  name: 'Телепорт',
+    comp: { struct: 95, equip: 42, compute: 25, energy: 5 } },
+];
+const SHIP_PART = Object.fromEntries(SHIP_PARTS.map(p => [p.key, p]));
+// Какие параметры есть у модуля ПОМИМО закреплённых (масса, прочность, термостойкость,
+// радиозащита — они у всего, FIXED_SLOTS). Это наличие и порядок, сами числа — в таблице
+// влияния пользователя (components.html); здесь — начальный список. Перенос прежних 24
+// модулей: вычислительный модуль ушёл в радар, поэтому РЭБ-защита теперь у радара.
+// РЕЖИМ ПОТРЕБЛЕНИЯ ЭНЕРГИИ — ПО ВИДАМ ОБОРУДОВАНИЯ (слова пользователя): НЕ потребляют
+// генератор, атомный реактор, аккумуляторы, трюм и броня; ПАССИВНО — РЭБ, жизнеобеспечение,
+// колониальный модуль, радар и ангар; АКТИВНО — двигатели, все орудия, щит, телепорт, шахтёр
+// и ремонтный модуль. Прежний вычислительный модуль потреблял активно, но он влит в РАДАР,
+// а радар по этому правилу пассивен — при переносе таблицы чужой режим отбрасывается.
+const SHIP_PART_ENERGY = {
+  engine: 'enActive', gun_kinetic: 'enActive', gun_energy: 'enActive', gun_missile: 'enActive',
+  shield: 'enActive', teleport: 'enActive', miner: 'enActive', repair: 'enActive',
+  ecm: 'enPassive', life_support: 'enPassive', colonist: 'enPassive', radar: 'enPassive', hangar: 'enPassive',
+  generator: null, reactor_atomic: null, battery: null, cargo: null, armor: null,
+};
+const ENERGY_PARAMS = ['enActive', 'enPassive'];
+// ЧИСЛА ПОТРЕБЛЕНИЯ — ЗАДАЛ ПОЛЬЗОВАТЕЛЬ (2026-12-06), по уровням модуля. Из влияния компонентов
+// они БОЛЬШЕ НЕ ВЫВОДЯТСЯ: строки «активное» и «пассивное потребление» в таблице влияния закрыты.
+// Кинетическому орудию задано одно число на все уровни («активное потребление 1»), у ракет нуля
+// — они энергии не едят вовсе.
+// Считать баланс надо ОТ ВЫРАБОТКИ ГЕНЕРАТОРОВ, а не от спроса двигателей (слова пользователя):
+// «на 100 % мощь они будут работать не всегда, если не хватает генераторов или качества топлива».
+const PART_ENERGY_VALUE = {
+  engine:       [200, 1000, 2000],
+  gun_kinetic:  [1, 1, 1],
+  gun_energy:   [20, 30, 50],
+  gun_missile:  [0, 0, 0],
+  shield:       [50, 200, 800],
+  miner:        [10, 20, 30],
+  repair:       [20, 30, 50],
+  teleport:     [10000, 20000, 30000],
+  ecm:          [100, 200, 300],
+  radar:        [2, 3, 5],
+  life_support: [3, 5, 8],
+  colonist:     [10, 20, 30],
+  hangar:       [20, 30, 50],
+};
+// Сколько ест модуль на своём уровне. Режим (активное или пассивное) — SHIP_PART_ENERGY выше.
+// ЗАПАС ЭНЕРГИИ — ЧИСЛА ПОЛЬЗОВАТЕЛЯ ПО УРОВНЯМ (2026-12-06), как и потребление. Раньше ёмкость
+// выводилась из влияния компонентов, и выходила нелепость: аккумулятор хранил меньше двигателя
+// (у него просто компонентов было меньше), а главным складом энергии оказывался атомный реактор
+// из 322 компонентов. Теперь ёмкость задаётся прямо.
+// Все числа — пользователя (2026-12-06); у двигателя хранения БОЛЬШЕ НЕТ (его слово).
+// Аккумулятор — главный склад энергии. Его ёмкость снижена вдвое НАРОЧНО: пользователь хотел,
+// «чтоб для телепорта нужно было два аккумулятора». Так и вышло — телепорт ест 10 000 / 20 000 /
+// 30 000 в секунду, и ровно два аккумулятора СВОЕГО уровня дают секунду его работы.
+const PART_CAP_VALUE = {
+  battery:        [5000, 10000, 15000],
+  reactor_atomic: [3000, 5000, 8000],
+  generator:      [2000, 3000, 5000],
+  shield:         [1000, 2000, 3000],
+  engine:         [0, 0, 0],
+};
+// ВЛИЯНИЕ ГРУЗА НА РАЗГОН — ЛОГАРИФМИЧЕСКОЕ (решение пользователя 2026-12-06: «нужно влияние массы
+// на ускорение сделать логарифмическим, чтоб большие массы груза не так сильно влияли»).
+// Было прямое `корпус ÷ (корпус + груз)`: полный трюм весил в сотни раз больше корабля, и разгон
+// падал в те же сотни раз — корабль переставал летать вовсе. Теперь:
+//     доля разгона = 1 ÷ (1 + ln(1 + груз ÷ корпус) ÷ CARGO_SOFT)
+// Пустой трюм — ровно 1, дальше спад замедляется, но ноля не достигает никогда: гружёный корабль
+// всегда летит, просто медленно. CARGO_SOFT — ручка: МЕНЬШЕ значит груз мешает СИЛЬНЕЕ.
+// 0,5 — поправка пользователя 2026-12-06 («влияние массы груза нужно увеличить, иначе разница
+// с полностью загруженным трюмом невелика, думаю в 2 раза»): логарифм считается с двойным весом,
+// полный трюм режет разгон в 12 раз вместо 6,6.
+// Собственная масса корабля в этом НЕ участвует: тяга на массу корпуса с оборудованием — это ТЗ
+// §7.1 и якорь калибровки, их трогать нельзя.
+const CARGO_SOFT = 0.5;
+const loadFactor = (hull, cargo) =>
+  hull > 0 && cargo > 0 ? 1 / (1 + Math.log(1 + cargo / hull) / CARGO_SOFT) : 1;
+
+const partCap = (key, tier) => (PART_CAP_VALUE[key] || [0, 0, 0])[Math.max(1, Math.min(3, tier || 1)) - 1] || 0;
+
+const partEnergy = (key, tier) => (PART_ENERGY_VALUE[key] || [0, 0, 0])[Math.max(1, Math.min(3, tier || 1)) - 1] || 0;
+
+
+const SHIP_PART_SLOTS = {
+  engine:         ['thrust', 'turn', 'enActive', 'capEnergy'],
+  generator:      ['capEnergy'],
+  reactor_atomic: ['enGen', 'capEnergy', 'overheat'],
+  battery:        ['capEnergy'],
+  gun_kinetic:    ['dmgPhys', 'fireRange', 'enActive', 'overheat'],
+  gun_energy:     ['dmgHeat', 'fireRange', 'enActive', 'overheat'],
+  gun_missile:    ['dmgPhys', 'fireRange', 'enActive', 'overheat'],
+  ecm:            ['ecmPower', 'ecmDef', 'ecmFreq', 'enPassive'],
+  radar:          ['radar', 'ecmDef', 'enPassive'],
+  shield:         ['capEnergy', 'enActive'],
+  armor:          [],
+  life_support:   ['lifeSup', 'enPassive'],
+  colonist:       ['capSolid', 'enPassive'],
+  miner:          ['enActive', 'capSolid'],
+  repair:         ['durRegen', 'enActive'],
+  cargo:          ['capSolid', 'capGas'],
+  hangar:         ['capSolid', 'enPassive'],
+  teleport:       ['enActive'],
+};
+
+// МАССА МОДУЛЯ = Σ (компонентов × масса компонента) × 0,8 (ТЗ §5.7): при сборке пятая часть массы
+// уходит в отходы, как и на каждом переделе компонентов. Числа ТЗ воспроизводятся до единицы
+// (двигатель 393 / 436 / 477 т) — проверка: node tools/shipspec.js.
+const PART_ASSEMBLY_KEEP = 0.8;
+function partMass(key, tier) {
+  const p = SHIP_PART[key]; if (!p) return 0;
+  let m = 0;
+  for (const k in p.comp) m += p.comp[k] * (COMPONENT_MASS[k + tier] || 0);
+  return Math.round(m * PART_ASSEMBLY_KEEP);
+}
+// ЦЕНА В ТОКЕНАХ. Компонент стоит столько, сколько стоит его рецепт (COMPONENTS), делённый на
+// выход партии; сырьё — по RESOURCE_VALUE (шкала редкости, tools/buildprice.js). Тот же расчёт,
+// что у инструмента цен, — второго набора чисел не заводим (ТЗ §8.33).
+const _compVal = {};
+function compValue(key, tier) {
+  const id = key + tier;
+  if (_compVal[id] != null) return _compVal[id];
+  const mix = compMix(key, tier); if (!mix) return 0;
+  let v = 0;
+  for (const k in mix) {
+    const raw = RESOURCES.some(r => r.key === k);
+    v += mix[k] * (raw ? (RESOURCE_VALUE[k] || 0) : compValue(k.slice(0, -1), +k.slice(-1)));
+  }
+  return (_compVal[id] = v / compOut(key, tier));
+}
+function partPrice(key, tier) {
+  const p = SHIP_PART[key]; if (!p) return 0;
+  let v = 0;
+  // Цена компонента округляется до целого ДО умножения — так же, как в таблице ТЗ §5.7,
+  // иначе итоги расходятся с ней на единицы.
+  for (const k in p.comp) v += p.comp[k] * Math.round(compValue(k, tier));
+  return Math.round(v);
+}
+// Сколько компонентов всего входит в модуль (подпись «состав»).
+function partCompCount(key) {
+  const p = SHIP_PART[key]; if (!p) return 0;
+  let n = 0; for (const k in p.comp) n += p.comp[k];
+  return n;
+}
+
+// ---------- КОРПУС: ЦЕНА И МАССА ПАЛУБЫ (решение пользователя 2026-12-06) ----------
+// «Нужно задать цену самого корпуса корабля по числу палуб, ведь сами палубы тоже должны чего-то
+// стоить». Палуба — это несущий каркас и обшивка (конструктивные материалы) плюс крепёж и
+// проводка (оборудование). Считается теми же правилами, что модуль (ТЗ §5.7): масса = Σ
+// компонентов × 0,8, цена — по ценам компонентов. Цена корпуса = число палуб × цена палубы.
+//   СОСТАВ — ДОПУЩЕНИЕ: в ТЗ он не задан. Взят чуть меньше трюма (К 20, О 1): трюм — это та же
+//   палуба, но с переборками и креплениями под груз. Одно число, менять здесь.
+//   УРОВЕНЬ КОРПУСА — всегда первый (допущение): уровней корпуса в ТЗ нет.
+const DECK_FRAME = { struct: 15, equip: 1 };
+const DECK_TIER = 1;
+function deckMass(tier = DECK_TIER) {
+  let m = 0;
+  for (const k in DECK_FRAME) m += DECK_FRAME[k] * (COMPONENT_MASS[k + tier] || 0);
+  return Math.round(m * PART_ASSEMBLY_KEEP);
+}
+function deckPrice(tier = DECK_TIER) {
+  let v = 0;
+  for (const k in DECK_FRAME) v += DECK_FRAME[k] * Math.round(compValue(k, tier));
+  return Math.round(v);
+}
+
+// ---------- ОРУДИЯ: урон и дальность по уровням (ТЗ §5.4, §7.0) ----------
+// Числа пользователя. Урон = база орудия × уровень БОЕПРИПАСА (у энергетического боеприпаса нет —
+// оно стреляет энергией, и от уровня заряда урон не зависит).
+const GUN_BASE  = { gun_kinetic: [2, 4, 6], gun_missile: [3, 6, 9], gun_energy: [1, 2, 3] };
+// Расход «Оружия» (компонент §5.4) за выстрел: у ракет вдвое больше кинетики, у энергетического нет.
+const GUN_AMMO  = { gun_kinetic: 1, gun_missile: 2, gun_energy: 0 };
+// Дальность в единицах дальности кинетического орудия 1 уровня: у кинетики растёт слабо, у
+// энергетического — вдвое дальше кинетики своего уровня, у ракет ПАДАЕТ (к 3 уровню — торпеды),
+// но на каждом уровне она остаётся больше энергетической (требование пользователя).
+const GUN_RANGE = { gun_kinetic: [1, 1.5, 2], gun_energy: [2, 3, 4], gun_missile: [5, 4, 3] };
+// Сама дальность кинетического орудия 1 уровня в мировых единицах — ДОПУЩЕНИЕ: в ТЗ задано
+// только отношение дальностей, а не их величина.
+const GUN_RANGE_UNIT = 100;
+const gunRange = (key, tier) => (GUN_RANGE[key] ? GUN_RANGE[key][tier - 1] : 0) * GUN_RANGE_UNIT;
+const isGun = key => !!GUN_BASE[key];
+// Урон одного выстрела. ammoTier — уровень боеприпаса в трюме (по умолчанию равен уровню орудия).
+function gunDamage(key, tier, ammoTier = tier) {
+  const b = GUN_BASE[key]; if (!b) return 0;
+  return b[tier - 1] * (GUN_AMMO[key] ? ammoTier : 1);
+}
+
+// ---------- ПРОЧНОСТЬ МОДУЛЕЙ: 10 степеней (ТЗ §7.4.1) ----------
+// Разлёт задал пользователь: «Броня держит 2 выстрела самых мощных своего уровня. Радар держит
+// 1 выстрел самого слабого орудия своего уровня». Самое слабое — энергетическое (1 / 2 / 3),
+// самое мощное — ракеты на боеприпасе своего уровня (3 / 12 / 27). Между 1 и 10 степенью —
+// ЛИНЕЙНО (допущение), округлённо до целых: на 1 уровне соседние степени совпадают.
+const DUR_GRADES = 10;
+function partDur(grade, tier) {
+  const lo = gunDamage('gun_energy', tier);
+  const hi = 2 * gunDamage('gun_missile', tier);
+  const g = Math.max(1, Math.min(DUR_GRADES, grade || 1));
+  return Math.round(lo + (g - 1) * (hi - lo) / (DUR_GRADES - 1));
+}
+const partDurability = (key, tier) => partDur((SHIP_PART[key] || {}).grade, tier);
+
+// ---------- СЛОТЫ И РАЗМЕР МОДУЛЯ (ТЗ §7.0, решение 2026-12-06) ----------
+// Слоты ФИКСИРОВАННЫЕ: цитадель 6, любая другая палуба 4 (раньше число модулей на палубу падало
+// с числом палуб — пользователь назвал это усложнением). Размер модуля растёт с уровнем:
+// 1 уровень — 1 слот, 2 — 2, 3 — 4, то есть модуль 3 уровня занимает обычную палубу целиком.
+const CITADEL_SLOTS = 6, DECK_SLOTS = 4;
+const PART_SLOT_SIZE = [1, 2, 4];
+const partSlotSize = tier => PART_SLOT_SIZE[Math.max(1, Math.min(3, tier || 1)) - 1];
+
+// ---------- ГЕНЕРАТОР И РЕАКТОР КОРАБЛЯ (ТЗ §7.0, числа пользователя 2026-12-06) ----------
+// Генератор работает как планетарный: сжигает энергоносители (компонент «Энергия») из трюма и
+// делает новые из сырья. Сжигание — в СЕКУНДУ полёта, изготовление — за такт, как у планетарного.
+// Атомный реактор топлива не жжёт вовсе; при разрушении — взрыв (радиус ещё не задан, ТЗ §7.0).
+const SHIP_GEN_BURN = [1, 3, 8];              // энергоносителей в секунду полёта по уровню
+const SHIP_GEN_MAKE = 10;                     // × уровень генератора за такт (как COL.GEN_MAKE)
+const SHIP_GEN_KEEP = 100;                    // предел запаса энергоносителей в трюме корабля
+const SHIP_REACTOR_GEN = [1000, 2000, 3000];  // энергии в секунду без топлива
+
 // РАСКЛАДКА СЫРЬЯ ПО ГЕКСАМ (ТЗ §5.2, утверждено пользователем 2026-12-04). Вместо «состав планеты,
 // поделённый на гексы» — ВЕРОЯТНОСТЬ ресурса на гексе: тип планеты × местность × зона галактики,
 // бросок своим rng от seed планеты. Количество — случайное в интервале ресурса; гекс вмещает 100:

@@ -66,7 +66,24 @@ const World = (() => {
   }
   function active() {
     const f = fleet();
-    return f.find(s => s.id === state.active) || f[0];
+    const a = f.find(s => s.id === state.active) || f[0];
+    fixFlyable(a);
+    return a;
+  }
+  // ПЕРЕХОД НА 18 МОДУЛЕЙ (ТЗ §7.0, 2026-12-06): раньше укомплектованным был «Шатл 2 Скоростной»,
+  // теперь стартовый корабль — фрегат (START_DESIGN), а прежний шаттл стал обычной формой без
+  // оборудования. У тех, кто начал играть до этого, корабль остался бы без двигателей — такой
+  // не летает вовсе. Поэтому один раз переводим его на стартовый фрегат; если игрок собрал свой
+  // корабль сам и двигатели на нём есть, ничего не трогаем.
+  function fixFlyable(s) {
+    if (!s || s.fixed18 || typeof findDesign !== 'function' || typeof designModules !== 'function') return;
+    s.fixed18 = true;
+    const d = s.design && findDesign(s.design);
+    if (d && !designModules(d).some(k => isEngine(k)) && typeof START_DESIGN === 'string') {
+      s.design = START_DESIGN; s.fuel = 1;
+      if (state.design) state.design = START_DESIGN;
+    }
+    save();
   }
   function addShip(design, star, planet) {
     const f = fleet();

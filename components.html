@@ -113,20 +113,23 @@
     <div class="flow">
       <b>Сырьё</b><i>→</i><b>Компонент</b><i>→</i><b>Оборудование</b><i>→</i><b>Корабль</b>
     </div>
-    <p>Параметры принадлежат <b>компонентам</b>, а не оборудованию. У оборудования задаётся
-      <b>состав</b> (сколько компонентов каждого типа в него входит) и <b>порядок параметров</b> —
-      свои 10 мест, в каждое ставится параметр из справочника, пустое место допустимо. Влияние
-      компонентов задано <b>по номеру места</b>, одно на всё оборудование:
-      <code>значение = Σ (компонентов в составе × влияние компонента на это место)</code>.
+    <p>Параметры принадлежат <b>компонентам</b>, а не оборудованию:
+      <code>значение = Σ (компонентов в составе × влияние компонента на этот параметр)</code>.
       Уровень компонентов меняет влияние — значит, и свойства предмета.</p>
+    <p><b>Состав оборудования задан в ТЗ §5.7</b> (решение 2026-12-06) и здесь только показан:
+      уровень модуля — это уровень всех его компонентов, улучшения модуля нет. Оттуда же выводятся
+      <b>масса</b> (сумма масс компонентов минус 20 % в отходы) и <b>цена</b> в токенах. По ТЗ
+      задаются и <b>прочность</b> (§7.4.1, десять степеней) и <b>урон с дальностью орудий</b>
+      (§5.4) — такие строки в таблице влияния закрыты. Всё остальное — тяга, ёмкости,
+      жизнеобеспечение, энергия, РЭБ, радар — по-прежнему ваши числа.</p>
 
-    <h3>Сырьё: 4 типа по 3 уровня</h3>
+    <h3>Компоненты: 6 видов по 3 уровня</h3>
     <div class="scroll"><table id="t-mat"></table></div>
-    <h3>Компонент собирается из сырья своего типа</h3>
+    <h3>Рецепты: два ингредиента, партия в десять единиц</h3>
     <div class="scroll"><table id="t-craft"></table></div>
-    <p>На любой компонент уходит ровно 3 единицы сырья — дорожает не количество, а уровень.
-      Масса — такой же параметр компонента, как остальные: её вводят в таблице влияния
-      (решение пользователя — привязывать параметры к компонентам, а не выводить из сырья).</p>
+    <p>На втором и третьем уровне в рецепт идут компоненты прошлого уровня, а партия даёт
+      1, 2 или 3 штуки — поэтому сырья на одну штуку растёт медленно, а редкое сырьё
+      в составе не тонет (ТЗ §5.4.1).</p>
   </section>
 
   <section class="glass panel">
@@ -270,11 +273,20 @@
   const WHERE = got.from;
 
   // ---------- Справка ----------
-  $('t-mat').innerHTML = '<tr><th>Тип</th><th>1 уровень</th><th>2 уровень</th><th>3 уровень</th></tr>' +
+  $('t-mat').innerHTML = '<tr><th>Вид компонента</th><th>Главное сырьё 1 ур.</th><th>2 ур.</th><th>3 ур.</th></tr>' +
     MAT_TYPES.map(m => `<tr><td>${m.name}</td>` +
       m.res.map(k => { const r = RAW_ALL.find(x => x.key === k); return `<td>${r ? r.name : k}</td>`; }).join('') + '</tr>').join('');
-  $('t-craft').innerHTML = '<tr><th>Компонент</th><th>Сырьё 1 ур.</th><th>Сырьё 2 ур.</th><th>Сырьё 3 ур.</th></tr>' +
-    CRAFT.map(c => `<tr><td>Компонент ${c.tier} уровня</td>` + c.need.map(n => `<td>${n || '—'}</td>`).join('') + '</tr>').join('');
+  // Рецепты — ТЗ §5.4.1 (data.js COMPONENTS): два ингредиента, партия в 10 единиц.
+  const ingName = k => { const r = RAW_ALL.find(x => x.key === k); if (r) return r.name;
+    const c = COMPONENTS.find(x => x.key === k.slice(0, -1));
+    return c ? c.name.split(' ')[0] + ' ' + k.slice(-1) + ' ур.' : k; };
+  const compTxt = k => MAT_TYPES.filter(m => (partComp(k)[m.key] || 0) > 0)
+    .map(m => m.name.split(' ')[0] + ' ' + partComp(k)[m.key]).join(', ');
+  $('t-craft').innerHTML = '<tr><th>Компонент</th><th>Рецепт 1 ур.</th><th>Рецепт 2 ур.</th><th>Рецепт 3 ур.</th><th>Выход</th><th>Цена, токенов</th></tr>' +
+    COMPONENTS.map(c => `<tr><td class="pname">${c.name}</td>` +
+      TIERS.map(t => { const mix = compMix(c.key, t) || {};
+        return '<td>' + Object.keys(mix).map(k => ingName(k) + ' ' + mix[k]).join(' + ') + '</td>'; }).join('') +
+      `<td>${c.out.join(' / ')}</td><td>${TIERS.map(t => f(compValue(c.key, t))).join(' / ')}</td></tr>`).join('');
   $('sec-d').textContent = `${f(SECTOR_UNITS / UNITS_PER_KPC, 1)} кпк ≈ ${f(SECTOR_UNITS / UNITS_PER_KPC * 3261.56)} св. лет`;
 
   // ---------- 1. Справочник параметров ----------
@@ -339,9 +351,18 @@
   };
 
   // ---------- 2. Влияние компонентов: строки — МЕСТА 1…10, столбцы — 4 типа × 3 уровня ----------
+  // ЧТО ЗАДАНО В ТЗ, ТО НЕ ВВОДИТСЯ: масса (§5.7), прочность (§7.4.1), урон и дальность
+  // орудий (§5.4) считаются по уровню модуля, а не из влияния компонентов — такие строки
+  // показаны и закрыты, чтобы числа не вводились в пустоту.
+  const BY_TZ = { mass: 'масса — ТЗ §5.7', dur: 'прочность — ТЗ §7.4.1',
+    dmg: 'урон — ТЗ §5.4', fire: 'дальность — ТЗ §7.0',
+    enActive: 'потребление — ТЗ §7.0', enPassive: 'потребление — ТЗ §7.0',
+    enCap: 'запас энергии — ТЗ §7.0', enGen: 'выработка — ТЗ §7.0' };
+  const byTz = key => BY_TZ[(paramByKey(tbl, key) || {}).role];
   const inpInf = (t, key, i) => {
     const a = tbl.inf[t][key] || (tbl.inf[t][key] = [null, null, null]);
-    const v = a[i], e = v === null || v === undefined;
+    const v = a[i], e = v === null || v === undefined, tz = byTz(key);
+    if (tz) return '<span class="lock">—</span>';
     return `<input inputmode="decimal" data-tb="inf" data-t="${t}" data-p="${key}" data-i="${i}"` +
       ` value="${e ? '' : v}"${e ? ' class="empty"' : ''}>`;
   };
@@ -349,7 +370,8 @@
     $('t-inf').innerHTML =
       '<tr><th rowspan="2">Параметр</th>' + MAT_TYPES.map(m => `<th class="g b" colspan="3">${m.name}</th>`).join('') + '</tr>' +
       '<tr>' + MAT_TYPES.map(() => TIERS.map((t, j) => `<th${j === 0 ? ' class="b"' : ''}>${t} ур.</th>`).join('')).join('') + '</tr>' +
-      paramList(tbl).map(p => `<tr><td class="pname">${esc(p.name)}${p.unit ? ` <i>${esc(p.unit)}</i>` : ''}</td>` +
+      paramList(tbl).map(p => `<tr><td class="pname">${esc(p.name)}${p.unit ? ` <i>${esc(p.unit)}</i>` : ''}${
+        byTz(p.key) ? ` <i>${byTz(p.key)}</i>` : ''}</td>` +
         MAT_TYPES.map(m => TIERS.map((t, j) =>
           `<td${j === 0 ? ' class="b"' : ''}>${inpInf(m.key, p.key, j)}</td>`).join('')).join('') + '</tr>').join('');
   }
@@ -357,9 +379,9 @@
 
   // Энергоёмкость единицы топлива по трём уровням энергетического сырья.
   $('t-fuel').innerHTML = '<tr><th>Топливо</th><th>Уровень</th><th>Энергии за единицу</th></tr>' +
-    FUEL_RES.map((k, i) => { const r = RAW_ALL.find(x => x.key === k);
+    FUEL_RES.map((k, i) => {
       const v = (tbl.fuel || [])[i], e = v === null || v === undefined;
-      return `<tr><td class="pname">${r ? r.name : k}</td><td>${i + 1} ур.</td>` +
+      return `<tr><td class="pname">${FUEL[k].name}</td><td>${i + 1} ур.</td>` +
         `<td style="width:120px"><input inputmode="decimal" data-tb="fuel" data-i="${i}"` +
         ` value="${e ? '' : v}"${e ? ' class="empty"' : ''}></td></tr>`; }).join('');
 
@@ -374,13 +396,14 @@
     for (const g of PART_GROUPS) {
       h += `<div class="gl">${g.name}</div>`;
       for (const p of PARTS.filter(x => x.group === g.key)) {
-        const c = tbl.comp[p.key];
-        h += `<div class="pc"><div class="n">${p.name}${p.note ? ` <span class="note">${p.note}</span>` : ''}</div>` +
-          '<div class="cmpx">' + MAT_TYPES.map(m => {
-            const v = c[m.key], e = v === null || v === undefined;
-            return `<div><label>${m.name}</label><input inputmode="numeric" data-tb="comp" data-k="${p.key}" data-t="${m.key}"` +
-              ` value="${e ? '' : v}"${e ? ' class="empty"' : ''}></div>`;
-          }).join('') + '</div>' +
+        // СОСТАВ ЗАДАН В ТЗ §5.7 (решение пользователя 2026-12-06), поэтому он показан, а не
+        // введён: уровень модуля = уровень его компонентов, улучшения модуля нет.
+        h += `<div class="pc"><div class="n">${p.name}${p.tiers ? ` <span class="note">${p.tiers.join(' · ')}</span>` : ''}</div>` +
+          '<div class="cmpx">' + MAT_TYPES.filter(m => (partComp(p.key)[m.key] || 0) > 0).map(m =>
+            `<div><label>${m.name}</label><b class="lock">${partComp(p.key)[m.key]}</b></div>`).join('') + '</div>' +
+          `<div class="note">масса ${TIERS.map(t => f(partMass(p.key, t))).join(' / ')} т · ` +
+          `цена ${TIERS.map(t => f(partPrice(p.key, t))).join(' / ')} · ` +
+          `прочность ${TIERS.map(t => partDurability(p.key, t)).join(' / ')} (степень ${SHIP_PART[p.key].grade})</div>` +
           '<table><tr><th>№</th><th>Параметр</th><th>Мин</th><th>Макс</th></tr>' +
           Array.from({ length: PARAM_SLOTS }, (_, s) => {
             const sp = slotParam(tbl, p.key, s), fixed = s < FIXED_SLOTS.length;
@@ -405,9 +428,9 @@
 
   // ---------- 4. Три корабля ----------
   const SHIPS = [
-    { t: 'Минимальный', design: 'Корвет Патрульный', tier: 1, gun: 'gun_autocannon', fuel: 1, power: 1 },
-    { t: 'Средний',     design: 'Крейсер 1',         tier: 2, gun: 'gun_autocannon', fuel: 2, power: 2 },
-    { t: 'Топовый',     design: 'Дредноут 1',        tier: 3, gun: 'gun_autocannon', fuel: 3, power: 3 },
+    { t: 'Минимальный', design: START_DESIGN, tier: 1, gun: 'gun_kinetic', fuel: 1, power: 1 },
+    { t: 'Средний',     design: START_DESIGN, tier: 2, gun: 'gun_kinetic', fuel: 2, power: 2 },
+    { t: 'Топовый',     design: START_DESIGN, tier: 3, gun: 'gun_kinetic', fuel: 3, power: 3 },
   ];
   const designs = loadDesigns(), guns = PARTS.filter(p => p.group === 'guns');
   $('ships').innerHTML = SHIPS.map((s, i) =>
@@ -421,15 +444,15 @@
       `<option value="${t}"${t === s.power ? ' selected' : ''}>Источники энергии: ${t} ур.</option>`).join('')}</select>` +
     `<select data-s="${i}" data-f="gun">${guns.map((g, j) =>
       `<option value="${g.key}"${j === 0 ? ' selected' : ''}>${g.name}</option>`).join('')}</select>` +
-    `<select data-s="${i}" data-f="fuel">${FUEL_RES.map((k, j) => { const r = RAW_ALL.find(x => x.key === k);
-      return `<option value="${j + 1}"${j + 1 === s.fuel ? ' selected' : ''}>Топливо: ${r ? r.name : k}</option>`; }).join('')}</select>` +
+    `<select data-s="${i}" data-f="fuel">${FUEL_RES.map((k, j) =>
+      `<option value="${j + 1}"${j + 1 === s.fuel ? ' selected' : ''}>Топливо: ${FUEL[k].name}</option>`).join('')}</select>` +
     `<div class="out" data-s="${i}"></div></div>`).join('');
 
   // ---------- 4. Проверка боя ----------
   // Столбцы — по кому стреляем (самые частые модули), строки — чем. Число = попаданий до вывода.
   // Каркас в целях не нужен: он и так считается в каждой строке как обшивка перед модулем.
-  const HIT_TARGETS = ['engine', 'engine_ion', 'reactor', 'gas_storage', 'weapon_mount',
-    'radar', 'life_support', 'cargo'].filter(k => PART[k]);
+  const HIT_TARGETS = ['engine', 'generator', 'reactor_atomic', 'gun_kinetic', 'radar',
+    'life_support', 'cargo', 'armor'].filter(k => PART[k]);
   function renderHits() {
     const gt = +$('q-gt').value, ht = +$('q-ht').value;
     const guns = PARTS.filter(p => p.group === 'guns');
@@ -456,11 +479,11 @@
     const power1 = partParam(tbl, 'ecm', 'ecmPower', gt);
     const radar = partParam(tbl, 'radar', 'radar', gt);
     const defEcm = partParam(tbl, 'ecm', 'ecmDef', ht);
-    const defComp = partParam(tbl, 'computer', 'ecmDef', ht);
+    const defComp = partParam(tbl, 'radar', 'ecmDef', ht);   // вычислительный модуль ушёл в радар (ТЗ §7.0)
     const cols = [0, 1, 2, 3, 4];
     $('t-ecm').innerHTML =
       `<tr><th>Модулей РЭБ</th><th>Мощность</th>` +
-      cols.map(n => `<th>защита цели: ${n} выч. модул${n === 1 ? 'ь' : n < 5 && n ? 'я' : 'ей'}</th>`).join('') + '</tr>' +
+      cols.map(n => `<th>защита цели: ${n} радар${n === 1 ? '' : n < 5 && n ? 'а' : 'ов'}</th>`).join('') + '</tr>' +
       [1, 2, 3].map(k => {
         const p = k * power1;
         return `<tr><td>${k}</td><td class="h">${fv(p)}</td>` + cols.map(n => {

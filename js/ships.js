@@ -13,44 +13,74 @@ const SECTOR_NAMES = ['Нос', 'Правый борт (носовой)', 'Пр�
 // На цитадели всегда стоят жизнеобеспечение и радар (v2, требование пользователя).
 const CITADEL_MANDATORY = ['life_support', 'radar'];
 
-// Класс — по числу палуб; чем больше палуб, тем меньше модулей на каждой (ТЗ_Корабль.md §1).
+// Класс — по числу палуб. СЛОТЫ ФИКСИРОВАННЫЕ (ТЗ §7.0, решение пользователя 2026-12-06):
+// цитадель 6, любая другая палуба 4. Раньше число модулей на палубу падало с числом палуб —
+// пользователь назвал это усложнением. Формы библиотеки от этого не меняются.
 const SHIP_CLASSES = [
-  { decks: 1,  perDeck: 8, name: 'Корвет / Шаттл' },
-  { decks: 2,  perDeck: 6, name: 'Фрегат / Челнок' },
-  { decks: 4,  perDeck: 4, name: 'Эсминец / Клипер' },
-  { decks: 6,  perDeck: 4, name: 'Крейсер / Баржа' },
-  { decks: 12, perDeck: 3, name: 'Линкор / Лайнер' },
-  { decks: 22, perDeck: 2, name: 'Дредноут / Танкер' },
-  { decks: 60, perDeck: 1, name: 'Станция / Ковчег' },
+  { decks: 1,  name: 'Корвет / Шаттл' },
+  { decks: 2,  name: 'Фрегат / Челнок' },
+  { decks: 4,  name: 'Эсминец / Клипер' },
+  { decks: 6,  name: 'Крейсер / Баржа' },
+  { decks: 12, name: 'Линкор / Лайнер' },
+  { decks: 22, name: 'Дредноут / Танкер' },
+  { decks: 60, name: 'Станция / Ковчег' },
 ];
 const shipClass = n => SHIP_CLASSES.find(c => c.decks >= Math.max(1, n)) || SHIP_CLASSES[SHIP_CLASSES.length - 1];
+// Слотов у палубы: цитадель шире прочих (CITADEL_SLOTS/DECK_SLOTS в data.js).
+const deckSlots = (r, c) => deckSector(r, c) === CITADEL_SECTOR ? CITADEL_SLOTS : DECK_SLOTS;
+const designSlots = d => d.decks.reduce((s, dk) => s + deckSlots(dk[0], dk[1]), 0);
 
-// Модули (ТЗ_Корабль.md §4): прочность 1 — хрупкий, 2 — крепкий; энергия В СЕКУНДУ работы
-// (gen — выработка, active — при действии, passive — постоянно); mass — т, по умолчанию (допущение).
-const SHIP_MODULES = [
-  { key: 'life_support', name: 'Жизнеобеспечение',      dur: 1, gen: 0,  active: 2,   passive: 2, mass: 20 },
-  { key: 'colonist',     name: 'Колониальный модуль',   dur: 1, gen: 0,  active: 2,   passive: 2, mass: 40 },
-  { key: 'weapon_mount', name: 'Оружейный модуль',      dur: 2, gen: 0,  active: 1,   passive: 0, mass: 25 },
-  { key: 'engine',       name: 'Двигатель',             dur: 2, gen: 0,  active: 5,   passive: 0, mass: 30 },
-  { key: 'engine_ion',   name: 'Ионный двигатель',      dur: 2, gen: 0,  active: 100, passive: 0, mass: 35 },
-  { key: 'solar_sail',   name: 'Солнечный парус',       dur: 1, gen: 10, active: 0,   passive: 0, mass: 10 },
-  { key: 'reactor',      name: 'Атомный реактор',       dur: 2, gen: 40, active: 0,   passive: 0, mass: 45 },
-  { key: 'gas_storage',  name: 'Газохранилище',         dur: 2, gen: 0,  active: 0,   passive: 0, mass: 25 },
-  { key: 'battery',      name: 'Аккумуляторы',          dur: 1, gen: 0,  active: 0,   passive: 0, mass: 20 },
-  { key: 'repair',       name: 'Ремонтный модуль',      dur: 1, gen: 0,  active: 2,   passive: 0, mass: 20 },
-  { key: 'teleport',     name: 'Телепорт-модуль',       dur: 1, gen: 0,  active: 40,  passive: 0, mass: 40 },
-  { key: 'miner',        name: 'Шахтёр',                dur: 2, gen: 0,  active: 3,   passive: 0, mass: 35 },
-  { key: 'radar',        name: 'Радар',                 dur: 1, gen: 0,  active: 1,   passive: 1, mass: 10 },
-  { key: 'ecm',          name: 'Модуль РЭБ',            dur: 1, gen: 0,  active: 3,   passive: 0, mass: 12 },
-  { key: 'computer',     name: 'Вычислительный модуль', dur: 1, gen: 0,  active: 5,   passive: 5, mass: 15 },
-  { key: 'hangar',       name: 'Ангар',                 dur: 2, gen: 0,  active: 0,   passive: 0, mass: 60 },
-  { key: 'cargo',        name: 'Грузовой отсек',        dur: 2, gen: 0,  active: 0,   passive: 0, mass: 30 },
-];
+// ---------- Модуль с уровнем ----------
+// В дизайне модуль записан строкой: 'engine' — 1 уровень, 'engine@2' — второй, 'engine@3' —
+// третий (ТЗ §7.0: уровень модуля = уровень его компонентов, улучшения модуля нет). Размер
+// модуля в слотах растёт с уровнем — partSlotSize (data.js).
+const modKey = x => typeof x === 'string' ? x.split('@')[0] : '';
+const modTier = x => { const t = typeof x === 'string' ? +x.split('@')[1] : 0; return t >= 1 && t <= 3 ? t : 1; };
+const modId = (key, tier) => key + (tier > 1 ? '@' + tier : '');
+const modName = x => { const p = SHIP_PART[modKey(x)]; if (!p) return modKey(x); const t = modTier(x);
+  return p.name + (p.tiers ? ' — ' + p.tiers[t - 1] : t > 1 ? ' ' + t + ' ур.' : ''); };
+
+// Модули — ЕДИНЫЙ перечень SHIP_PARTS (data.js, ТЗ §7.0): 18 видов. Масса и прочность выводятся
+// из состава и степени прочности (partMass/partDurability) и зависят от УРОВНЯ модуля, поэтому
+// в списке они для 1 уровня, а расчёт берёт уровень каждого модуля отдельно.
+// Энергия (в секунду: gen — выработка, active — при действии, passive — постоянно) — ДОПУЩЕНИЕ,
+// перенесённое с прежних 24 модулей; настоящие числа ведёт таблица влияния (components.js),
+// этот набор нужен ручному полёту, пока таблица не загружена.
+const SHIP_ENERGY = {
+  engine:       { gen: 0, active: 5, passive: 0 },   // по уровню — ENGINE_POWER
+  generator:    { gen: 0, active: 0, passive: 0 },   // энергию даёт сжиганием топлива, не gen
+  reactor_atomic: { gen: SHIP_REACTOR_GEN[0], active: 0, passive: 0 },
+  battery:      { gen: 0, active: 0, passive: 0 },
+  gun_kinetic:  { gen: 0, active: 1, passive: 0 },
+  gun_energy:   { gen: 0, active: 5, passive: 0 },   // стреляет энергией (цена выстрела — ТЗ, не задана)
+  gun_missile:  { gen: 0, active: 1, passive: 0 },
+  ecm:          { gen: 0, active: 0, passive: 3 },
+  radar:        { gen: 0, active: 1, passive: 1 },
+  shield:       { gen: 0, active: 5, passive: 0 },
+  armor:        { gen: 0, active: 0, passive: 0 },
+  life_support: { gen: 0, active: 0, passive: 2 },
+  colonist:     { gen: 0, active: 0, passive: 2 },
+  miner:        { gen: 0, active: 3, passive: 0 },
+  repair:       { gen: 0, active: 2, passive: 0 },
+  cargo:        { gen: 0, active: 0, passive: 0 },
+  hangar:       { gen: 0, active: 0, passive: 1 },
+  teleport:     { gen: 0, active: 40, passive: 0 },
+};
+const SHIP_MODULES = SHIP_PARTS.map(p => ({
+  key: p.key, name: p.name, group: p.group, grade: p.grade, tiers: p.tiers,
+  mass: partMass(p.key, 1), dur: partDurability(p.key, 1), ...(SHIP_ENERGY[p.key] || { gen: 0, active: 0, passive: 0 }),
+}));
 const SHIP_MODULE = Object.fromEntries(SHIP_MODULES.map(m => [m.key, m]));
-const SHIP_FRAME_MASS = 50; // т на палубу (каркас) — по умолчанию
-// Солнечная панель объединена с парусом (решение пользователя): остался один «Солнечный парус» —
-// он и движитель (слабая тяга без топлива), и источник энергии (gen 10, как бывшая панель).
-const isEngine = k => k === 'engine' || k === 'engine_ion' || k === 'solar_sail';
+// Масса палубы — из состава корпуса (DECK_FRAME в data.js), тем же правилом, что у модулей.
+// Прежние 50 т были допущением тех времён, когда модуль весил 10–60 т; сейчас модуль весит
+// сотни тонн, и каркас под него не может быть легче грузовика.
+const SHIP_FRAME_MASS = deckMass();
+// ДОПУЩЕНИЕ, перенос прежних модулей на уровни: бывший «двигатель» — 1 уровень, «ионный» — 2,
+// третий продолжает ряд (тяга вдвое, энергии вчетверо). Парус и солнечные панели убраны (ТЗ §7.0:
+// энергия только сжиганием топлива), поэтому движитель один — двигатель.
+const ENGINE_REL = [1, 2, 4];
+const ENGINE_POWER = [5, 100, 400];
+const isEngine = k => modKey(k) === 'engine';
 
 // ---------- Топливо и тяга ----------
 // Три топлива — три класса скорости (пользователь): водород — медленные, тритий — средние,
@@ -66,10 +96,19 @@ const isEngine = k => k === 'engine' || k === 'engine_ion' || k === 'solar_sail'
 // загрузилась (applyFuelEnergy в components.js). Здесь — только значение до загрузки, равное
 // таблице пользователя. Раньше тут жили старые 10 / 100 / 1000, и корабль с майнинг-фермой
 // считали по ним, а здания и конструктор — по таблице 100 / 300 / 800.
+// ТОПЛИВО — ЭТО ЭНЕРГОНОСИТЕЛИ, КОМПОНЕНТ «ЭНЕРГИЯ» ТРЁХ УРОВНЕЙ (ТЗ §5.4, решение пользователя
+// 2026-12-06: «у нас нет больше генератора на водороде, есть энергоносители разного уровня начиная
+// с дейтерия, соответственно выработка зависит от них»). Водород, тритий и антиматерия как топливо
+// отменены: водород остался сырьём, из которого энергоноситель делают.
+//   yield — сколько энергии даёт ОДНА единица при сжигании (100 / 300 / 800, таблица пользователя);
+//   tank  — предел запаса на корабле, ТЗ §7.0 «ограничь сотней» (SHIP_GEN_KEEP), один на корабль;
+//   rel   — прежний «класс скорости», нужен только запасному расчёту до загрузки таблицы.
+// Ключи совпадают с ключами компонентов, поэтому заправка берёт энергоносители прямо из трюма
+// и со склада колонии (Ship.refuel), а не из воздуха.
 const FUEL = {
-  hydrogen:   { name: 'Водород',     tier: 'медленные', rel: 0.1, yield: 100, tank: 475 },
-  tritium:    { name: 'Тритий',      tier: 'средние',   rel: 1,   yield: 300, tank: 50 },
-  antimatter: { name: 'Антиматерия', tier: 'быстрые',   rel: 10,  yield: 800, tank: 5 },
+  energy1: { name: 'Дейтерий',             tier: '1 уровень', rel: 0.1, yield: 100, tank: SHIP_GEN_KEEP },
+  energy2: { name: 'Углеводороды',         tier: '2 уровень', rel: 1,   yield: 300, tank: SHIP_GEN_KEEP },
+  energy3: { name: 'Энергоисточник 3 ур.', tier: '3 уровень', rel: 10,  yield: 800, tank: SHIP_GEN_KEEP },
 };
 const FUEL_KEYS = Object.keys(FUEL);
 // ЭНЕРГИЯ И ТОПЛИВО СЧИТАЮТСЯ ЗА КАЖДУЮ СЕКУНДУ РАБОТЫ ДВИГАТЕЛЯ (решение пользователя 2026-11-27:
@@ -79,10 +118,9 @@ const FUEL_KEYS = Object.keys(FUEL);
 // торможение жгут (system.js — ∫тяга dt, galaxy.js — по времени тяги с долей AP_BRAKE на
 // торможении), инерция и скачок — нет.
 const ENERGY_CYCLE = 1;
-// Двигатели: ионный — вдвое больше тяги на модуль при ×20 энергии (v2: ионный тянет сильнее,
-// но прожорлив — допущение по величине); парус топлива не жжёт и тянет как 1% тритиевого двигателя.
-const ENGINE_REL = { engine: 1, engine_ion: 2, solar_sail: 0.01 };
-const designFuel = d => FUEL[d.fuel] ? d.fuel : (d.decks.some(x => x[2].includes('engine_ion')) ? 'tritium' : 'hydrogen');
+// Чем корабль заправлен: выбор игрока (d.fuel), по умолчанию — энергоноситель уровня двигателя.
+const designFuel = d => FUEL[d.fuel] ? d.fuel
+  : 'energy' + Math.max(1, Math.max(0, ...d.decks.map(x => Math.max(0, ...x[2].map(k => isEngine(k) ? modTier(k) : 0)))));
 
 // Средний корабль библиотеки: средняя масса и среднее число «двигателей» (в единицах ENGINE_REL)
 // среди дизайнов с двигателями. Калибровка (thrustK): средний корабль на тритии пересекает систему
@@ -90,22 +128,26 @@ const designFuel = d => FUEL[d.fuel] ? d.fuel : (d.decks.some(x => x[2].includes
 // ЭТАЛОН КАЛИБРОВКИ — отдельная встроенная сборка, не корабль из библиотеки. Раньше средние
 // брались по библиотеке, и стоило снять с кораблей оборудование (а это делает пользователь
 // в конструкторе), как двигателей не оставалось и калибровка рушилась делением на ноль.
-// Эталон — «средний крейсер» прежней библиотеки: 6 палуб, 3 ионных двигателя, 7 реакторов,
-// газохранилище, жизнеобеспечение и радар. Менять его = менять масштаб времени во всей игре.
-const CAL_SHIP = { name: 'эталон калибровки', decks: [
-  [2, 4, ['weapon_mount', 'weapon_mount', 'battery']],
+// Эталон — «средний крейсер» прежней библиотеки: 6 палуб, 3 двигателя, девять генераторов
+// (газохранилище и реактор слиты в генератор — ТЗ §7.0), четыре кинетических орудия вместо
+// прежних оружейных модулей, жизнеобеспечение и радар. ВСЁ 1 УРОВНЯ (решение пользователя
+// 2026-12-06: «стартовые модули на всех кораблях ставь 1 уровня») — так сборка целиком влезает
+// в слоты: модуль 2 уровня занял бы два слота, и три двигателя на палубу уже не вошли бы.
+// Менять эталон = менять масштаб времени во всей игре.
+const CAL_SHIP = { name: 'эталон калибровки', fuel: 'tritium', decks: [
+  [2, 4, ['gun_kinetic', 'gun_kinetic', 'battery']],
   [2, 5, []],
-  [3, 3, ['weapon_mount', 'weapon_mount', 'reactor', 'reactor']],
-  [2, 2, ['engine_ion', 'engine_ion', 'engine_ion', 'reactor']],
-  [1, 3, ['weapon_mount', 'weapon_mount', 'reactor', 'reactor']],
-  [2, 3, ['life_support', 'radar', 'reactor', 'gas_storage']],
+  [3, 3, ['gun_kinetic', 'gun_kinetic', 'generator', 'generator']],
+  [2, 2, ['engine', 'engine', 'engine', 'generator']],
+  [1, 3, ['generator', 'generator', 'generator', 'generator']],
+  [2, 3, ['life_support', 'radar', 'generator', 'generator']],
 ] };
 let _avg = null;
 function avgShip() {
   if (_avg) return _avg;
-  const mods = designModules(CAL_SHIP);
-  const eng = mods.reduce((s, k) => s + (k === 'solar_sail' ? 0 : ENGINE_REL[k] || 0), 0);
-  const mass = CAL_SHIP.decks.length * SHIP_FRAME_MASS + mods.reduce((s, k) => s + SHIP_MODULE[k].mass, 0);
+  const mods = designPlaced(CAL_SHIP);
+  const eng = mods.reduce((s, m) => s + (isEngine(m.key) ? ENGINE_REL[m.tier - 1] : 0), 0);
+  const mass = CAL_SHIP.decks.length * SHIP_FRAME_MASS + mods.reduce((s, m) => s + partMass(m.key, m.tier), 0);
   _avg = { mass, engines: eng || 1, n: 1 };
   return _avg;
 }
@@ -155,30 +197,85 @@ function thrustK() {
   return _thrustK;
 }
 
-// Дизайн: { name, fuel?, decks: [[row, col, [модули…]], …] }.
-function designModules(d) {
-  const cls = shipClass(d.decks.length), out = [];
-  for (const [, , mods] of d.decks) for (const k of mods.slice(0, cls.perDeck)) if (k && SHIP_MODULE[k]) out.push(k);
+// Дизайн: { name, fuel?, decks: [[row, col, [модули…]], …] }; модуль — 'ключ' или 'ключ@уровень'.
+// В палубу влезает столько модулей, сколько позволяют её СЛОТЫ: модуль 1 уровня занимает 1 слот,
+// 2 уровня — 2, 3 уровня — 4 (ТЗ §7.0). Что не влезло — не установлено, как и прежде.
+function designPlaced(d) {
+  const out = [];
+  for (const [r, c, mods] of d.decks) {
+    let free = deckSlots(r, c);
+    for (const x of mods || []) {
+      const key = modKey(x); if (!key || !SHIP_PART[key]) continue;
+      const tier = modTier(x), size = partSlotSize(tier);
+      if (size > free) continue;
+      free -= size;
+      out.push({ key, tier, size, deck: [r, c] });
+    }
+  }
   return out;
 }
+const designModules = d => designPlaced(d).map(m => m.key);
+const designUsedSlots = d => designPlaced(d).reduce((s, m) => s + m.size, 0);
 
 // Всё о корабле по дизайну. Ускорение — мировые ед./с² (как SHIP_LIGHT), dv — запас Δv (мировые ед./с;
 // Infinity — двигатели кормит реактор, топливо не тратится).
+//
+// ОДИН РАСЧЁТ ТЯГИ НА ВСЮ ИГРУ (2026-12-06). Раньше тяга считалась ДВАЖДЫ: здесь — по встроенным
+// числам модулей (ENGINE_REL/ENGINE_POWER, допущение), а в таблице компонентов — по числам
+// пользователя. На одной странице конструктора стояли два ускорения, расходившиеся впятеро.
+// Теперь, как только таблица загружена (её помнит loadParts), полёт считается ПО НЕЙ — тем же
+// shipTotals, что и конструктор; встроенные числа остаются только запасным вариантом на случай,
+// когда таблицы ещё нет (экран открылся раньше, чем ответил сервер).
 function shipStats(d, fuelKey = designFuel(d)) {
-  const cls = shipClass(d.decks.length), mods = designModules(d), F = FUEL[fuelKey], K = thrustK();
+  const tbl = typeof partsTable === 'function' ? partsTable() : null;
+  if (tbl) return shipStatsFromParts(tbl, d, fuelKey);
+  return shipStatsBuiltin(d, fuelKey);
+}
+// По таблице компонентов: тяга, масса, энергия и ёмкости — её числа, формулы топлива и запаса
+// Δv — здешние (они про полёт, а не про оборудование).
+function shipStatsFromParts(tbl, d, fuelKey) {
+  const F = FUEL[fuelKey], fuelTier = Math.max(1, FUEL_KEYS.indexOf(fuelKey) + 1);
+  const st = shipTotals(tbl, d, 1, null, fuelTier, 1);
+  const mods = designPlaced(d), count = st.count, n = k => count[k] || 0;
+  const reactor = st.energyGen;                       // атомный реактор — энергия без топлива
+  // Запас энергоносителей ОДИН НА КОРАБЛЬ и ограничен сотней (ТЗ §7.0), а не копится по генератору.
+  const tankUnits = n('generator') > 0 ? F.tank : 0;
+  const burnPerCycle = Math.max(0, Math.min(st.energyThrust, st.energySupply) - reactor) / F.yield;
+  const burnIdle = Math.max(0, Math.min(st.energyPassive, st.energySupply) - reactor) / F.yield;
+  const burnTime = burnPerCycle > 0 ? tankUnits / burnPerCycle * ENERGY_CYCLE : Infinity;
+  const accel = st.accel;
+  return {
+    cls: st.cls, decks: st.decks, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
+    mass: st.mass, durability: st.durability, energyGen: reactor, energyPassive: st.energyPassive,
+    energyDemand: st.energyDrive, energyCombat: st.energyCombat,
+    reactor, supply: st.energySupply, ratio: st.energyRatio, thrust: st.thrust, accel,
+    fuelKey, fuelName: F.name, fuelUnits: tankUnits, burnPerCycle, burnIdle, burnTime,
+    dv: accel > 0 ? burnTime * accel : 0,
+    idleDv: burnPerCycle > 0 ? burnIdle * accel / burnPerCycle : 0,
+    weapons: n('gun_kinetic') + n('gun_energy') + n('gun_missile'), engines: n('engine'),
+    battery: st.energyStore, cargo: n('cargo'),
+  };
+}
+function shipStatsBuiltin(d, fuelKey) {
+  const cls = shipClass(d.decks.length), mods = designPlaced(d), F = FUEL[fuelKey], K = thrustK();
   const count = {};
-  for (const k of mods) count[k] = (count[k] || 0) + 1;
+  for (const m of mods) count[m.key] = (count[m.key] || 0) + 1;
   const n = k => count[k] || 0;
   let mass = d.decks.length * SHIP_FRAME_MASS, dur = d.decks.length * 3, gen = 0, passive = 0, demand = 0, combat = 0, thrust = 0;
-  for (const k of mods) {
-    const m = SHIP_MODULE[k];
-    mass += m.mass; dur += m.dur; gen += m.gen; passive += m.passive;
-    if (k === 'solar_sail') thrust += ENGINE_REL.solar_sail * K;   // парус тянет без топлива
-    else if (isEngine(k)) { demand += m.active; thrust += ENGINE_REL[k] * F.rel * K; }
-    if (k === 'weapon_mount' || k === 'ecm') combat += m.active;
+  let burnCap = 0, tankUnits = 0;
+  for (const m of mods) {
+    const e = SHIP_ENERGY[m.key] || { gen: 0, active: 0, passive: 0 };
+    mass += partMass(m.key, m.tier); dur += partDurability(m.key, m.tier); passive += e.passive;
+    if (m.key === 'reactor_atomic') gen += SHIP_REACTOR_GEN[m.tier - 1];      // энергия БЕЗ топлива (ТЗ §7.0)
+    else if (m.key === 'generator') {
+      burnCap += SHIP_GEN_BURN[m.tier - 1];                            // энергоносителей в секунду
+      tankUnits = F.tank;                                              // предел один на корабль (ТЗ §7.0)
+    }
+    if (isEngine(m.key)) { demand += ENGINE_POWER[m.tier - 1]; thrust += ENGINE_REL[m.tier - 1] * F.rel * K; }
+    else combat += e.active;
   }
-  const reactor = n('reactor') * SHIP_MODULE.reactor.gen;
-  const supply = reactor + n('gas_storage') * F.yield;          // энергии в секунду при сжигании во всех хранилищах
+  const reactor = gen;
+  const supply = reactor + burnCap * F.yield;                   // энергии в секунду при сжигании во всех генераторах
   // ПАССИВНЫЕ СИСТЕМЫ (жизнеобеспечение, радар, ЭВМ…) едят энергию КАЖДУЮ СЕКУНДУ, пока корабль
   // в космосе, — и на разгоне, и по инерции (решение пользователя: «поддержание систем, пассивно
   // потребляющих энергию, нужно учитывать»). Энергия идёт им ПЕРВЫМ, двигателям — остаток:
@@ -189,16 +286,16 @@ function shipStats(d, fuelKey = designFuel(d)) {
   const burnPerCycle = Math.max(0, Math.min(demand + passive, supply) - reactor) / F.yield; // ед. топлива в секунду тяги
   // По инерции двигатели молчат, но пассивные системы работают: чего не покрыл реактор — из бака.
   const burnIdle = Math.max(0, Math.min(passive, supply) - reactor) / F.yield;            // ед. топлива в секунду дрейфа
-  const fuelUnits = n('gas_storage') * F.tank;
+  const fuelUnits = tankUnits;
   const burnTime = burnPerCycle > 0 ? fuelUnits / burnPerCycle * ENERGY_CYCLE : Infinity; // с полной тяги
   const dv = accel > 0 ? burnTime * accel : 0;
   return {
-    cls, decks: d.decks.length, slots: d.decks.length * cls.perDeck, modules: mods.length, count,
+    cls, decks: d.decks.length, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
     mass, durability: dur, energyGen: gen, energyPassive: passive, energyDemand: demand, energyCombat: combat,
     reactor, supply, ratio, thrust, accel, fuelKey, fuelName: F.name, fuelUnits, burnPerCycle, burnIdle, burnTime, dv,
     // сколько Δv «стоит» секунда дрейфа: единица топлива = accel / burnPerCycle Δv
     idleDv: burnPerCycle > 0 ? burnIdle * accel / burnPerCycle : 0,
-    weapons: n('weapon_mount'), engines: n('engine') + n('engine_ion') + n('solar_sail'),
+    weapons: n('gun_kinetic') + n('gun_energy') + n('gun_missile'), engines: n('engine'),
     battery: n('battery') * 10000, cargo: n('cargo'),
   };
 }
@@ -206,12 +303,17 @@ function shipStats(d, fuelKey = designFuel(d)) {
 // Перевод ускорения в настоящие м/с²: 1 мировая ед./с² = 11,4 км/с за секунду игры (≈ 1,52 сут).
 const MS2_PER_UNIT = KMS_PER_UNIT * 1000 / (365.25 * 86400 / 240);
 
-// Расчётная таблица справочника: средний корабль библиотеки на каждом топливе.
+// Расчётная таблица справочника: ЭТАЛОН на каждом топливе.
+// ТОПЛИВО БОЛЬШЕ НЕ МНОЖИТ ТЯГУ (решение пользователя, ТЗ §7.3): двигатель ест ЭНЕРГИЮ, а топливо
+// задаёт, сколько энергии даёт одна его единица. Поэтому ускорение на всех топливах одинаково,
+// пока энергии хватает, а отличается ВЫНОСЛИВОСТЬ: на водороде бак кончится в разы быстрее.
+// Прежний «класс скорости» (водород 0,1 / тритий 1 / антиматерия 10) остался только в запасном
+// расчёте, который работает до загрузки таблицы.
 function fuelTable() {
-  const A = avgShip();
   return FUEL_KEYS.map(k => {
-    const F = FUEL[k], a = thrustK() * F.rel * A.engines / A.mass;
-    return { key: k, ...F, thrustPerEngine: thrustK() * F.rel, accel: a, ms2: a * MS2_PER_UNIT,
+    const F = FUEL[k], st = shipStats(CAL_SHIP, k), a = st.accel;
+    return { key: k, ...F, thrustPerEngine: st.engines > 0 ? st.thrust / st.engines : 0,
+      accel: a, ms2: a * MS2_PER_UNIT, ratio: st.ratio, burnTime: st.burnTime, dv: st.dv,
       toLight: timeToSpeed(a, SHIP_LIGHT), cross: travelTime(a, 2 * SYSTEM_RADIUS), hop: travelTime(a, 9 * AU) };
   });
 }
@@ -344,32 +446,69 @@ const SHIP_LIBRARY = [
   { name: "Танкер 2", decks: [[2, 4, []], [2, 5, []], [2, 6, []], [3, 3, []], [3, 4, []], [3, 2, []], [4, 1, []], [4, 2, []], [0, 0, []], [1, 0, []], [1, 1, []], [2, 1, []], [2, 2, []], [3, 0, []], [3, 1, []], [4, 0, []], [0, 1, []], [0, 2, []], [1, 2, []], [1, 3, []], [1, 4, []], [2, 3, ["life_support","radar"]]] },
   { name: "Дредноут 2", decks: [[0, 6, []], [1, 5, []], [1, 6, []], [2, 4, []], [2, 5, []], [2, 6, []], [3, 5, []], [3, 6, []], [4, 6, []], [3, 3, []], [3, 4, []], [4, 3, []], [3, 2, []], [1, 1, []], [2, 1, []], [2, 2, []], [3, 1, []], [1, 2, []], [0, 3, []], [1, 3, []], [1, 4, []], [2, 3, ["life_support","radar"]]] },
   { name: "Корвет 2 Боевой", decks: [[2, 3, ["life_support","radar"]]] },
-  // Единственный укомплектованный корабль: с него игрок начинает (START_DESIGN), иначе первый
-  // же вылет невозможен — у остальных кораблей оборудование снимается игроком самостоятельно.
-  // «Шахтёр» и колониальный модуль на нём — чтобы первая колония вообще была возможна: без
-  // шахтёра корабль не добывает (js/colony.js), без колониального модуля некого высаживать.
-  // Шаттл держит ровно 8 модулей (SHIP_CLASSES.perDeck — стандарт, не меняем), поэтому ради них
-  // сняты оружейный модуль и второй реактор. Проверено shipTotals: энергии хватает полностью
-  // (доля 1,00), ускорение 15,65 против 16,17, трюм вырос с 2200 до 3600.
-  { name: "Шатл 2 Скоростной", decks: [[2, 3, ["life_support","radar","engine_ion","reactor","gas_storage","miner","colonist","cargo"]]] },
+  { name: "Шатл 2 Скоростной", decks: [[2, 3, ["life_support","radar"]]] },
+  // ЕДИНСТВЕННЫЙ УКОМПЛЕКТОВАННЫЙ КОРАБЛЬ — стартовый (START_DESIGN): иначе первый же вылет
+  // невозможен, у остальных кораблей библиотеки оборудование снимает игрок. Класс — ФРЕГАТ, на
+  // класс больше шаттла (ТЗ §7.0, решение пользователя 2026-12-06: «на старте просто нужно
+  // сделать стартовый корабль классом больше на 1»): минимальный набор для полёта (двигатель,
+  // генератор, трюм, жизнеобеспечение, радар) плюс шахтёр и колониальный модуль — без шахтёра
+  // корабль не добывает (js/colony.js), без колониального модуля некого высаживать.
+  // Слотов 10 (цитадель 6 + палуба 4). Форма — «Челнока»: двигатель можно поставить только на
+  // палубу кормовее цитадели в том же ряду.
+  // ТРИ ГЕНЕРАТОРА, А НЕ ОДИН. В ТЗ §7.0 у стартового корабля «3 слота свободны», но на водороде
+  // (топливо корабля с двигателем 1 уровня) один генератор даёт 100 энергии в секунду, а двигателю
+  // с пассивом цитадели нужно 227 — корабль вышел бы в космос на 39 % тяги. Три генератора дают
+  // 300: полная тяга, свободным остаётся один слот. Замер — node tools/shipspec.js, раздел 9.
+  { name: "Фрегат Стартовый", decks: [
+    [2, 2, ["engine", "generator", "generator"]],
+    [2, 3, ["life_support","radar","generator","cargo","miner","colonist"]]] },
   { name: "Фрегат 2", decks: [[2, 4, []], [2, 3, ["life_support","radar"]]] },
   { name: "Челнок 2", decks: [[2, 2, []], [2, 3, ["life_support","radar"]]] },
   { name: "Дредноут 3", decks: [[1, 5, []], [1, 6, []], [2, 4, []], [2, 5, []], [2, 6, []], [3, 5, []], [3, 6, []], [3, 3, []], [3, 4, []], [4, 3, []], [4, 4, []], [3, 2, []], [4, 2, []], [1, 1, []], [3, 1, []], [0, 2, []], [1, 2, []], [0, 3, []], [0, 4, []], [1, 3, []], [1, 4, []], [2, 3, ["life_support","radar"]]] },
   { name: "Стартовый", decks: [[2, 4, []], [3, 3, []], [2, 2, []], [1, 3, []], [2, 3, ["life_support","radar"]]] },
 ];
 
+// ПЕРЕНОС СОХРАНЁННЫХ ДИЗАЙНОВ НА 18 МОДУЛЕЙ (ТЗ §7.0). Виды, которых больше нет, стали
+// УРОВНЯМИ одного модуля: ионный двигатель — двигатель 2 уровня, рельсотрон — кинетическое
+// 2 уровня, лазер и плазма — энергетическое 1 и 2, торпеды — ракеты 3 уровня, вычислительный
+// модуль ушёл в радар, газохранилище и прежний реактор слиты в генератор. Убраны совсем:
+// солнечный парус и панели (энергия только сжиганием топлива), оружейный модуль и каркас
+// палубы (не выбираются игроком) — их слоты просто пустеют.
+// ВСЁ ПЕРЕНОСИТСЯ НА 1 УРОВЕНЬ (решение пользователя 2026-12-06: «стартовые модули на всех
+// кораблях ставь 1 уровня, и всё будет влазить»). Модуль 2 уровня занимает 2 слота, 3 уровня —
+// четыре, поэтому ионный двигатель, ставший двигателем 2 уровня, мог бы не поместиться в ту же
+// палубу, где стоял. Уровень — выбор игрока в конструкторе, а не след прежнего названия.
+const MOD_MIGRATE = {
+  engine_ion: 'engine',
+  gas_storage: 'generator', reactor: 'generator',
+  gun_autocannon: 'gun_kinetic', gun_railgun: 'gun_kinetic',
+  gun_laser: 'gun_energy', gun_plasma: 'gun_energy',
+  gun_torpedo: 'gun_missile',
+  computer: 'radar',
+  solar_sail: null, solar_panel: null, weapon_mount: null, frame: null, shield_field: null, dock: null,
+};
+function migrateModule(x) {
+  const key = modKey(x);
+  if (MOD_MIGRATE[key] !== undefined) return MOD_MIGRATE[key];     // вид стал уровнем — ставим первый
+  return SHIP_PART[key] ? modId(key, modTier(x)) : null;
+}
 // Дизайны игрока — своя копия библиотеки в браузере (правки конструктора); нет — исходная библиотека.
 const SHIPS_KEY = 'ouro.v3.ships';
 function loadDesigns() {
   try {
     const s = JSON.parse(localStorage.getItem(SHIPS_KEY));
-    // Сохранённые раньше дизайны могут содержать убранные модули: солнечная панель слилась
-    // с парусом, защитного поля и стыковочного дока больше нет — такие слоты просто пустеют.
     if (Array.isArray(s) && s.length) {
-      for (const d of s) for (const deck of d.decks || [])
-        if (Array.isArray(deck.modules)) deck.modules = deck.modules
-          .map(k => k === 'solar_panel' ? 'solar_sail' : k)
-          .filter(k => !k || SHIP_MODULE[k]);
+      for (const d of s) for (const deck of d.decks || []) {
+        if (Array.isArray(deck[2])) deck[2] = deck[2].map(migrateModule).filter(Boolean);
+        if (Array.isArray(deck.modules)) deck.modules = deck.modules.map(migrateModule).filter(Boolean);
+      }
+      // Стартовый корабль — единственный укомплектованный; если его в сохранённом списке нет
+      // (сохранялись до смены перечня), ДОБАВЛЯЕМ, не трогая остальное: иначе игроку не на чем
+      // лететь. Правки пользователя при этом остаются его правками.
+      if (!s.some(d => d.name === START_DESIGN)) {
+        const st = SHIP_LIBRARY.find(d => d.name === START_DESIGN);
+        if (st) s.push(JSON.parse(JSON.stringify(st)));
+      }
       return s;
     }
   } catch (_) { /* нет или испорчено */ }
@@ -378,5 +517,5 @@ function loadDesigns() {
 function saveDesigns(list) { try { localStorage.setItem(SHIPS_KEY, JSON.stringify(list)); } catch (_) { /* приватный режим */ } }
 // Стартовый корабль игрока — самый быстрый из стартового флота v2 (4 малых дизайна), пока игрок
 // не выбрал другой в конструкторе.
-const START_DESIGN = 'Шатл 2 Скоростной';
+const START_DESIGN = 'Фрегат Стартовый';
 function findDesign(name) { const L = loadDesigns(); return L.find(d => d.name === name) || L.find(d => d.name === START_DESIGN) || L[0]; }

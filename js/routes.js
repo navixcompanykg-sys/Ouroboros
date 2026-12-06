@@ -34,7 +34,7 @@ const ROUTE = {
 let ROUTE_NEED_W = {};
 const ROUTE_TARGETS = {
   need: { name: 'Нужды колонии', unit: 'ед. нужного', w: k => ROUTE_NEED_W[k] || 0 },
-  crypto: { name: 'Крипта', unit: 'крипты', w: k => COL_KEY_GROUP[k] === 'e' && FUEL[k] ? FUEL[k].yield * COL.TOKEN_PER_EN : 0 },
+  crypto: { name: 'Крипта', unit: 'крипты', w: k => Colony.energyPerUnit(k) * COL.TOKEN_PER_EN },
   e: { name: 'Энергия', unit: 'водорода', w: k => COL_KEY_GROUP[k] === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 0 },
   s: { name: 'Твёрдые', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 's' ? 1 : 0 },
   c: { name: 'Твёрдые со дна', unit: 'ед.', w: k => COL_KEY_GROUP[k] === 'c' ? 1 : 0 },
@@ -173,7 +173,7 @@ const Routes = (() => {
   function scan(tbl, ship, homeRef, target, env) {
     const hcol = env.colony(homeRef.star, homeRef.planet);
     const key = [homeRef.star, homeRef.planet, target, target === 'need' && hcol ? JSON.stringify(Colony.needs(hcol).def) : '', !!(hcol && Colony.has(hcol, 'gen')), ship.design, Ship.crew(ship),
-      FUEL.hydrogen.yield, FUEL.tritium.yield, FUEL.antimatter.yield].join('|');
+      FUEL.energy1.yield, FUEL.energy2.yield, FUEL.energy3.yield].join('|');
     let byTbl = scanCache.get(tbl);
     if (!byTbl) scanCache.set(tbl, byTbl = new Map());
     if (byTbl.has(key)) return byTbl.get(key).map(x => Object.assign({}, x));

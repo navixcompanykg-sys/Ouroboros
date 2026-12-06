@@ -11,13 +11,19 @@
 // localStorage 'ouro.v3.parts'). В коде — структура и расчёт. Исключение — масса: место, где
 // стоит параметр с ролью «масса», считается из массы сырья (правило v2), влияние не читается.
 
-// ---------- Сырьё: 4 типа × 3 уровня (ровно группы RESOURCES из таблицы пользователя) ----------
-const MAT_TYPES = [
-  { key: 'struct',  name: 'Конструктивный',  group: 'Структурные',    res: ['silicates', 'rareEarth', 'superdense'] },
-  { key: 'compute', name: 'ЭВМ',             group: 'Вычисления',     res: ['silicon', 'niobium', 'isotopes'] },
-  { key: 'bio',     name: 'Биохимический',   group: 'Биомасса',       res: ['microbiota', 'flora', 'bitumen'] },
-  { key: 'energy',  name: 'Энергетический',  group: 'Энергоносители', res: ['hydrogen', 'tritium', 'antimatter'] },
-];
+// ---------- Компоненты: 6 видов × 3 уровня (ТЗ §5.4) ----------
+// Прежние четыре типа (конструктивный, ЭВМ, биохимический, энергетический) заменены шестью
+// видами пользователя: добавились «Оборудование», «Оружие» и «Пища», биохимический убран.
+// Перечень, рецепты (1 + 1), массы и цены живут в data.js (COMPONENTS, COMPONENT_MASS,
+// compValue) — здесь только ссылка на них, второго набора чисел не заводим.
+//   res — ключи СЫРЬЯ рецепта по уровням (справка для старых расчётов цен, где компонент
+//         считался «50 единиц своего сырья»); у нового рецепта ингредиентов два, поэтому
+//         берётся первый — тот, которого в рецепте больше.
+const MAT_TYPES = COMPONENTS.map(c => ({
+  key: c.key, name: c.name, group: c.name, names: c.names,
+  res: [1, 2, 3].map(t => { const mix = compMix(c.key, t) || {};
+    return Object.keys(mix).filter(k => RESOURCES.some(r => r.key === k)).sort((a, b) => mix[b] - mix[a])[0] || 'regolith'; }),
+}));
 const MAT_TYPE = Object.fromEntries(MAT_TYPES.map(m => [m.key, m]));
 const TIERS = [1, 2, 3];
 
@@ -87,52 +93,23 @@ function newParamKey(tbl, base = 'p') {
   return base + i;
 }
 
-// ---------- Оборудование: только название, состав и порядок параметров ----------
-// key совпадает с ключами модулей ships.js — дизайны из конструктора считаются напрямую.
-// «Системы корабля» — оружейный модуль, каркас палубы и модуль РЭБ в одном блоке
-// (решение пользователя): прежние «Корпус» и «Боевые системы» слиты сюда.
-const PART_GROUPS = [
-  { key: 'systems', name: 'Системы корабля' },
-  { key: 'drive',   name: 'Двигатели' },
-  { key: 'power',   name: 'Энергетика' },
-  { key: 'guns',    name: 'Орудия (ставятся в оружейный модуль)' },
-  { key: 'service', name: 'Служебные модули' },
-];
-const PARTS = [
-  { key: 'weapon_mount', group: 'systems', name: 'Оружейный модуль', note: 'место под орудие' },
-  { key: 'frame',        group: 'systems', name: 'Каркас палубы', note: 'ставится сам на каждую палубу' },
-  { key: 'ecm',          group: 'systems', name: 'Модуль РЭБ' },
-  { key: 'engine',       group: 'drive',   name: 'Двигатель' },
-  { key: 'engine_ion',   group: 'drive',   name: 'Ионный двигатель' },
-  { key: 'solar_sail',   group: 'drive',   name: 'Солнечный парус' },
-  { key: 'reactor',      group: 'power',   name: 'Атомный реактор' },
-  { key: 'gas_storage',  group: 'power',   name: 'Газохранилище' },
-  { key: 'battery',      group: 'power',   name: 'Аккумуляторы' },
-  { key: 'gun_autocannon', group: 'guns',  name: 'Автопушка' },
-  { key: 'gun_railgun',    group: 'guns',  name: 'Рельсотрон' },
-  { key: 'gun_laser',      group: 'guns',  name: 'Лазер' },
-  { key: 'gun_plasma',     group: 'guns',  name: 'Плазмапушка' },
-  { key: 'gun_missile',    group: 'guns',  name: 'Ракеты' },
-  { key: 'gun_torpedo',    group: 'guns',  name: 'Торпеды' },
-  { key: 'life_support', group: 'service', name: 'Жизнеобеспечение' },
-  { key: 'colonist',     group: 'service', name: 'Колониальный модуль' },
-  { key: 'radar',        group: 'service', name: 'Радар' },
-  { key: 'computer',     group: 'service', name: 'Вычислительный модуль' },
-  { key: 'teleport',     group: 'service', name: 'Телепорт-модуль' },
-  { key: 'miner',        group: 'service', name: 'Шахтёр' },
-  { key: 'repair',       group: 'service', name: 'Ремонтный модуль' },
-  { key: 'cargo',        group: 'service', name: 'Грузовой отсек' },
-  { key: 'hangar',       group: 'service', name: 'Ангар' },
-];
+// ---------- Оборудование: 18 модулей × 3 уровня (ТЗ §7.0) ----------
+// Перечень — ЕДИНЫЙ, из data.js (SHIP_PARTS): те же ключи, что у модулей конструктора, тот же
+// состав в компонентах (§5.7) и та же степень прочности (§7.4.1). Второго списка оборудования,
+// как было (PARTS здесь и SHIP_MODULES в ships.js), больше нет.
+const PART_GROUPS = SHIP_PART_GROUPS;
+const PARTS = SHIP_PARTS.map(p => ({ key: p.key, group: p.group, name: p.name, tiers: p.tiers }));
 const PART = Object.fromEntries(PARTS.map(p => [p.key, p]));
 
 // ---------- Энергоёмкость топлива ----------
-// Энергетическое сырьё — это и есть топливо: водород (1 ур.), тритий (2 ур.), антиматерия (3 ур.).
-// Сжигая ОДНУ единицу в секунду, газохранилище выдаёт столько энергии, сколько задано здесь;
-// дальше эта энергия тратится оборудованием корабля наравне с выработкой реакторов.
+// Топливо корабля — компонент «Энергия» трёх уровней (ТЗ §5.4: дейтерий, углеводороды,
+// энергоисточник 3 ур.). Сжигая ОДНУ единицу в секунду, генератор выдаёт столько энергии,
+// сколько задано здесь; дальше она тратится оборудованием наравне с выработкой атомного реактора.
 // По умолчанию — FUEL.yield из ships.js (100 / 300 / 800). Таблица пользователя — ЕДИНСТВЕННЫЙ
 // источник энергоёмкости: applyFuelEnergy разносит её в FUEL, по которому считают все остальные.
-const FUEL_RES = MAT_TYPE.energy.res;                       // ключи RESOURCES по уровням
+// FUEL_RES — ключи FUEL по уровням; перевод бака на компоненты «Энергия» ещё не сделан
+// (План §0 п. 12), поэтому названия топлива пока прежние.
+const FUEL_RES = FUEL_KEYS;
 const FUEL_ENERGY_DEFAULT = FUEL_KEYS.map(k => FUEL[k].yield);
 // Сколько энергии в секунду даёт одно газохранилище на топливе уровня tier.
 const fuelEnergy = (tbl, tier) => +(tbl.fuel || [])[tier - 1] || 0;
@@ -148,8 +125,33 @@ const FIXED_SLOTS = ['mass', 'dur', 'heat', 'rad'];
 // (решение пользователя: «делаем привязку параметров к компонентам, это проще»);
 // comp[оборудование][типКомпонента] = сколько штук входит (от уровня не зависит).
 const PARTS_KEY = 'ouro.v3.parts';
-const PARTS_VER = 3;                          // 1 — по именам, 2 — по местам, 3 — снова по именам
-// Пустая таблица: влияние и состав не заполнены, у каждого предмета заняты только места 1–4.
+// 1 — влияние по именам, 2 — по местам, 3 — снова по именам (4 типа компонентов),
+// 4 — ШЕСТЬ видов компонентов и 18 модулей (ТЗ §5.4, §7.0): состав и масса ушли в ТЗ,
+//     в таблице остаётся влияние, список мест и энергоёмкость топлива.
+const PARTS_VER = 4;
+// ПЕРЕНОС КЛЮЧЕЙ ОБОРУДОВАНИЯ со прежних 24 модулей на 18 (тот же список, что у дизайнов —
+// MOD_MIGRATE в ships.js): виды, ставшие уровнями, сводятся к одному модулю; убранные отпадают.
+const PART_MIGRATE = {
+  engine_ion: 'engine', solar_sail: null, solar_panel: null,
+  gas_storage: 'generator', reactor: 'generator',
+  gun_autocannon: 'gun_kinetic', gun_railgun: 'gun_kinetic',
+  gun_laser: 'gun_energy', gun_plasma: 'gun_energy',
+  gun_torpedo: 'gun_missile',
+  computer: 'radar', weapon_mount: null, frame: null,
+};
+// ПЕРЕНОС ВИДОВ КОМПОНЕНТОВ с четырёх на шесть. Прежние конструктивный, ЭВМ и энергетический
+// совпадают с новыми К, В и Э по смыслу; биохимический стал «Оборудованием» (в его рецепте
+// биомасса) и из него же засеяны «Пища» и «Оружие» — засеяны, а не назначены: НАСТОЯЩИЕ числа
+// для новых видов вносит пользователь на странице компонентов. Так числа, которые он уже ввёл,
+// не пропадают, но и не выдаются за его ввод по новым видам.
+const MAT_MIGRATE = { struct: 'struct', compute: 'compute', energy: 'energy', bio: 'equip' };
+const MAT_SEED_FROM = { equip: 'bio', food: 'bio', weapon: 'struct' };
+// ПРОБНЫЙ БАЛАНС годится только своей версии формата: пресет собирается скриптом
+// (tools/parts-balance.js --write) и после смены формата таблицы устаревает — тогда страница
+// открывается на ПУСТОЙ таблице, а не на чужих числах под новыми ключами.
+const usablePreset = () => typeof PARTS_PRESET !== 'undefined' && PARTS_PRESET && PARTS_PRESET.inf
+  && (PARTS_PRESET.v || 0) === PARTS_VER;
+// Пустая таблица: влияние не заполнено, места — начальный список из ТЗ (SHIP_PART_SLOTS).
 function blankParts() {
   const inf = {}, comp = {}, slots = {};
   for (const m of MAT_TYPES) {
@@ -157,9 +159,9 @@ function blankParts() {
     for (const p of DEFAULT_PARAMS) inf[m.key][p.key] = [null, null, null];
   }
   for (const p of PARTS) {
-    comp[p.key] = {};
-    for (const m of MAT_TYPES) comp[p.key][m.key] = null;
-    slots[p.key] = Array.from({ length: PARAM_SLOTS }, (_, i) => FIXED_SLOTS[i] || null);
+    comp[p.key] = { ...partComp(p.key) };     // состав из ТЗ §5.7, не ввод (см. partComp)
+    const list = [...FIXED_SLOTS, ...(SHIP_PART_SLOTS[p.key] || [])];
+    slots[p.key] = Array.from({ length: PARAM_SLOTS }, (_, i) => list[i] || null);
   }
   return { v: PARTS_VER, params: DEFAULT_PARAMS.map(p => ({ ...p })), seeded: DEFAULT_PARAMS.map(p => p.key),
     slots, inf, comp, fuel: FUEL_ENERGY_DEFAULT.slice() };
@@ -172,9 +174,15 @@ function blankParts() {
 function applyFuelEnergy(tbl) {
   FUEL_KEYS.forEach((k, i) => { const v = +(tbl && tbl.fuel || [])[i]; if (v > 0) FUEL[k].yield = v; });
 }
+// ПОСЛЕДНЯЯ ЗАГРУЖЕННАЯ ТАБЛИЦА. Её запоминает loadParts, которую вызывает каждый экран после
+// Store.load, — и по ней же считает полёт (shipStats в ships.js). Так тяга считается ОДНИМ
+// расчётом: до загрузки таблицы работает запасной допущенческий расчёт, после — настоящий.
+let PARTS_TABLE = null;
+const partsTable = () => PARTS_TABLE;
 function loadParts(saved) {
   const tbl = loadPartsRaw(saved);
   applyFuelEnergy(tbl);
+  PARTS_TABLE = tbl;
   return tbl;
 }
 function loadPartsRaw(saved) {
@@ -184,27 +192,63 @@ function loadPartsRaw(saved) {
   const old = s && s.v !== PARTS_VER;         // формат сменился (см. PARTS_VER)
   // Ничего своего ещё нет — открываем страницу на ПРОБНОМ БАЛАНСЕ (js/parts-preset.js, собран
   // tools/parts-balance.js): сразу видны живые числа.
-  if (!s && typeof PARTS_PRESET !== 'undefined' && PARTS_PRESET && PARTS_PRESET.inf)
+  if (!s && usablePreset())
     return JSON.parse(JSON.stringify(PARTS_PRESET));
   // ФОРМАТ СМЕНИЛСЯ. Раньше я просто подменял всё пресетом — и стёр пользователю состав
   // оборудования, который он вносил руками. Больше так нельзя: из старых данных переносим всё,
   // что от формата не зависит, — СОСТАВ, энергоёмкость топлива и список мест по ключам
   // параметров (ключи, которых уже нет, отбрасываем). Пропадают только числа влияния, они
   // действительно лежали иначе.
-  if (old && typeof PARTS_PRESET !== 'undefined' && PARTS_PRESET && PARTS_PRESET.inf) {
-    const t = JSON.parse(JSON.stringify(PARTS_PRESET));
+  if (old) {
+    const t = usablePreset() ? JSON.parse(JSON.stringify(PARTS_PRESET)) : blankParts();
+    t.v = PARTS_VER;
     const keys = new Set(t.params.map(p => p.key));
     // Параметры, которые сменили ключ при смене формата: место в списке не должно пропасть.
     const RENAME = { accel100: 'thrust', turn100: 'turn', heatUp: 'overheat', coolTime: 'cooldown', dmg: 'dmgPhys' };
     if (s.slots) for (const k in s.slots) if (Array.isArray(s.slots[k]))
       s.slots[k] = s.slots[k].map(x => RENAME[x] || x);
-    if (s.comp) for (const k in t.comp) if (s.comp[k])
-      for (const m in t.comp[k]) if (s.comp[k][m] !== undefined) t.comp[k][m] = s.comp[k][m];
-    if (s.slots) for (const k in t.slots) if (Array.isArray(s.slots[k])) {
-      const kept = s.slots[k].filter(x => x && keys.has(x));
-      if (kept.length) for (let i = 0; i < PARAM_SLOTS; i++)
-        t.slots[k][i] = i < FIXED_SLOTS.length ? FIXED_SLOTS[i] : (kept.filter(x => !FIXED_SLOTS.includes(x))[i - FIXED_SLOTS.length] || null);
+    // ВЛИЯНИЕ: числа пользователя переносим по видам компонентов (MAT_MIGRATE), новым видам —
+    // засев от ближайшего прежнего (MAT_SEED_FROM). Это ввод пользователя, он важнее пресета.
+    if (s.inf) {
+      for (const m of MAT_TYPES) {
+        const from = Object.keys(MAT_MIGRATE).find(o => MAT_MIGRATE[o] === m.key) || MAT_SEED_FROM[m.key];
+        const row = from && s.inf[from];
+        if (!row) continue;
+        for (const key in row) if (Array.isArray(row[key]) && t.inf[m.key])
+          t.inf[m.key][RENAME[key] || key] = row[key].slice(0, 3);
+      }
     }
+    // МЕСТА: список параметров у предмета — тоже ввод пользователя; ключи оборудования
+    // переносим (PART_MIGRATE), закреплённые места 1–4 ставим заново.
+    // СЛИВАЕМ, А НЕ ПЕРЕЗАПИСЫВАЕМ: в один модуль сходятся несколько прежних (лазер и плазма — в
+    // энергетическое орудие, вычислительный модуль — в радар), и список последнего затирал бы
+    // параметры остальных. Так радар терял дальность, а орудия — расход энергии.
+    if (s.slots) {
+      const merged = {};
+      for (const ok in s.slots) {
+        const nk = PART_MIGRATE[ok] !== undefined ? PART_MIGRATE[ok] : ok;
+        if (!nk || !t.slots[nk] || !Array.isArray(s.slots[ok])) continue;
+        const list = merged[nk] || (merged[nk] = []);
+        for (const x of s.slots[ok]) {
+          if (!x || !keys.has(x) || FIXED_SLOTS.includes(x) || list.includes(x)) continue;
+          // Чужой режим потребления не переносим: он задан по видам оборудования
+          // (SHIP_PART_ENERGY, слова пользователя), а не тем, что было у слитого модуля.
+          if (ENERGY_PARAMS.includes(x) && SHIP_PART_ENERGY[nk] !== x) continue;
+          list.push(x);
+        }
+      }
+      for (const nk in merged) {
+        // Своё (из ТЗ) добавляем в конец, если места остались: у нового модуля могут быть
+        // параметры, которых не было ни у одного прежнего (щит, броня, телепорт).
+        const kept = merged[nk].slice();
+        for (const x of (SHIP_PART_SLOTS[nk] || []))
+          if (!kept.includes(x) && !FIXED_SLOTS.includes(x)) kept.push(x);
+        if (!kept.length) continue;
+        for (let i = 0; i < PARAM_SLOTS; i++)
+          t.slots[nk][i] = i < FIXED_SLOTS.length ? FIXED_SLOTS[i] : (kept[i - FIXED_SLOTS.length] || null);
+      }
+    }
+    for (const k in t.comp) t.comp[k] = { ...partComp(k) };   // состав — из ТЗ §5.7
     if (Array.isArray(s.fuel)) t.fuel = s.fuel.slice(0, 3);
     return t;
   }
@@ -231,8 +275,7 @@ function loadPartsRaw(saved) {
       for (let i = 0; i < PARAM_SLOTS; i++) base.slots[k][i] = s.slots[k][i] || null;
     for (const k in base.slots)                            // места 1–4 закреплены за всеми
       FIXED_SLOTS.forEach((p, i) => { base.slots[k][i] = p; });
-    if (s.comp) for (const k in base.comp) for (const t in base.comp[k])
-      if (s.comp[k] && s.comp[k][t] !== undefined) base.comp[k][t] = s.comp[k][t];
+    // Состав из хранилища НЕ читается: он задан в ТЗ §5.7 (partComp), иначе числа разъехались бы.
     if (Array.isArray(s.fuel)) base.fuel = s.fuel.slice(0, 3);
     if (s.build) base.build = s.build;        // от какой сборки пресета пошли эти числа
   }
@@ -240,7 +283,7 @@ function loadPartsRaw(saved) {
   // Числа влияния пересобраны (у пресета новая отметка build) — подхватываем их САМИ, просто
   // при обновлении страницы, без всяких кнопок. Состав оборудования, места и справочник
   // параметров при этом НЕ трогаем: это ввод пользователя (я уже стирал ему состав — больше нет).
-  if (typeof PARTS_PRESET !== 'undefined' && PARTS_PRESET && PARTS_PRESET.inf && base.build !== PARTS_PRESET.build) {
+  if (usablePreset() && base.build !== PARTS_PRESET.build) {
     for (const m of MAT_TYPES) {
       const row = PARTS_PRESET.inf[m.key] || {};
       for (const key in row) if (Array.isArray(row[key])) base.inf[m.key][key] = row[key].slice();
@@ -262,10 +305,38 @@ const slotParam = (tbl, partKey, slot) => {
   const k = tbl.slots[partKey] && tbl.slots[partKey][slot];
   return k ? paramByKey(tbl, k) : null;
 };
+// СОСТАВ ОБОРУДОВАНИЯ БЕРЁТСЯ ИЗ ТЗ §5.7 (SHIP_PARTS в data.js), а не из таблицы: пользователь
+// задал его целиком 2026-12-06 («оборудование 1 уровня собирается из компонентов 1 уровня…»,
+// доли «по логике реального мира»), и от него же выводятся масса и цена. Держать состав в двух
+// местах нельзя — числа разъехались бы (docs/Уроки.md §3). Старые значения из хранилища
+// остаются лежать в файле, но больше не читаются.
+const partComp = partKey => (SHIP_PART[partKey] || {}).comp || {};
 // ГЛАВНАЯ ФОРМУЛА: значение параметра у предмета = Σ (компонентов в составе × влияние
-// компонента на ЭТОТ ПАРАМЕТР). Масса считается так же, как всё остальное.
+// компонента на ЭТОТ ПАРАМЕТР).
+// ИСКЛЮЧЕНИЯ — то, что задано прямо в ТЗ и из влияния не выводится:
+//   масса     (§5.7)  = Σ компонентов × масса компонента × 0,8;
+//   прочность (§7.4.1) = степень прочности модуля на этом уровне;
+//   урон и дальность орудий (§5.4, §7.0) — числа пользователя по уровням.
 function paramValue(tbl, partKey, paramKey, tier) {
-  const c = tbl.comp[partKey]; if (!c || !paramKey) return 0;
+  if (!paramKey || !SHIP_PART[partKey]) return 0;
+  const role = (paramByKey(tbl, paramKey) || {}).role;
+  if (role === 'mass') return partMass(partKey, tier);
+  if (role === 'dur') return partDurability(partKey, tier);
+  if (role === 'dmg' && isGun(partKey)) return paramKey === GUN_DMG_PARAM[partKey] ? gunDamage(partKey, tier) : 0;
+  if (role === 'fire' && isGun(partKey)) return gunRange(partKey, tier);
+  if (role === 'enGen' && partKey === 'reactor_atomic') return SHIP_REACTOR_GEN[tier - 1];
+  // У ГЕНЕРАТОРА СВОЕЙ ВЫРАБОТКИ НЕТ: он жжёт топливо, и его отдача = SHIP_GEN_BURN × энергоёмкость
+  // единицы (считается в shipTotals, где известно топливо). Если бы он ещё и копил «выработку» из
+  // влияния компонентов, энергия считалась бы дважды — так и было у прежнего реактора, чьё место
+  // он занял.
+  if (role === 'enGen' && partKey === 'generator') return 0;
+  // ПОТРЕБЛЕНИЕ — ЧИСЛА ПОЛЬЗОВАТЕЛЯ ПО УРОВНЯМ (PART_ENERGY_VALUE в data.js), а не влияние
+  // компонентов: режим задан видом модуля (SHIP_PART_ENERGY), значение — уровнем.
+  if (role === 'enActive' || role === 'enPassive')
+    return SHIP_PART_ENERGY[partKey] === role ? partEnergy(partKey, tier) : 0;
+  // Запас энергии — тоже число по уровню, а не из влияния (PART_CAP_VALUE в data.js).
+  if (role === 'enCap') return partCap(partKey, tier);
+  const c = partComp(partKey);
   let s = 0;
   for (const m of MAT_TYPES) {
     const n = +c[m.key] || 0; if (!n) continue;
@@ -273,6 +344,10 @@ function paramValue(tbl, partKey, paramKey, tier) {
   }
   return s;
 }
+// На какой параметр урона ложится урон орудия: у кинетики и ракет он физический, у
+// энергетического — тепловой (ТЗ §7.4; у энергетического в ТЗ ещё и радиоактивный «мало» —
+// пока весь урон кладём в один параметр, чтобы сумма совпадала с числами §5.4).
+const GUN_DMG_PARAM = { gun_kinetic: 'dmgPhys', gun_missile: 'dmgPhys', gun_energy: 'dmgHeat' };
 // Значение на месте: место — это просто «какой параметр у предмета есть», число берётся
 // по имени параметра.
 function slotValue(tbl, partKey, slot, tier) {
@@ -296,13 +371,13 @@ function partParam(tbl, partKey, paramKey, tier) {
 //   acc: 'none' — точность не падает, 'linear' — падает линейно (снаряд летит дольше);
 //   у ракет и торпед наведение, поэтому точность держится, зато их перехватывает ПВО.
 // Доля дальности r = расстояние ÷ дальность стрельбы; за пределами дальности — ноль.
+// Орудий теперь три вида (ТЗ §7.0): кинетическое — урон выше, дальность меньше, падает точность;
+// энергетическое — урон ниже, дальность вдвое больше, точное, но урон спадает; ракеты — тяжёлый
+// урон с наведением, зато их сбивает ПВО.
 const GUN_RULES = {
-  gun_autocannon: { dmg: 'none',   acc: 'linear', note: 'урон не падает, падает точность; работает как ПВО' },
-  gun_railgun:    { dmg: 'none',   acc: 'linear', note: 'урон не падает, падает точность; дальность можно наращивать рядом (ТЗ §7.4)' },
-  gun_laser:      { dmg: 'quad',   acc: 'none',   note: 'точность не падает, тепловой урон спадает квадратично' },
-  gun_plasma:     { dmg: 'linear', acc: 'linear', note: 'сгусток рассеивается — допущение, пользователь спад не задавал' },
-  gun_missile:    { dmg: 'none',   acc: 'none',   note: 'наведение; трудно перехватить ПВО' },
-  gun_torpedo:    { dmg: 'none',   acc: 'none',   note: 'наведение; легко перехватить ПВО' },
+  gun_kinetic: { dmg: 'none', acc: 'linear', note: 'урон не падает, падает точность; каждый выстрел — снаряд «Оружие» из трюма' },
+  gun_energy:  { dmg: 'quad', acc: 'none',   note: 'точность не падает, урон спадает квадратично; стреляет энергией' },
+  gun_missile: { dmg: 'none', acc: 'none',   note: 'наведение, урон и точность не падают; расход «Оружия» двойной, сбивается ПВО' },
 };
 const falloff = (kind, r) => kind === 'quad' ? Math.pow(Math.max(0, 1 - r), 2)
   : kind === 'linear' ? Math.max(0, 1 - r) : 1;
@@ -334,15 +409,17 @@ function damageTotal(tbl, gunKey, tier) {
   return paramList(tbl).filter(p => DAMAGE_ROLES.includes(p.role))
     .reduce((s, p) => s + partParam(tbl, gunKey, p.key, tier), 0);
 }
+// КАРКАС ПАЛУБЫ В РАСЧЁТ БОЛЬШЕ НЕ ВХОДИТ: он убран из перечня (ТЗ §7.0 — «не выбирается
+// игроком»), а разлёт прочности §7.4.1 задан пользователем прямо по модулям («радар держит
+// 1 выстрел самого слабого, броня — 2 выстрела самого мощного»). Прибавлять к этому обшивку
+// значило бы ломать его числа.
 function hitsToKill(tbl, gunKey, partKey, gunTier, hullTier = gunTier) {
   const d = damageTotal(tbl, gunKey, gunTier); if (d <= 0) return Infinity;
-  const dur = p => paramList(tbl).filter(x => x.role === 'dur')
-    .reduce((s, x) => s + partParam(tbl, p, x.key, hullTier), 0);
-  return Math.ceil((dur('frame') + dur(partKey)) / d);
+  return Math.ceil(partDurability(partKey, hullTier) / d);
 }
 
 // Сколько всего компонентов в предмете (для подписи «состав»).
-const partSize = (tbl, k) => MAT_TYPES.reduce((s, m) => s + (+tbl.comp[k][m.key] || 0), 0);
+const partSize = (tbl, k) => partCompCount(k);
 
 // ---------- РЭБ ----------
 // Правило пользователя: РЭБ действует в радиусе радара; воздействие удаётся, когда оно сильнее
@@ -369,7 +446,11 @@ function thrustScale(tbl) {
   if (_tsFor === tbl && _ts !== null) return _ts;
   _tsFor = tbl; _ts = 1;                      // на время подбора масштаб единичный
   try {
-    const raw = shipTotals(tbl, CAL_SHIP, 2, 'gun_autocannon', 2, 2).accel;
+    // ЭТАЛОН СЧИТАЕТСЯ НА КОМПОНЕНТАХ 1 УРОВНЯ И НА ТРИТИИ (ТЗ §7.1 «средний корабль на тритии»;
+    // уровень — 2026-12-06, решение пользователя «стартовые модули на всех кораблях 1 уровня»).
+    // Раньше брался 2 уровень, и каноничные 120 / 90 с не относились ни к одному стартовому
+    // кораблю. Менять эти три числа = менять масштаб времени во всей игре.
+    const raw = shipTotals(tbl, CAL_SHIP, 1, null, 2, 1).accel;
     _ts = raw > 0 ? calibrate().a / raw : 1;
   } catch (_) { _ts = 1; }
   return _ts;
@@ -381,9 +462,11 @@ function thrustScale(tbl) {
 const SECTOR_UNITS = (GALAXY_RADIUS_KPC / GALAXY_ZONES.length) * UNITS_PER_KPC;
 const WARP_V = 0.98 * SHIP_LIGHT;
 
-// Источник энергии — предмет, у которого есть параметр с ролью «выработка» (реактор, парус).
-// Газохранилище сюда не входит: его вклад задаёт уровень ТОПЛИВА, а не его собственный.
+// Источник энергии — атомный реактор (энергия без топлива) и генератор (сжигает топливо).
+// У генератора своего числа выработки нет: её задают уровень генератора (SHIP_GEN_BURN) и
+// уровень ТОПЛИВА, поэтому он тоже считается источником — ему идёт powerTier.
 const isPowerSource = (tbl, partKey) => {
+  if (partKey === 'reactor_atomic' || partKey === 'generator') return true;
   for (let i = 0; i < PARAM_SLOTS; i++) {
     const p = slotParam(tbl, partKey, i);
     if (p && p.role === 'enGen') return true;
@@ -393,25 +476,30 @@ const isPowerSource = (tbl, partKey) => {
 // powerTier — уровень компонентов У ИСТОЧНИКОВ ЭНЕРГИИ, он задаётся отдельно (правило
 // пользователя): всё одного уровня — энергии хватает; источники слабее потребителей —
 // не хватает; всё топовое — работает на полную.
-function shipTotals(tbl, design, tier = 2, gun = 'gun_autocannon', fuelTier = tier, powerTier = tier) {
-  const mods = designModules(design), decks = design.decks.length;
-  const count = { frame: decks };
-  for (const k of mods) count[k] = (count[k] || 0) + 1;
-  if (count.weapon_mount && gun) count[gun] = count.weapon_mount;   // в каждое место — одно орудие
+// УРОВЕНЬ У КАЖДОГО МОДУЛЯ СВОЙ (ТЗ §7.0): он записан прямо в дизайне ('engine@2'). Аргумент
+// tier — уровень для модулей, у которых он не указан (то есть первого): им пользуются страницы,
+// когда показывают, какой выйдет сборка «вся на компонентах 2 уровня». Размер модуля в слотах
+// при этом считается по ЕГО уровню из дизайна, а не по выбранному на странице.
+function shipTotals(tbl, design, tier = 1, gun = null, fuelTier = tier, powerTier = tier) {
+  const placed = designPlaced(design), decks = design.decks.length;
+  const count = {};
+  for (const m of placed) count[m.key] = (count[m.key] || 0) + 1;
 
   // Складываем ПО ПАРАМЕТРАМ: на каком месте параметр стоит у конкретного предмета — его дело.
   const sum = {}, best = {};
   for (const p of paramList(tbl)) sum[p.key] = best[p.key] = 0;
   let drive = 0;                                    // активный расход только двигателей
-  for (const k in count) {
-    const n = count[k]; if (!PART[k] || !n) continue;
-    const lvl = isPowerSource(tbl, k) ? powerTier : tier;
+  let burnCap = 0;                                  // энергоносителей в секунду во всех генераторах
+  for (const m of placed) {
+    const k = m.key; if (!PART[k]) continue;
+    const lvl = m.tier > 1 ? m.tier : (isPowerSource(tbl, k) ? powerTier : tier);
+    if (k === 'generator') burnCap += SHIP_GEN_BURN[lvl - 1];
     for (let i = 0; i < PARAM_SLOTS; i++) {
       const p = slotParam(tbl, k, i); if (!p) continue;
-      const one = slotValue(tbl, k, i, lvl) || 0, v = n * one;
-      sum[p.key] = (sum[p.key] || 0) + v;
+      const one = slotValue(tbl, k, i, lvl) || 0;
+      sum[p.key] = (sum[p.key] || 0) + one;
       best[p.key] = Math.max(best[p.key] || 0, one);   // дальности: лучшее на корабле, не сумма
-      if (p.role === 'enActive' && isEngine(k)) drive += v;
+      if (p.role === 'enActive' && isEngine(k)) drive += one;
     }
   }
   // Роль говорит, что это за число: параметров одной роли может быть несколько (три вида урона,
@@ -423,13 +511,15 @@ function shipTotals(tbl, design, tier = 2, gun = 'gun_autocannon', fuelTier = ti
   // Тяга двигателей не зависит от топлива напрямую: двигатель потребляет ЭНЕРГИЮ, а её дают
   // реактор и сжигание топлива в газохранилище (поправка пользователя). Класс топлива виден
   // через энергию: на водороде её меньше, значит тяги хватает не на полную.
-  const mass = byRole('mass'), thrust = byRole('thrust'), turn = byRole('turn');
+  // МАССА КОРАБЛЯ = оборудование + КОРПУС (число палуб × масса палубы, ТЗ §5.7): раньше корпус
+  // считал только shipStats, и две оценки массы расходились.
+  const mass = byRole('mass') + decks * deckMass(), thrust = byRole('thrust'), turn = byRole('turn');
   const enGen = byRole('enGen'), enActive = byRole('enActive'), enPassive = byRole('enPassive');
-  // Два источника энергии: выработка оборудования (реакторы, панели — без топлива) и сжигание
-  // топлива в газохранилищах. Газохранилище жжёт не больше ОДНОЙ единицы в секунду, поэтому
-  // энергия от топлива = число газохранилищ × энергоёмкость единицы выбранного топлива.
-  const tanks = count.gas_storage || 0;
-  const burn = tanks * fuelEnergy(tbl, fuelTier);
+  // Два источника энергии: атомный реактор (без топлива, роль enGen) и сжигание топлива
+  // генераторами. Генератор жжёт SHIP_GEN_BURN единиц в секунду по своему уровню (1 / 3 / 8,
+  // ТЗ §7.0), поэтому энергия от топлива = сжигаемые единицы × энергоёмкость единицы.
+  const tanks = count.generator || 0;
+  const burn = burnCap * fuelEnergy(tbl, fuelTier);
   const supply = enGen + burn;
   // Пассивный расход идёт всегда, активный — только у работающих модулей.
   // На разгоне работают ТОЛЬКО двигатели, в бою — ВСЕ системы (требование пользователя).
@@ -451,7 +541,7 @@ function shipTotals(tbl, design, tier = 2, gun = 'gun_autocannon', fuelTier = ti
   // Параметры без роли — отдельным списком, чтобы добавленное пользователем было видно в итогах.
   const extra = paramList(tbl).filter(p => !p.role && sum[p.key]).map(p => ({ ...p, value: sum[p.key] }));
   return {
-    name: design.name, cls: shipClass(decks), decks, modules: mods.length, count, tier, powerTier, gun, sum, extra,
+    name: design.name, cls: shipClass(decks), decks, modules: placed.length, count, tier, powerTier, gun, sum, extra,
     thrust,
     mass, durability: byRole('dur'), rad: byRole('rad'), heat: byRole('heat'), damage: byRole('dmg'),
     capacity: byRole('cap'), battery: byRole('enCap'), lifeSupport: byRole('life'),

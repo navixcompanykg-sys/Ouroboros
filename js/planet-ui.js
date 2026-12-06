@@ -54,6 +54,12 @@ const PlanetUI = (() => {
     if (r.justLow) Notify.shipAlert(ship, 'low',
       'Жизнеобеспечение ' + shipName(ship) + ' истощено больше чем наполовину — нужно пополнить пищей', 'bad');
     if (!r.low) Notify.drop('ship' + ship.id + ':low');
+    // БЕЗ ЭНЕРГИИ (решение пользователя 2026-12-06): час на то, чтобы заметить, потом экипаж гибнет.
+    if (r.died) Notify.shipAlert(ship, 'power',
+      'Экипаж ' + shipName(ship) + ' погиб: энергия кончилась, жизнеобеспечение встало', 'bad');
+    else if (r.noPower) Notify.shipAlert(ship, 'power',
+      shipName(ship) + ' без энергии: нет ни заряда в баке, ни сырья на новый — экипаж продержится час', 'bad');
+    else Notify.drop('ship' + ship.id + ':power');
     if (col) Colony.advance(col, ctxRef.surf, now);
     World.save();
     render();

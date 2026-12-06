@@ -488,6 +488,19 @@
     }
   }
 
+  // БЕЗ ЭНЕРГИИ КОРАБЛЬ ВСТАЁТ (решение пользователя 2026-12-06): «хоть физически и должен лететь
+  // по инерции, мы делаем так, чтоб корабли можно было найти, иначе они улетят далеко в межзвёздное
+  // пространство». Скорость гасится за DRIFT_HALT секунд игрового времени (ДОПУЩЕНИЕ: числа в ТЗ
+  // нет), после чего корабль стоит на месте, пока игрок не привезёт топливо или генератор не
+  // сделает его из сырья трюма.
+  const DRIFT_HALT = 30;
+  function haltNoPower(s, dt) {
+    if (s.fuel > 0) { s.halted = false; return; }
+    const k = Math.max(0, 1 - dt / DRIFT_HALT);
+    s.vx *= k; s.vy *= k;
+    if (Math.hypot(s.vx, s.vy) < 1e-4) { s.vx = 0; s.vy = 0; s.halted = true; }
+  }
+
   // ---------- Межзвёздный перелёт ----------
   // Только время разгона (пользователь): корабль разгоняется к выбранной звезде (направление — по карте
   // галактики) до скорости света, уходит в скачок и сразу оказывается в системе назначения — на расстоянии
@@ -585,9 +598,10 @@
       // Ручной полёт без маршрута: по инерции под притяжением звезды; газ/тормоз — manualThrust.
       if (throttle) manualThrust(s, dt);
       propagate(s, dt, MU_SUN * sys.star.mass);
+      haltNoPower(s, dt);
     }
     else if (s.state === 'flying') {
-      if (s.fuel <= 0) { s.state = 'adrift'; say('Топливо кончилось — корабль летит по инерции'); renderCard(true); return; }
+      if (s.fuel <= 0) { s.state = 'adrift'; say('Энергия кончилась — корабль гасит скорость и встаёт'); renderCard(true); return; }
       if (throttle) { // ручная тяга на маршруте; автопилот продолжит с новой крейсерской скоростью
         manualThrust(s, dt); s.x += s.vx * dt; s.y += s.vy * dt; return;
       }
@@ -1293,7 +1307,8 @@
       case 'warpout': return `Разгон к звезде ${s.warp.name}${s.warp.p < 1 ? ' (экономно)' : ''}: ${Math.round(Math.hypot(s.vx, s.vy) / SHIP_LIGHT * 100)}% скорости света`;
       case 'jumping': return 'Скачок…';
       case 'coast': return `По дуге к ${en}${fly} · прибытие через ${Math.max(0, Math.ceil(e.legs[e.legs.length - 1].tb - simT))} с`;
-      case 'adrift': return s.fuel > 0 ? (throttle > 0 ? 'Ручной полёт · газ' : throttle < 0 ? 'Ручной полёт · тормоз' : 'Ручной полёт · по инерции') : 'Нет топлива — полёт по инерции';
+      case 'adrift': return s.fuel > 0 ? (throttle > 0 ? 'Ручной полёт · газ' : throttle < 0 ? 'Ручной полёт · тормоз' : 'Ручной полёт · по инерции')
+        : s.halted ? 'Нет энергии — корабль встал' : 'Нет энергии — корабль гасит скорость';
       case 'orbit': return `На орбите ${pn}`;
       case 'landing': return `Посадка на ${pn}…`;
       case 'landed': return `На поверхности ${pn}`;

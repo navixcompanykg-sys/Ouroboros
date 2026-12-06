@@ -101,11 +101,19 @@ function runSystem(star) {
     // следующая планета: туда-обратно по орбитам
     if (i + dir < 0 || i + dir >= planets.length) dir = -dir;
     const q = planets[i + dir];
-    const fsL = Ship.loaded(fsEmpty, hull / (hull + Ship.cargoMass(ship)));
+    const fsL = Ship.loaded(fsEmpty, G.loadFactor(hull, Ship.cargoMass(ship)));
     const need = Routes.legFuel(fsL, star.id, p, star.id, q);
     if (need > ship.fuel + 1e-9) {
-      // Бака не хватает. Если планета даёт топливо — ждём такт, снимаем ещё и доливаем; нет — застрял.
-      if ((Colony.shipOutput(order[p.index][0])[tank.key] || 0) > 0) { waits++; now = (Colony.tickAt(now) + 1) * TICK; continue; }
+      // Бака не хватает. ТОПЛИВО ТЕПЕРЬ ДЕЛАЕТ ГЕНЕРАТОР ИЗ СЫРЬЯ ТРЮМА (ТЗ §7.0): есть из чего —
+      // ждём такт и доливаем; нет, но планета даёт нужное сырьё — ждём и снимаем ещё; совсем
+      // нечего — застрял.
+      if (Ship.canMakeFuel(ship)) {
+        waits++; now = (Colony.tickAt(now) + 1) * TICK;
+        Ship.makeFuel(tbl, ship, 1); Ship.refuel(ship, null); continue;
+      }
+      const mix = G.compMix('energy', Math.max(1, G.FUEL_KEYS.indexOf(tank.key) + 1)) || {};
+      const out = Colony.shipOutput(order[p.index][0]);
+      if (Object.keys(mix).some(k => (out[k] || 0) > 0)) { waits++; now = (Colony.tickAt(now) + 1) * TICK; continue; }
       end = 'застрял: бака нет, топлива тут нет'; break;
     }
     const sec = Routes.legSec(fsL, star.id, p, star.id, q);
