@@ -67,6 +67,10 @@ const PlanetUI = (() => {
 
   const shipName = s => (s.design || 'корабль') + ' #' + s.id;
   const n0 = v => Math.round(v).toLocaleString('ru');
+  // Буры шахтёра в трюме (компонент «Оборудование» уровня шахтёров): 1 штука на съём.
+  const drillCount = ship => Ship.miners(ship).filter((t, i, a) => a.indexOf(t) === i)
+    .reduce((s, t) => s + ((ship.cargo || {})[Ship.drillKey(t)] || 0), 0);
+  const drillText = ship => n0(drillCount(ship)) + ' · доля гекса ' + Math.round(Ship.mineShare(ship) * 100) + ' %';
   const resName = k => k === 'food' ? 'Пища'
     : (RAW_ALL.find(r => r.key === k) || {}).name
     || (MAT_TYPE[k.slice(0, -1)] ? Colony.compName(k.slice(0, -1), +k.slice(-1)) : k);
@@ -109,8 +113,7 @@ const PlanetUI = (() => {
     const cell = (name, val, frac, warn) => '<div class="st"><u>' + name + '</u><b>' + val + '</b>' +
       (frac == null ? '' : bar(frac, warn)) + '</div>';
     let out = cell('Трюм', n0(used) + ' / ' + n0(st.capacity), used / st.capacity) +
-      cell('Водород в трюме', n0(((ship.cargo || {}).hydrogen || 0)) + ' · ' + Math.floor(((ship.cargo || {}).hydrogen || 0) / Ship.HARVEST_H2) + ' съёмов',
-        Math.min(1, ((ship.cargo || {}).hydrogen || 0) / (Ship.HARVEST_H2 * 20)), ((ship.cargo || {}).hydrogen || 0) < Ship.HARVEST_H2) +
+      cell('Буры шахтёра', drillText(ship), Math.min(1, drillCount(ship) / 20), drillCount(ship) < 1) +
       cell('Жизнеобеспечение', hrs(Ship.lifeTicks(tbl, ship, st)), lifeF, lifeF <= COL.ALERT_LIFE) +
       (Ship.tankOf(ship) ? cell('Бак', Math.round((typeof ship.fuel === 'number' ? ship.fuel : 1) * 100) + ' % · ' +
         FUEL[Ship.tankOf(ship).key].name.toLowerCase(), typeof ship.fuel === 'number' ? ship.fuel : 1, (ship.fuel || 0) < 0.2) : '');
@@ -127,7 +130,7 @@ const PlanetUI = (() => {
   function shipView(ship, st, here, sel) {
     const used = Ship.cargoUsed(ship), free = Ship.cargoFree(tbl, ship, st);
     const lifeF = Ship.lifeShare(tbl, ship, st), lt = Ship.lifeTicks(tbl, ship, st);
-    const y = sel ? Object.values(Colony.shipOutput(sel)).reduce((a, v) => a + v, 0) : 0;
+    const y = sel ? Object.values(Colony.shipOutput(sel, Ship.mineShare(ship))).reduce((a, v) => a + v, 0) : 0;
     const wait = sel ? Ship.harvestWait(ship, ctxRef.gstar.id, ctxRef.planet.index, sel, Date.now()) : 0;
 
     let acts = '';
@@ -145,15 +148,15 @@ const PlanetUI = (() => {
         (parked ? 'Снять с добычи' : 'Оставить на добыче') + '</button></div>' +
         (ship.mine ? '<div class="note">Стоит на гексе ' + ship.mine.q + ', ' + ship.mine.r +
           ' и берёт добычу каждые 10 минут, пока есть пища и топливо и не забит трюм.</div>' : '') +
-        '<div class="note">Вдвое меньше, чем взяла бы шахта. Стоит ' + Ship.HARVEST_H2 +
-        ' водорода из трюма — столько же ест шахта за такт. Корабль берёт один гекс на планету за 10 минут; ' +
-        'снятый гекс закрыт и для других кораблей до конца такта.</div>';
+        '<div class="note">Шахтёр 1 уровня берёт 50 % добычи гекса, 2-го — 70 %, 3-го — 100 %; шахтёры складываются, ' +
+        'но с гекса больше 100 % не снять — свободные в том же такте берут другие гексы. Съём стоит 1 бур ' +
+        '(«Оборудование» уровня шахтёра) и энергию шахтёра из бака. Снятый гекс закрыт и для других кораблей до конца такта.</div>';
     }
     return '<h4>' + shipName(ship) + '<span class="tag">' + (st.cls ? st.cls.name : '') + '</span></h4>' +
       '<div class="sub">' + (here ? 'Корабль ' + (lowOrbit ? 'на низкой орбите' : 'на поверхности') : 'Корабль в другом месте') +
       ' · экипаж ' + Ship.crew(ship) + ' (' + (ship.pax || 0) + ' пассажиров), ест ' + Ship.crew(ship) + ' пищи за такт</div>' +
       kv('Трюм', n0(used) + ' / ' + n0(st.capacity)) + bar(used / st.capacity) +
-      kv('Водород в трюме', n0(((ship.cargo || {}).hydrogen || 0)) + ' · ' + Math.floor(((ship.cargo || {}).hydrogen || 0) / Ship.HARVEST_H2) + ' съёмов') +
+      kv('Буры шахтёра', drillText(ship)) +
       kv('Жизнеобеспечение', n0(Ship.lifeLeft(tbl, ship, st)) + ' пищи · ' + hrs(lt)) + bar(lifeF, lifeF <= COL.ALERT_LIFE) +
       acts;
   }
@@ -287,7 +290,7 @@ const PlanetUI = (() => {
       (x.home ? ' · своя планета' : x.star === col.star ? ' · своя система' : ' · ' + x.kpc.toFixed(2).replace('.', ',') + ' кпк') +
       (x.gas ? ' · газовый гигант' : '') +
       '<i>гекс ' + x.q + ', ' + x.r + ' · ' + x.n + ' съёмов · рейс ' + fmtSec(x.sec) + ' (полёт ' + fmtSec(x.tOut + x.tBack) + ')' +
-      (x.selfFuel ? '' : ' · водород на съёмы везёт с собой') + '</i></span><b>+' + n0(x.perHour) + '/ч</b></button>').join('');
+'</i></span><b>+' + n0(x.perHour) + '/ч</b></button>').join('');
     const bad = rows.filter(x => x.err).length;
     return head + '<div class="rg-h">Что возить</div>' + tabs +
       (why ? '<div class="note bad">' + why + '</div>' : '') +
@@ -296,8 +299,7 @@ const PlanetUI = (() => {
       '<div class="sect"><div class="rg-h">Сканер · чистая выгода в час (' + T[rTarget].unit + ')</div>' +
       (list || '<div class="note">Рентабельных планет не найдено.</div>') +
       (bad ? '<div class="note">Недоступно ' + bad + ' планет (жизнеобеспечение или топливо).</div>' : '') + '</div>' +
-      '<div class="note">Корабль берёт ВСЕ ресурсы гекса. Выгода — привезённое за вычетом водорода на съёмы (' + Ship.HARVEST_H2 +
-      ' за раз), делённое на время рейса с полётом туда и обратно. Энергия считается по единой энергоёмкости: тритий выгоднее водорода во столько раз, во сколько он энергоёмче, — сканер сравнивает их сам. ' +
+      '<div class="note">Корабль берёт ВСЕ ресурсы гекса — долю по шахтёрам (50 / 70 / 100 %), за съём тратит 1 бур и энергию шахтёра. Выгода — привезённое, делённое на время рейса с полётом туда и обратно. Буры на рейс корабль берёт со склада колонии. ' +
       'Что не влезло на склад — уходит в отходы.</div>';
   }
 

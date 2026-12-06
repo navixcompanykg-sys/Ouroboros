@@ -535,7 +535,7 @@ function shipTotals(tbl, design, tier = 1, gun = null, fuelTier = tier, powerTie
     name: design.name, cls: shipClass(decks), decks, modules: placed.length, count, tier, powerTier, gun, sum, extra,
     thrust,
     mass, durability: byRole('dur'), rad: byRole('rad'), heat: byRole('heat'), damage: byRole('dmg'),
-    capacity: byRole('cap'), battery: byRole('enCap'), lifeSupport: byRole('life'),
+    capacity: cargoCapacity(design), battery: byRole('enCap'), lifeSupport: byRole('life'),
     ecmPower: byRole('ecm'), ecmDef: byRole('ecmDef'), repair: byRole('repair'),
     range: bestRole('range'), fireRange: bestRole('fire'),
     // Радиус подавления против такого же корабля: наглядно видно, кто кого глушит.
