@@ -1,13 +1,13 @@
 {
- "v": 3,
+ "v": 10,
  "buildings": {
   "mine_s": {
-   "s": 1000,
+   "s": 0,
    "c": 0,
    "b": 0,
    "uniq": 0,
    "up": 0,
-   "h2": 10,
+   "h2": 0,
    "comp": {
     "struct": 0,
     "compute": 0,
@@ -17,32 +17,32 @@
    "maxLvl": 3,
    "upgrades": {
     "2": {
-     "tier": 2,
+     "tier": 1,
      "comp": {
-      "struct": 717,
-      "compute": 450,
-      "bio": 160,
-      "energy": 340
+      "struct": 700,
+      "equip": 200
      }
     },
     "3": {
-     "tier": 3,
+     "tier": 2,
      "comp": {
-      "struct": 1340,
-      "compute": 1500,
-      "bio": 700,
-      "energy": 460
+      "struct": 200,
+      "equip": 30
      }
     }
-   }
+   },
+   "raw": {
+    "regolith": 1000
+   },
+   "en": 10
   },
   "mine_c": {
-   "s": 1000,
+   "s": 0,
    "c": 0,
    "b": 0,
    "uniq": 0,
    "up": 0,
-   "h2": 10,
+   "h2": 0,
    "comp": {
     "struct": 0,
     "compute": 0,
@@ -52,32 +52,33 @@
    "maxLvl": 3,
    "upgrades": {
     "2": {
-     "tier": 2,
+     "tier": 1,
      "comp": {
-      "struct": 717,
-      "compute": 450,
-      "bio": 160,
-      "energy": 340
+      "struct": 50,
+      "equip": 10
      }
     },
     "3": {
-     "tier": 3,
+     "tier": 2,
      "comp": {
-      "struct": 1340,
-      "compute": 1500,
-      "bio": 700,
-      "energy": 460
+      "struct": 10,
+      "equip": 10
      }
     }
-   }
+   },
+   "raw": {
+    "regolith": 1000,
+    "osmirid": 50
+   },
+   "en": 15
   },
   "mine_e": {
-   "s": 1000,
+   "s": 0,
    "c": 0,
    "b": 0,
    "uniq": 0,
    "up": 0,
-   "h2": 10,
+   "h2": 0,
    "comp": {
     "struct": 0,
     "compute": 0,
@@ -87,32 +88,33 @@
    "maxLvl": 3,
    "upgrades": {
     "2": {
-     "tier": 2,
+     "tier": 1,
      "comp": {
-      "struct": 717,
-      "compute": 450,
-      "bio": 160,
-      "energy": 340
+      "struct": 900,
+      "equip": 300
      }
     },
     "3": {
-     "tier": 3,
+     "tier": 2,
      "comp": {
-      "struct": 1340,
-      "compute": 1500,
-      "bio": 700,
-      "energy": 460
+      "struct": 300,
+      "equip": 40
      }
     }
-   }
+   },
+   "raw": {
+    "regolith": 1000,
+    "osmirid": 50
+   },
+   "en": 15
   },
   "mine_b": {
-   "s": 1000,
+   "s": 0,
    "c": 0,
    "b": 0,
    "uniq": 0,
    "up": 0,
-   "h2": 10,
+   "h2": 0,
    "comp": {
     "struct": 0,
     "compute": 0,
@@ -122,27 +124,27 @@
    "maxLvl": 3,
    "upgrades": {
     "2": {
-     "tier": 2,
+     "tier": 1,
      "comp": {
-      "struct": 717,
-      "compute": 450,
-      "bio": 160,
-      "energy": 340
+      "struct": 700,
+      "equip": 200
      }
     },
     "3": {
-     "tier": 3,
+     "tier": 2,
      "comp": {
-      "struct": 1340,
-      "compute": 1500,
-      "bio": 700,
-      "energy": 460
+      "struct": 200,
+      "equip": 30
      }
     }
-   }
+   },
+   "raw": {
+    "regolith": 1000
+   },
+   "en": 10
   },
   "gen": {
-   "s": 1000,
+   "s": 0,
    "c": 0,
    "b": 0,
    "uniq": 0,
@@ -153,15 +155,21 @@
     "compute": 0,
     "bio": 0,
     "energy": 0
-   }
+   },
+   "raw": {
+    "regolith": 500,
+    "osmirid": 30,
+    "cryo": 80
+   },
+   "en": 0
   },
   "prod": {
-   "s": 1000,
+   "s": 0,
    "c": 0,
    "b": 0,
    "uniq": 0,
    "up": 0,
-   "h2": 10,
+   "h2": 0,
    "comp": {
     "struct": 0,
     "compute": 0,
@@ -199,21 +207,33 @@
       "antimatter": 1000
      }
     }
-   }
+   },
+   "raw": {
+    "regolith": 2000,
+    "osmirid": 200,
+    "cryo": 100
+   },
+   "en": 30
   },
   "farm": {
-   "s": 300,
+   "s": 0,
    "c": 0,
-   "b": 200,
+   "b": 0,
    "uniq": 0,
    "up": 70,
-   "h2": 3,
+   "h2": 0,
    "comp": {
     "struct": 0,
     "compute": 0,
     "bio": 0,
     "energy": 0
-   }
+   },
+   "raw": {
+    "regolith": 300,
+    "cryo": 50,
+    "osmirid": 20
+   },
+   "en": 20
   },
   "mfarm": {
    "s": 0,
@@ -223,25 +243,32 @@
    "up": 70,
    "h2": 0,
    "comp": {
-    "struct": 47,
-    "compute": 94,
-    "bio": 20,
-    "energy": 159
-   }
+    "compute": 50,
+    "equip": 30
+   },
+   "compTier": 1,
+   "en": 0,
+   "enMode": "always"
   },
   "dome": {
-   "s": 220,
+   "s": 0,
    "c": 0,
-   "b": 110,
+   "b": 0,
    "uniq": 0,
    "up": 50,
-   "h2": 10,
+   "h2": 0,
    "comp": {
     "struct": 0,
     "compute": 0,
     "bio": 0,
     "energy": 0
-   }
+   },
+   "raw": {
+    "regolith": 800,
+    "cryo": 30,
+    "osmirid": 50
+   },
+   "en": 5
   },
   "port": {
    "s": 0,
@@ -249,15 +276,35 @@
    "b": 0,
    "uniq": 0,
    "up": 70,
-   "h2": 4,
+   "h2": 0,
    "comp": {
-    "struct": 259,
-    "compute": 101,
-    "bio": 59,
-    "energy": 181
+    "equip": 40,
+    "struct": 700,
+    "compute": 30
    },
    "compTier": 2,
-   "upkeepDays": 15
+   "upkeepDays": 15,
+   "upgrades": {
+    "2": {
+     "tier": 2,
+     "comp": {
+      "equip": 40,
+      "struct": 100,
+      "compute": 40
+     }
+    },
+    "3": {
+     "tier": 3,
+     "comp": {
+      "equip": 30,
+      "struct": 60,
+      "compute": 20
+     }
+    }
+   },
+   "maxLvl": 3,
+   "en": 50,
+   "enMode": "always"
   },
   "station": {
    "s": 0,
@@ -265,14 +312,14 @@
    "b": 0,
    "uniq": 0,
    "up": 70,
-   "h2": 5,
+   "h2": 0,
    "comp": {
-    "struct": 3510,
-    "compute": 4130,
-    "bio": 5620,
-    "energy": 1740
+    "struct": 400,
+    "equip": 100
    },
-   "compTier": 3
+   "compTier": 1,
+   "en": 100,
+   "enMode": "work"
   },
   "eco": {
    "s": 0,
@@ -280,13 +327,11 @@
    "b": 0,
    "uniq": 0,
    "up": 0,
-   "h2": 5,
-   "compTier": 2,
+   "h2": 0,
+   "compTier": 1,
    "comp": {
-    "struct": 53,
-    "compute": 27,
-    "bio": 48,
-    "energy": 32
+    "struct": 80,
+    "equip": 80
    },
    "upgrade": {
     "tier": 3,
@@ -298,7 +343,9 @@
      "bio": 30,
      "energy": 9
     }
-   }
+   },
+   "en": 10,
+   "enMode": "always"
   },
   "terraform": {
    "s": 0,
@@ -309,12 +356,14 @@
    "h2": 0,
    "compTier": 3,
    "comp": {
-    "struct": 5350,
-    "compute": 11020,
-    "bio": 14990,
-    "energy": 8640
+    "equip": 200,
+    "food": 1200,
+    "struct": 800,
+    "compute": 40
    },
-   "upkeepDays": 90
+   "upkeepDays": 90,
+   "en": 100,
+   "enMode": "work"
   },
   "barracks": {
    "s": 0,
@@ -323,13 +372,13 @@
    "uniq": 0,
    "up": 0,
    "h2": 0,
-   "compTier": 2,
+   "compTier": 1,
    "comp": {
-    "struct": 550,
-    "compute": 280,
-    "bio": 500,
-    "energy": 340
-   }
+    "weapon": 700,
+    "struct": 30
+   },
+   "en": 50,
+   "enMode": "work"
   },
   "battery": {
    "s": 0,
@@ -340,11 +389,31 @@
    "h2": 0,
    "compTier": 2,
    "comp": {
-    "struct": 440,
-    "compute": 220,
-    "bio": 130,
-    "energy": 540
-   }
+    "weapon": 200,
+    "equip": 30,
+    "struct": 200
+   },
+   "upgrades": {
+    "2": {
+     "tier": 2,
+     "comp": {
+      "weapon": 100,
+      "equip": 30,
+      "struct": 30
+     }
+    },
+    "3": {
+     "tier": 3,
+     "comp": {
+      "weapon": 30,
+      "equip": 20,
+      "struct": 20
+     }
+    }
+   },
+   "maxLvl": 3,
+   "en": 5,
+   "enMode": "always"
   },
   "elevator": {
    "s": 0,
@@ -355,11 +424,13 @@
    "h2": 0,
    "compTier": 3,
    "comp": {
-    "struct": 940,
-    "compute": 1100,
-    "bio": 1500,
-    "energy": 460
-   }
+    "struct": 2300,
+    "equip": 200,
+    "compute": 80,
+    "energy": 80
+   },
+   "en": 50,
+   "enMode": "always"
   },
   "destroyer": {
    "s": 0,
@@ -370,11 +441,13 @@
    "h2": 0,
    "compTier": 3,
    "comp": {
-    "struct": 11690,
-    "compute": 13770,
-    "bio": 8740,
-    "energy": 15800
-   }
+    "weapon": 1100,
+    "equip": 300,
+    "struct": 3400,
+    "compute": 200
+   },
+   "en": 10000,
+   "enMode": "shot"
   },
   "robots": {
    "s": 0,
@@ -385,11 +458,13 @@
    "h2": 0,
    "compTier": 3,
    "comp": {
-    "struct": 5840,
-    "compute": 11890,
-    "bio": 4370,
-    "energy": 2900
-   }
+    "equip": 90,
+    "compute": 200,
+    "struct": 400,
+    "weapon": 90
+   },
+   "en": 80,
+   "enMode": "always"
   },
   "science": {
    "s": 0,
@@ -399,13 +474,33 @@
    "up": 0,
    "h2": 0,
    "comp": {
-    "struct": 1670,
-    "compute": 4700,
-    "bio": 4680,
-    "energy": 1450
+    "equip": 90,
+    "compute": 100,
+    "struct": 1500
    },
-   "compTier": 3,
-   "upkeepDays": 15
+   "compTier": 2,
+   "upkeepDays": 15,
+   "upgrades": {
+    "2": {
+     "tier": 2,
+     "comp": {
+      "equip": 100,
+      "compute": 100,
+      "struct": 300
+     }
+    },
+    "3": {
+     "tier": 3,
+     "comp": {
+      "equip": 60,
+      "compute": 60,
+      "struct": 100
+     }
+    }
+   },
+   "maxLvl": 3,
+   "en": 30,
+   "enMode": "always"
   },
   "observatory": {
    "s": 0,
@@ -415,12 +510,32 @@
    "up": 0,
    "h2": 0,
    "comp": {
-    "struct": 670,
-    "compute": 2380,
-    "bio": 870,
-    "energy": 1080
+    "compute": 100,
+    "equip": 70,
+    "struct": 700
    },
-   "compTier": 3
+   "compTier": 2,
+   "upgrades": {
+    "2": {
+     "tier": 2,
+     "comp": {
+      "compute": 70,
+      "equip": 60,
+      "struct": 100
+     }
+    },
+    "3": {
+     "tier": 3,
+     "comp": {
+      "compute": 40,
+      "equip": 40,
+      "struct": 60
+     }
+    }
+   },
+   "maxLvl": 3,
+   "en": 20,
+   "enMode": "always"
   }
  },
  "parts": {
@@ -568,5 +683,10 @@
    "bio": 0,
    "energy": 0
   }
- }
+ },
+ "fuel": [
+  100,
+  300,
+  800
+ ]
 }

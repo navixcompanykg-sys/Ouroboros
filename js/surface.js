@@ -56,6 +56,7 @@ function generateSurface(planet, gstar) {
   }
   if (t === 'gas') markStorms(rng, hexes, R);
   distributeHexResources(hexes, planet, gstar, R);   // может поменять местность (океан, водородное море)
+  beltExtras(hexes, planet, gstar);                  // криолёд на шапках и осмирид в горах пояса жизни
   markFreshWater(hexes);
   return { radius: R, env, hexes };
 }
@@ -194,6 +195,43 @@ function markFreshWater(hexes) {
 // Бросает СВОЙ rng от seed звезды, номера планеты и соли — rng рельефа не трогается, поэтому
 // местность прежняя; меняют её только водные решения ниже (океаническая планета, водородное море).
 // Порядок бросков — часть мира: новое добавлять в конец.
+// ДОБАВКА ПОЯСА ЖИЗНИ: криолёд на снежных шапках, осмирид вулканическими отложениями в горах
+// (решение пользователя 2026-12-06, числа — RES_DIST[k].belt в data.js). Пояс жизни по определению
+// скалистый и тёплый, поэтому криолёда и осмирида там не было вовсе: криолёд живёт на холодных
+// планетах, осмирид на горячих. Правило терраформированием не трогается.
+//
+// ОТДЕЛЬНЫЙ ПРОХОД СО СВОИМ rng — не трогать. В distributeHexResources поток rng ОДИН на все ресурсы
+// и броски идут по порядку ключей: добавь осмириду вероятность на скалистой планете там, и сдвинутся
+// все броски после него — родий и биомасса поменялись бы на каждой скалистой планете галактики
+// (CLAUDE.md: новое — в конец или своим rng). У каждого ресурса добавки свой поток, поэтому они
+// независимы и друг друга не сдвигают.
+function beltExtras(hexes, planet, gstar) {
+  if (planet.type !== 'rocky') return;
+  const zi = (gstar.zone || 3) - 1;
+  Object.keys(RES_DIST).filter(k => RES_DIST[k].belt).forEach((k, i) => {
+    const m = RES_DIST[k], b = m.belt;
+    const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(planet.index + 1, 0x85ebca6b)
+      ^ Math.imul(i + 1, 0x27d4eb2f) ^ 0xc2b2ae35) >>> 0));
+    if (rng() >= b.gate * (m.zone ? m.zone[zi] : 1)) return;   // на этой планете его нет
+    const between = r => r[0] + rng() * (r[1] - r[0]);
+    for (const h of hexes) {
+      const p = b.terr[h.type] || 0;
+      if (!p || rng() >= p) continue;
+      // Осмирид вытесняет реголит — то же правило, что в основном проходе («Да, уменьшить»).
+      if (k === 'osmirid' && h.res.regolith) {
+        h.waste += h.res.regolith;
+        h.res.regolith = Math.max(1, Math.round(between(RES_DIST.regolith.withOsmirid)));
+        h.waste -= h.res.regolith;
+      }
+      // Гекс по-прежнему вмещает 100, пустой породы остаётся не меньше 10 (§5.3).
+      const v = Math.min(Math.round(between(b.range)), h.waste - HEX_WASTE[0]);
+      if (v < 1) continue;
+      h.res[k] = v; h.waste -= v;
+      if (m.deposit) (h.deposits ||= []).push(k);
+    }
+  });
+}
+
 function distributeHexResources(hexes, planet, gstar, R) {
   const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(planet.index + 1, 0x9e3779b1) ^ 0x5bd1e995) >>> 0));
   const D = RES_DIST, keys = Object.keys(D), t = planet.type, zi = (gstar.zone || 3) - 1;

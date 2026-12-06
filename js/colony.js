@@ -35,8 +35,15 @@ const COL = {
     get antimatter() { return FUEL.antimatter.yield / FUEL.hydrogen.yield; },
   },
   UPKEEP_RAW: 70,       // содержание здания 1 уровня за ЧАС, сырьём своего типа (любым внутри типа)
-  UPKEEP_EVERY: 6,       // содержание раз в час, добыча раз в 10 минут
-  GRACE: 3,              // три часа подряд без оплаты → здание разбирают
+  // СОДЕРЖАНИЕ — СУТОЧНОЕ И 10 % ЦЕНЫ ЗДАНИЯ (решение пользователя 2026-12-06: «сделаем его
+  // суточным, чтоб у игрока было время среагировать или застроить колонию прежде чем она умрёт
+  // от недостатка содержания; содержание делать 10 % стоимости в сырье и компонентах»).
+  // Раньше платили раз в ЧАС и по отдельному числу up, не связанному с ценой, — колония успевала
+  // уйти в долг и потерять здания за три часа, пока игрок смотрел на карту.
+  // Платится тем же, из чего здание построено: сырьём — сырьём, компонентами — компонентами.
+  UPKEEP_EVERY: 144,     // содержание раз в СУТКИ (144 такта), добыча раз в 10 минут
+  UPKEEP_SHARE: 0.1,     // доля цены здания, уходящая на содержание за сутки
+  GRACE: 3,              // трое суток подряд без оплаты → здание разбирают
 
   BUILD_TICKS: 6,        // здание 1 уровня строится реальный час
   // ТЕРРАФОРМИРОВАНИЕ (решение пользователя: «делает планету по условиям пригодной для жизни и делает на
@@ -62,7 +69,7 @@ const COL = {
   // КУПОЛ ЕСТ НАБОРОМ, А НЕ ПО ЖИТЕЛЮ (ТЗ §5.6, пользователь 2026-12-04): за такт ОДИН из трёх наборов
   // «пища + вода» независимо от числа жителей; пустой купол не ест. Числа пользователя.
   DOME_MEAL: { 1: { food: 8, water: 3 }, 2: { food: 3, water: 2 }, 3: { food: 1, water: 1 } },
-  FARM_OPS: 16,          // ДОПУЩЕНИЕ: ферма 1 ур. — 16 сборок пищи за такт (≈ 2 купола на пище 1 ур., 5 на пище 3)
+  FARM_OPS: 20,          // ферма 1 ур. — 20 компонентов пищи за такт (число пользователя 2026-12-06)
   // ЭКИПАЖ КОРАБЛЯ — по-старому: 1 пища (col.food) за такт на человека; на наборы ещё не переведён (План §0).
   FOOD_PER_POP: 1,
   // УСТАРЕЛО (старые 12 ресурсов): FARM_CAP, FARM_ART_CAP, FOOD_YIELD — их читают только веса
@@ -97,17 +104,20 @@ const COL = {
 
   CRYPTO_START: 20000,   // крипта, с которой начинает высаженная колония: деньги игрока,
                          // вложенные в высадку. Без неё рабочие не выходят с первой же минуты.
-  WAGE: 6,               // крипты рабочему за такт
+  // НАСЕЛЕНИЕ БОЛЬШЕ НЕ ПОТРЕБЛЯЕТ КРИПТУ (решение пользователя 2026-12-06: «он так же добывает
+  // криптовалюту, но население её больше не потребляет»). Жалованья нет: ограничение на занятость
+  // теперь только ЛЮДИ, а не касса. Крипта остаётся деньгами колонии — на торговлю и покупки.
+  WAGE: 0,               // крипты рабочему за такт
   TOKEN_PER_EN: 0.004,   // крипты за единицу энергии (×10 при переходе: энергия зданий ÷ 10, жалованье прежнее)
-  // МАЙНИНГ-ФЕРМА 1 УРОВНЯ ПОКРЫВАЕТ ВСЕ РАСХОДЫ МИНИМАЛЬНОЙ КОЛОНИИ (требование пользователя:
-  // «1 криптоферма по выработке должна покрывать все расходы минимальной колонии, потребляя
-  // водород»). Минимальная колония — один купол, то есть до DOME_CAP жителей, и все её расходы
-  // в крипте — жалованье: 10 × 6 = 60 крипты за такт. Сколько энергии на это нужно, выводится
-  // отсюда (MFARM_EN), а не задаётся отдельным числом: поменяется жалованье, купол или
-  // энергоёмкость водорода — ферма останется ровно на окупаемости.
-  get MFARM_CRYPTO() { return this.WAGE * this.DOME_CAP; },
-  get MFARM_EN() { return this.MFARM_CRYPTO / this.TOKEN_PER_EN; },  // энергии за такт × уровень
-  get MFARM_H2() { return this.MFARM_EN / FUEL.hydrogen.yield; },     // ...то же в водородах
+  // МАЙНИНГ-ФЕРМА: СЖИГАЕТ ЭНЕРГИЮ, ДАЁТ КРИПТУ — числа пользователя 2026-12-06.
+  // Уровень ВЫГОДЕН НЕ ЭНЕРГИЕЙ, а местом и людьми: на единицу энергии старшая ферма даёт меньше
+  // (1 / 0,75 / 0,67), зато те же 200 крипты берут ОДНУ ферму 3 уровня вместо ДВУХ первого —
+  // один рабочий вместо двух и одна секция гекса вместо двух, то есть меньше токсичности
+  // (§8.29: +1 за секцию сверх первой). Это и есть смысл роста уровня, отдельных чисел не нужно.
+  MFARM: { 1: { en: 100, crypto: 100 }, 2: { en: 200, crypto: 150 }, 3: { en: 300, crypto: 200 } },
+  get MFARM_CRYPTO() { return this.MFARM[1].crypto; },
+  get MFARM_EN() { return this.MFARM[1].en; },
+  get MFARM_H2() { return this.MFARM_EN / FUEL.hydrogen.yield; },     // осталось для старых расчётов
 
   // ДОЛЯ ДОХОДА, КОТОРУЮ КОЛОНИЯ КОПИТ, А НЕ ТРАТИТ НА ЖАЛОВАНЬЕ (ТЗ §8.30). ДОПУЩЕНИЕ по решению
   // пользователя 2026-11-28: «плавно копить ресурсы для торговли или медленного накопления на
@@ -117,7 +127,33 @@ const COL = {
 
   UNIQ_RAW: 10,          // планетарная единица: по 10 ед. сырья 1, 2 и 3 уровня разных типов (§8.5)
   PROD_TICKS: 144,       // производство уровня L выдаёт одну планетарную единицу раз в 144 / L тактов
-  PROD_COMP: 10,         // ДОПУЩЕНИЕ: или столько компонентов за такт (× уровень), если задан такой заказ
+  // ПРОПУСКНАЯ СПОСОБНОСТЬ ПРОИЗВОДСТВА — компонентов за такт по уровню здания (числа пользователя
+  // 2026-12-06: 30 / 40 / 60). Не «× уровень»: рост замедляется. Предел считается по ВЫПУСКУ, а не
+  // по партиям, — партия компонента 2 уровня даёт 2 штуки, 3 уровня — 3 (data.js compOut).
+  PROD_RATE: { 1: 30, 2: 40, 3: 60 },
+  get PROD_COMP() { return this.PROD_RATE[1]; },   // для подписей на экране
+
+  // ===== ЭНЕРГИЯ — ПРОДУКТ, БАТАРЕЯ — РАСХОДНИК (решения пользователя 2026-12-06) =====
+  // «У нас источник энергии это компонент (перевозимый ресурс), чтобы его сжечь его еще нужно
+  // выработать, потому генератор может создать до 10 батарей в такт энергетических и сжечь 1»;
+  // «Сжигание батарей вырабатывает энергию… Они как расходник»; «Здания же потребляют энергию как
+  // продукт»; «Нужно генератору сделать емкость аккумулятора чтоб он мог копить энергию. Сделаем 1000».
+  //
+  // Цепочка: сырьё → БАТАРЕЯ (энергокомпонент energy1/2/3, возится кораблём как любой компонент)
+  // → генератор СЖИГАЕТ её → ЭНЕРГИЯ копится в его аккумуляторе → здания её тратят.
+  // Энергоёмкость батареи = энергоёмкость топлива своего уровня (100 / 300 / 800) — она ЕДИНА
+  // на всю игру и живёт в таблице пользователя (data/parts.json fuel), второго набора чисел нет.
+  GEN_MAKE: 10,          // батарей за такт × уровень генератора — ПОТОЛОК, а не норма
+  // ЗАПАС БАТАРЕЙ, ВЫШЕ КОТОРОГО ГЕНЕРАТОР НЕ ДЕЛАЕТ (решение пользователя 2026-12-06:
+  // «держим запас в 300 — на двое суток плюс под продажу и пополнение кораблей»).
+  // Без потолка он делал по 10 за такт, а жёг 1: девять лишних каждый такт, за двое суток
+  // 2 600 батарей на складе и впустую потраченные вода с водородом. «До 10» значит ДО.
+  // Считается по всем уровням разом: батарея 3 уровня стоит восьми первых, но места занимает
+  // столько же (объём батареи — 1 на любом уровне), так что копить их по отдельности незачем.
+  GEN_KEEP: 300,
+  GEN_BURN: 1,           // сжигает за такт × уровень — не больше
+  GEN_CAP: 1000,         // ёмкость аккумулятора генератора × уровень
+  get ENERGY_PER_COMP() { return { 1: FUEL.hydrogen.yield, 2: FUEL.tritium.yield, 3: FUEL.antimatter.yield }; },
 
   DAY_TICKS: 144,        // реальные сутки
   ALERT_LIFE: 0.5,       // оповещение, когда жизнеобеспечение истощено больше чем наполовину
@@ -197,13 +233,13 @@ const h2Val = k => COL_KEY_GROUP[k] === 'e' ? (COL.H2_PER_UNIT[k] || 1) : 0;
 const COL_BUILDINGS = [
   // ЧЕТЫРЕ ШАХТЫ (COL_MINES, решение пользователя 2026-12-04). Ключи прежние — на них завязаны
   // автостройка, рейсы и сохранённые колонии; смысл новый.
-  { key: 'mine_s', name: 'Шахта твёрдых ископаемых', group: 's', cost: { s: 1000 }, upkeep: 's', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+  { key: 'mine_s', name: 'Шахта наземная', group: 's', cost: { s: 1000 }, upkeep: 's', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
     desc: 'Суша: реголит, криолёд, осмирид, родий — всё твёрдое на гексе' },
   { key: 'mine_c', name: 'Шахта подводная', group: 'c', cost: { s: 1000 }, upkeep: 's', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
     desc: 'Море: твёрдое со дна — реголит, криолёд, осмирид, родий' },
-  { key: 'mine_e', name: 'Шахта жидкостная', group: 'e', cost: { s: 1000 }, upkeep: 'e', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+  { key: 'mine_e', name: 'Культиватор подводный', group: 'e', cost: { s: 1000 }, upkeep: 'e', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
     desc: 'Море: вода, жидкий водород и биомасса' },
-  { key: 'mine_b', name: 'Шахта наземная', group: 'b', cost: { s: 1000 }, upkeep: 'b', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+  { key: 'mine_b', name: 'Культиватор', group: 'b', cost: { s: 1000 }, upkeep: 'b', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
     desc: 'Суша: биомасса, водород и вода' },
   { key: 'gen', name: 'Генератор', cost: { s: 1000 }, upkeep: 's', up: 20, h2: 0, work: true,
     desc: 'Сжигает тритий и антиматерию, а не только водород: единица трития идёт за три водорода, антиматерии — за восемь' },
@@ -226,8 +262,11 @@ const COL_BUILDINGS = [
     desc: 'Делает компоненты из сырья или планетарную единицу (§8.14). Уровень производства — наивысший уровень компонентов' },
   { key: 'farm', name: 'Фермы', cost: { s: 300, b: 200 }, upkeep: 'e', up: 70, h2: 3, work: true,
     desc: 'Пища куполов: реголит + вода, биомасса + вода, пища 2 + пища 1 (ТЗ §5.6)' },
-  { key: 'mfarm', name: 'Майнинг-ферма', cost: {}, comp: { struct: 47, compute: 94, bio: 20, energy: 159 }, upkeep: 's', up: 70, h2: 0, work: true,
-    desc: 'Жжёт энергию в крипту — ею платят рабочим' },
+  // Уровни 2 и 3 — решение пользователя 2026-12-06 (сжигает 100/200/300 энергии, даёт 100/150/200
+  // крипты, COL.MFARM). Цена ступеней пользователем ещё не задана: upgrades нет, значит улучшить
+  // её пока нельзя — canUpgrade откажет, maxLvl стоит для расчётов и интерфейса.
+  { key: 'mfarm', name: 'Майнинг-ферма', cost: {}, comp: { struct: 47, compute: 94, bio: 20, energy: 159 }, upkeep: 's', up: 70, h2: 0, work: true, maxLvl: 3,
+    desc: 'Жжёт энергию в крипту: 100/200/300 энергии → 100/150/200 крипты по уровню' },
   { key: 'dome', name: 'Купол', cost: { s: 220, b: 110 }, upkeep: 's', up: 50, h2: 10, work: false,
     desc: 'Жильё: 10 мест на уровень. Содержится твёрдым сырьём и водородом' },
   // Космодром — из компонентов 2 УРОВНЯ (решение пользователя 2026-11-28: «космодром нужно делать из
@@ -264,6 +303,10 @@ const COL_BUILDINGS = [
   // «Много битумов» — НЕ сырьё, а биохимические компоненты, в которые битумы входят (поправка
   // пользователя: «битумы — часть компонента»; биохимический 3 ур. = 7 микробиоты + 7 флоры + 6 битумов):
   // казарма — 1 000 биохимических 2 ур. (в них битумов нет), лифт — 2 000 и станция — 8 000 биохимических 3 ур.
+  // ЗДАНИЯ ИЗ КОМПОНЕНТОВ 3 УРОВНЯ СТУПЕНЕЙ НЕ ИМЕЮТ — ОНИ ВСЕГДА 1 УРОВНЯ (решение пользователя
+  // 2026-12-06: «Для зданий 3 уровня улучшений нет они всегда 1 уровня»). Это роботы, космический
+  // лифт, терраформирование и уничтожитель планет: у них нет ни upgrade, ни upgrades, ни maxLvl —
+  // не заводить. Улучшаются только здания из компонентов 1 и 2 уровня.
   { key: 'barracks', name: 'Казарма', cost: {}, comp: { struct: 550, compute: 280, bio: 500, energy: 340 }, compTier: 2, upkeep: 's', up: 0, h2: 0, work: true, todo: true,
     desc: 'Готовит армии для космических абордажей и планетарных войн. Ещё не работает' },
   { key: 'battery', name: 'Планетарная батарея', cost: {}, comp: { struct: 440, compute: 220, bio: 130, energy: 540 }, compTier: 2, upkeep: 's', up: 0, h2: 0, work: true, todo: true,
@@ -423,6 +466,98 @@ const Colony = (() => {
   }
   const add = (store, k, q) => { if (q) store[k] = (store[k] || 0) + q; };
 
+  // ЦЕНА ЗДАНИЯ УРОВНЯ lvl — база плюс все ступени до него. Из неё и выводится содержание,
+  // поэтому улучшенное здание содержится дороже само собой, без отдельных чисел.
+  function buildCost(B, lvl) {
+    const raw = {}, comp = {};
+    for (const k in (B.cost && B.cost.raw) || {}) raw[k] = (raw[k] || 0) + B.cost.raw[k];
+    const t0 = B.compTier || 1;
+    for (const m in B.comp || {}) comp[m + t0] = (comp[m + t0] || 0) + B.comp[m];
+    for (let L = 2; L <= (lvl || 1); L++) {
+      const U = upgradeSpec(B, L); if (!U) continue;
+      for (const k in U.raw || {}) raw[k] = (raw[k] || 0) + U.raw[k];
+      const t = U.tier || 1;
+      for (const m in U.comp || {}) comp[m + t] = (comp[m + t] || 0) + U.comp[m];
+    }
+    return { raw, comp };
+  }
+  // СОДЕРЖАНИЕ ЗА СУТКИ: COL.UPKEEP_SHARE от цены здания, тем же, из чего оно построено.
+  function upkeepOf(B, b) {
+    const c = buildCost(B, (b && b.lvl) || 1), raw = {}, comp = {};
+    for (const k in c.raw) { const v = c.raw[k] * COL.UPKEEP_SHARE; if (v > 0) raw[k] = v; }
+    for (const k in c.comp) { const v = c.comp[k] * COL.UPKEEP_SHARE; if (v > 0) comp[k] = v; }
+    return { raw, comp };
+  }
+
+  // Рецепт компонента может требовать и СЫРЬЁ, и КОМПОНЕНТ прошлого уровня (data.js COMPONENTS):
+  // сырьё лежит на складе (col.stock), компонент — в col.comp. Раньше состав был только сырьевым,
+  // и всё бралось со склада; теперь ингредиент надо брать из своего хранилища.
+  const isRawKey = k => RAW_ALL.some(r => r.key === k);
+  const haveOf = (col, k) => isRawKey(k) ? (col.stock[k] || 0) : ((col.comp || {})[k] || 0);
+  function takeOf(col, k, q) {
+    if (isRawKey(k)) col.stock[k] = (col.stock[k] || 0) - q;
+    else { col.comp = col.comp || {}; col.comp[k] = (col.comp[k] || 0) - q; }
+  }
+  // ВЫХОД ПАРТИИ (решение пользователя 2026-12-06): 2 ур. — 2 штуки за прогон, 3 ур. — 3.
+  const outOf = (mat, tier) => (typeof compOut === 'function' ? compOut(mat, tier) : 1) || 1;
+  // Сколько партий колония прогонит: по составу на складе и по пределу ВЫПУСКА (limit — штук за такт).
+  function batches(col, mat, tier, limit) {
+    const cost = compCost(mat, tier), out = outOf(mat, tier);
+    if (!cost || !Object.keys(cost).length) return 0;
+    let n = Math.floor(limit / out);
+    for (const k in cost) n = Math.min(n, Math.floor(haveOf(col, k) / cost[k]));
+    return Math.max(0, n);
+  }
+  // Прогнать n партий: списать состав, положить n × выход готовых компонентов. Возвращает ШТУКИ.
+  function craft(col, mat, tier, n) {
+    if (n <= 0) return 0;
+    const cost = compCost(mat, tier), out = outOf(mat, tier);
+    for (const k in cost) takeOf(col, k, cost[k] * n);
+    col.comp = col.comp || {};
+    const key = compKey(mat, tier);
+    col.comp[key] = (col.comp[key] || 0) + n * out;
+    return n * out;
+  }
+
+  // ГЕНЕРАТОР ЗА ТАКТ: сначала делает батареи из сырья по рецепту энергокомпонента (data.js
+  // COMPONENTS.energy: 1 ур. — вода + водород, 2 — водород + биомасса, 3 — энергия 1 ур. +
+  // антиматерия), затем сжигает не больше GEN_BURN и кладёт энергию в аккумулятор.
+  // ДОПУЩЕНИЕ (пользователь уровня не называл): делает САМЫЙ ВЫСОКИЙ уровень, какой по силам
+  // сырью на складе, а сжигает САМЫЙ НИЗКИЙ из имеющихся — дорогие батареи остаются про запас
+  // и на продажу, дешёвые уходят в дело.
+  function genStep(col, L, manned) {
+    const gens = L.filter(b => b.kind === 'gen' && manned.has(b) && !b.shut);
+    if (!gens.length) return { made: 0, burned: 0, got: 0 };
+    col.comp = col.comp || {};
+    const cap = enCap(col);
+    let made = 0, burned = 0, got = 0;
+    // Сколько батарей уже есть — выше COL.GEN_KEEP не делаем.
+    const have = () => [1, 2, 3].reduce((a, t) => a + (col.comp['energy' + t] || 0), 0);
+    for (const g of gens) {
+      // 1. изготовление — до потолка запаса
+      let n = Math.max(0, Math.min(COL.GEN_MAKE * g.lvl, COL.GEN_KEEP - have()));
+      for (let t = 3; t >= 1 && n > 0; t--) {
+        // Батарея — обычный компонент: партия даёт outOf штук, ингредиент берётся из своего
+        // хранилища. Генератор не производство: его предел — COL.GEN_MAKE, а не COL.PROD_RATE.
+        const got2 = craft(col, 'energy', t, batches(col, 'energy', t, n));
+        made += got2; n -= got2;
+      }
+      // 2. сжигание
+      let burn = COL.GEN_BURN * g.lvl;
+      for (let t = 1; t <= 3 && burn > 0; t++) {
+        const key = 'energy' + t, have = Math.floor(col.comp[key] || 0);
+        if (have <= 0) continue;
+        const take = Math.min(have, burn, Math.ceil(Math.max(0, cap - (col.energy || 0)) / COL.ENERGY_PER_COMP[t]));
+        if (take <= 0) continue;
+        col.comp[key] -= take;
+        col.energy = Math.min(cap, (col.energy || 0) + take * COL.ENERGY_PER_COMP[t]);
+        burned += take; got += take * COL.ENERGY_PER_COMP[t]; burn -= take;
+      }
+    }
+    col.energy = Math.min(cap, col.energy || 0);
+    return { made, burned, got };
+  }
+
   // ---------- ЦЕНЫ ПОЛЬЗОВАТЕЛЯ ----------
   // Расценки зданий ведёт пользователь на странице prices.html, хранятся в data/prices.json.
   // Числа в COL_BUILDINGS — только значение по умолчанию на случай, когда файла ещё нет.
@@ -440,6 +575,8 @@ const Colony = (() => {
       if (v.raw) { const raw = {}; for (const k in v.raw) if (+v.raw[k] > 0) raw[k] = +v.raw[k]; if (Object.keys(raw).length) B.cost.raw = raw; }
       if (v.up != null) B.up = +v.up || 0;
       if (v.h2 != null) B.h2 = +v.h2 || 0;
+      if (v.en != null) B.en = +v.en || 0;     // энергия за такт (единицы энергии, не водород)
+      if (v.enMode) B.enMode = String(v.enMode);  // always / work / shot — когда она тратится
       if (v.compTier >= 1 && v.compTier <= 3) B.compTier = +v.compTier;   // уровень компонентов в цене
       if (+v.upkeepDays > 0) B.upkeepDays = +v.upkeepDays;                 // содержание компонентами: срок окупаемости
       if (v.upgrade && v.upgrade.comp) B.upgrade = Object.assign({}, B.upgrade || {}, v.upgrade);  // цена улучшения
@@ -482,10 +619,18 @@ const Colony = (() => {
     return compMass[key] || 1;
   }
   const massSum = store => Object.keys(store || {}).reduce((a, k) => a + store[k] * massOf(k), 0);
+  // ОБЪЁМ — ПО УРОВНЮ КОМПОНЕНТА (решение пользователя 2026-12-06: «сырьё занимает в трюме
+  // 1 объёма, тогда компоненты 1 уровня — 1 объёма, 2 уровня — 2, 3 уровня — 3, кроме энергии:
+  // она всегда 1 объёма, плотнее просто уложена. Чтоб не все ресурсы были равны по объёму»).
+  // Прежние 50 / 30 / 20 (сколько сырья уходило на компонент) отменены: объём теперь мера МЕСТА,
+  // а не вложенного сырья. Масса считается отдельно (COMPONENT_MASS) — объём и масса разные вещи.
   function volOf(key) {
-    if (key === 'food' || /^meal\d$/.test(key) || RAW_ALL.some(x => x.key === key)) return 1;   // ДОПУЩЕНИЕ: пища любого уровня — 1
+    if (RAW_ALL.some(x => x.key === key)) return 1;              // любое сырьё — 1
+    if (key === 'food') return 1;                                // пища жизнеобеспечения корабля — 1
+    if (/^meal\d$/.test(key)) return +String(key).slice(-1) || 1;  // набор купола — объём по своему уровню
+    if (/^energy\d$/.test(key)) return 1;                        // батарея любого уровня — 1, уложена плотно
     const tier = +String(key).slice(-1);
-    return CRAFT[tier - 1] ? CRAFT[tier - 1].need.reduce((a, n) => a + n, 0) : 1;
+    return tier >= 1 && tier <= 3 ? tier : 1;                    // компонент: объём равен уровню
   }
   const volSum = store => Object.keys(store || {}).reduce((a, k) => a + store[k] * volOf(k), 0);
 
@@ -501,8 +646,12 @@ const Colony = (() => {
   let holdUnit = 2000;
   const setHoldUnit = n => { if (n > 0) holdUnit = n; };
   const capacity = col => Math.max(1, live(col).length) * 2 * holdUnit;
-  const mealVol = col => !col.meal ? 0 : ((col.meal[1] || 0) + (col.meal[2] || 0) + (col.meal[3] || 0)) * volOf('food');
-  const used = col => volSum(col.stock) + (col.food || 0) * volOf('food') + mealVol(col) + volSum(col.comp);   // объём
+  // Наборы купола занимают место по СВОЕМУ уровню, как компоненты (решение пользователя 2026-12-06).
+  // КУПОЛА ЕДЯТ КОМПОНЕНТ ПИЩИ СО СКЛАДА (решение пользователя 2026-12-06: «купола едят компоненты
+  // пищи со склада планеты, нет смысла в двух сущностях»). Прежнее отдельное хранилище col.meal
+  // отменено: ферма и производство кладут пищу в один и тот же col.comp.food1/2/3, купол оттуда же
+  // и берёт. Не заводить col.meal снова — это была вторая сущность на ту же вещь.
+  const used = col => volSum(col.stock) + (col.food || 0) * volOf('food') + volSum(col.comp);   // объём
   const roomLeft = col => Math.max(0, capacity(col) - used(col));
   // ---------- ОТХОДЫ ----------
   // Решение пользователя: «позволь колониям выбрасывать ненужные ресурсы, если склад переполнен;
@@ -512,8 +661,13 @@ const Colony = (() => {
   // Бронь СОДЕРЖАНИЯ: сырьё группы на RESERVE_TICKS тактов платы за здания (купол — силикатами,
   // ферма — энергоносителями…). Ниже неё склад не выбрасывает — иначе выброс «ненужного» силиката
   // разбирал бы купол за долги.
-  const upReserve = (col, g) => live(col).reduce((a, b) => a + (COL_BUILDING[b.kind].upkeep === g ? (COL_BUILDING[b.kind].up || 0) * b.lvl : 0), 0)
-    / COL.UPKEEP_EVERY * RESERVE_TICKS * 2;
+  // Бронь на содержание: запас на двое суток по этой группе сырья (содержание теперь суточное).
+  const upReserve = (col, g) => live(col).reduce((a, b) => {
+    const U = upkeepOf(COL_BUILDING[b.kind], b);
+    let s = 0;
+    for (const k in U.raw) if (COL_KEY_GROUP[k] === g) s += U.raw[k];
+    return a + s;
+  }, 0) * 2;
   function waste(col, key, q) {
     if (!(q > 1e-9)) return;
     col.waste = col.waste || {};
@@ -580,7 +734,13 @@ const Colony = (() => {
   const compName = (mat, tier) => (MAT_TYPE[mat] ? MAT_TYPE[mat].name : mat) + ' ' + tier + ' ур.';
   const compTotal = col => Object.values(col.comp || {}).reduce((a, v) => a + v, 0);
   // Сколько сырья уходит на один компонент: CRAFT[tier-1].need — по уровням сырья СВОЕГО типа.
+  // Состав компонента. СНАЧАЛА новая таблица (data.js COMPONENTS: 10 единиц сырья с долями по
+  // решению пользователя 2026-12-06), и только для материалов, которых в ней нет ('bio' старой
+  // схемы), — прежний расчёт по CRAFT/MAT_TYPE. Так перевод идёт без обрыва старых цен.
   function compCost(mat, tier) {
+    const mix = typeof compMix === 'function' ? compMix(mat, tier) : null;
+    if (mix) return mix;
+    if (!MAT_TYPE[mat]) return {};
     const need = CRAFT[tier - 1].need, res = MAT_TYPE[mat].res, out = {};
     need.forEach((n, i) => { if (n) out[res[i]] = n; });
     return out;
@@ -612,6 +772,45 @@ const Colony = (() => {
   // Энергия здания за такт: у шахт — по COL.MINE_H2 (×1,5 / ×2 на 2 / 3 уровне, решение пользователя),
   // у прочих зданий — × уровень.
   const h2Of = b => (COL_BUILDING[b.kind].h2 || 0) * (COL_BUILDING[b.kind].group ? (COL.MINE_H2[b.lvl] || 1) : b.lvl);
+  // ЭНЕРГИЯ ЗДАНИЯ ЗА ТАКТ — в единицах энергии (числа пользователя 2026-12-06: наземные шахты 10,
+  // подводные 15, купола 5, фермы 20, производство 30). Уровень множит так же, как раньше водород.
+  // Прежнее поле h2 (водород напрямую) оставлено, но в ценах обнулено: старые водородные расчёты
+  // обращаются в ноль сами, без вырезания кода.
+  // ЗДАНИЕ МОЖНО ОТКЛЮЧИТЬ ОТ ЭНЕРГИИ (решение пользователя 2026-12-06: «Позволь отключать здания
+  // от энергии что отключает их функции высвобождая расход энергии и население»). Выключенное
+  // (b.shut) не ест энергию, не просит рабочего и ничего не делает — но ОСТАЁТСЯ ЦЕЛЫМ и
+  // по-прежнему требует содержания: это пауза, а не снос.
+  //   b.shut — выключил игрок, вручную;
+  //   b.off  — энергии не хватило в этот такт, само.
+  const works = b => !!COL_BUILDING[b.kind].work && !b.shut;
+  // Включить или выключить здание. Возвращает текст ошибки или null.
+  function setShut(col, b, shut) {
+    if (!b || b.dead) return 'здание разобрано';
+    b.shut = !!shut;
+    if (b.shut) b.off = false;
+    note(col, (b.shut ? 'Отключено от энергии: ' : 'Включено: ') + COL_BUILDING[b.kind].name);
+    return null;
+  }
+
+  // КОГДА ЗДАНИЕ ЕСТ ЭНЕРГИЮ (числа и режимы пользователя 2026-12-06, поле enMode в прайсе):
+  //   always — каждый такт; work — только пока работает (производство армии, стройка кораблей,
+  //   активная фаза терраформирования); shot — разовый расход в момент действия, за такт не идёт.
+  // Простаивающее здание энергию не жжёт: иначе казарма без армии и уничтожитель без выстрела
+  // съедали бы колонию досуха.
+  function enWorking(b, col) {
+    if (b.kind === 'terraform') return !!(col && col.tf && !col.tf.done);   // активная фаза
+    return false;   // казарма и станция — механик ещё нет (ТЗ §8.33), значит и расхода нет
+  }
+  const enOf = (b, col) => {
+    if (b.shut) return 0;                                // выключено игроком — не ест вовсе
+    const B = COL_BUILDING[b.kind];
+    const mode = B.enMode || 'always';
+    if (mode === 'shot') return 0;                       // списывается в момент действия
+    if (mode === 'work' && !enWorking(b, col)) return 0;
+    return (B.en || 0) * (B.group ? (COL.MINE_H2[b.lvl] || 1) : b.lvl);
+  };
+  // Ёмкость аккумуляторов колонии — сумма по генераторам.
+  const enCap = col => live(col).reduce((a, b) => a + (b.kind === 'gen' ? COL.GEN_CAP * b.lvl : 0), 0);
   const h2Reserve = col => live(col).reduce((a, b) => a + h2Of(b), 0) * RESERVE_TICKS;
 
   // ПРИТОК И РАСХОД ВОДОРОДА за такт (в «водородах») — по этому колония и решает, есть ли чем
@@ -680,7 +879,8 @@ const Colony = (() => {
     for (const b of live(col)) {
       if (b.kind !== 'dome' && b.kind !== 'farm' && b.kind !== 'gen') continue;
       const B = COL_BUILDING[b.kind];
-      addNeed(B.upkeep, (B.up || 0) * b.lvl / COL.UPKEEP_EVERY);
+      const U = upkeepOf(B, b);
+      for (const k in U.raw) addNeed(COL_KEY_GROUP[k], U.raw[k] / COL.UPKEEP_EVERY);
       addNeed('e', h2Of(b));
     }
     // Пища куполов — из нового сырья (реголит, вода, биомасса), шахт под него пока нет (План §0).
@@ -712,9 +912,12 @@ const Colony = (() => {
     // Доля (SAVE_SHARE) и есть «плавно копить»: без неё колония тратит доход ровно в нуль и
     // не накапливает ничего ни на корабли, ни на торговлю.
     const budget = (col.income || 0) * (1 - COL.SAVE_SHARE) + col.crypto / bankSpend(col);
-    const afford = Math.max(0, Math.floor(budget / COL.WAGE));
-    const grow = Math.min(afford, Math.floor(col.crypto / COL.WAGE),   // на что хватает средств и кассы
-      Math.max(0, col.pop - vital), Math.max(0, order.length - vital)); // и кем укомплектовать
+    // Жалованья нет (WAGE = 0) — касса занятость больше не ограничивает, ограничивают ЛЮДИ.
+    // Прежний расчёт по средствам оставлен на случай, если жалованье когда-нибудь вернут.
+    const afford = COL.WAGE > 0 ? Math.max(0, Math.floor(budget / COL.WAGE)) : Infinity;
+    const purse = COL.WAGE > 0 ? Math.floor(col.crypto / COL.WAGE) : Infinity;
+    const grow = Math.min(afford, purse,
+      Math.max(0, col.pop - vital), Math.max(0, order.length - vital)); // кем укомплектовать
     return { order, vital, grow, manned: vital + grow, wage: grow * COL.WAGE,
       limit: vital + Math.min(afford, Math.max(0, col.pop - vital)) };
   }
@@ -727,7 +930,7 @@ const Colony = (() => {
     const L = live(col);
 
     // рабочие: сколько мест укомплектовано (население и крипта, §8.8)
-    const need = L.filter(b => COL_BUILDING[b.kind].work)
+    const need = L.filter(b => works(b))
       .sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
     const crew = crewPlan(col, need, surf);
     const paid = crew.manned, manned = new Set(crew.order.slice(0, paid));
@@ -742,32 +945,26 @@ const Colony = (() => {
     // никогда. Прогон tools/colony.js на стартовой планете встал так на 58-м такте и дальше
     // только разбирал постройки за долги. Теперь на себя шахте хватает своей же добычи: 100
     // водорода за такт против 650 с гексa.
-    const hasGen = L.some(b => b.kind === 'gen' && manned.has(b));
     const byPrio = L.slice().sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
-    let h2Need = 0, h2Got = 0;
+    // ЭНЕРГИЯ КАК ПРОДУКТ (решения пользователя 2026-12-06). Генератор делает батареи и сжигает их
+    // в аккумулятор, здания тратят энергию из него по порядку важности (COL_PRIO). Кому не хватило —
+    // тот такт стоит (b.off), но не рушится. Генератор сам энергии не ест, поэтому колония не
+    // запирается: он всегда может начать, были бы вода и водород на батарею.
+    col.gen = genStep(col, L, manned);
+    let enNeed = 0, enGot = 0;
     for (const b of byPrio) {
-      const q = h2Of(b);
       b.off = false;
-      if (q <= 0) continue;
-      h2Need += q;
-      // ЭНЕРГЕТИЧЕСКАЯ ШАХТА ПИТАЕТСЯ СВОЕЙ ЖЕ ДОБЫЧЕЙ. Слова пользователя: «шахты потребляют
-      // только водород для самостоятельной выработки энергии» — шахта, которая водород и копает,
-      // сжигает часть того, что достала этим же тактом. Иначе колония запирается навсегда:
-      // запас водорода кончился → шахта стоит → водорода не будет → ничего не работает. Прогон
-      // tools/colony.js вставал так на стартовой планете, где шахта даёт 650 за такт, а чтобы
-      // начать ей нужно было 100 из пустого склада.
-      // Своей добычей питается любая шахта, что копает водород (жидкостная, наземная).
-      const self = COL_BUILDING[b.kind].group && manned.has(b)
-        ? (h => { if (!h) return 0; const o = mineOutput(h, b.kind, b.lvl); return Object.keys(o).reduce((a2, k) => a2 + o[k] * h2Val(k), 0); })(hexAt(b.q, b.r))
-        : 0;
-      if (self >= q) { h2Got += q; continue; }   // своей добычи хватает — со склада не берём
-      const got = self + burnH2(col, q - self, hasGen);
-      h2Got += got;
-      if (got < q - 1e-9) b.off = true;
+      const q = enOf(b, col);
+      if (q > 0) {
+        enNeed += q;
+        if ((col.energy || 0) >= q - 1e-9) { col.energy -= q; enGot += q; }
+        else { b.off = true; continue; }
+      }
     }
-    const powered = h2Need <= 0 || h2Got >= h2Need - 1e-9;
-    if (!powered && !col.h2Warned) { col.h2Warned = true; note(col, 'Не хватает водорода: часть зданий стоит'); }
+    const powered = enNeed <= 0 || enGot >= enNeed - 1e-9;
+    if (!powered && !col.h2Warned) { col.h2Warned = true; note(col, 'Не хватает энергии: часть зданий стоит'); }
     if (powered) col.h2Warned = false;
+    col.enNeed = enNeed; col.enGot = enGot;
     col.powered = powered;   // для интерфейса: хватило ли энергии всем
 
     // 1. добыча
@@ -835,18 +1032,14 @@ const Colony = (() => {
     // 3б. СОДЕРЖАНИЕ СЫРЬЁМ — раз в час, своим типом. У шахт его нет вовсе (решение
     // пользователя: «шахты делаем бесплатными для содержания»).
     if (col.t % COL.UPKEEP_EVERY === 0) for (const b of L) {
-      const B = COL_BUILDING[b.kind], g = B.upkeep, q = (B.up || 0) * b.lvl;
-      const cu = compUpkeep(B, b, col);               // компонентами — у небазовых и улучшенных шахт
-      if (q <= 0 && !cu) { b.missed = 0; continue; }
-      const rawOk = q <= 0 || inGroup(col, g) >= q;
-      // need: ключ компонента склада → сколько за час
-      const need = {};
-      if (cu && cu.multi) for (const k in cu.multi) { const [m, t] = k.split('@'); need[m + t] = (need[m + t] || 0) + cu.multi[k]; }
-      else if (cu) for (const m in cu.comp) need[m + cu.tier] = cu.comp[m] * b.lvl;
-      const compOk = Object.keys(need).every(k => ((col.comp || {})[k] || 0) >= need[k] - 1e-9);
+      const B = COL_BUILDING[b.kind], U = upkeepOf(B, b);
+      const nRaw = Object.keys(U.raw), nComp = Object.keys(U.comp);
+      if (!nRaw.length && !nComp.length) { b.missed = 0; continue; }
+      const rawOk = nRaw.every(k => (col.stock[k] || 0) >= U.raw[k] - 1e-9);
+      const compOk = nComp.every(k => ((col.comp || {})[k] || 0) >= U.comp[k] - 1e-9);
       if (rawOk && compOk) {
-        if (q > 0) spendIn(col, g, q);
-        for (const k in need) col.comp[k] -= need[k];
+        for (const k in U.raw) col.stock[k] -= U.raw[k];
+        if (nComp.length) { col.comp = col.comp || {}; for (const k in U.comp) col.comp[k] -= U.comp[k]; }
         b.missed = 0;
       } else if (++b.missed >= COL.GRACE) {
         b.dead = true;
@@ -863,10 +1056,17 @@ const Colony = (() => {
     // съедает 1 500 водорода, склад пустеет дочиста, и на следующем такте шахты стоят без энергии,
     // а кораблю нечем начать авторейс за новым водородом.
     // Работают ВСЕ майнинг-фермы с рабочими (раньше — только первая, и вторая ферма ничего не давала).
-    const mfLvl = L.reduce((a, b) => a + (b.kind === 'mfarm' && manned.has(b) && !b.off ? b.lvl : 0), 0);
-    const enHave = COL_GROUPS.e.reduce((a, k) => a + (col.stock[k] || 0) * FUEL[k].yield, 0);
-    const enSpare = Math.max(0, enHave - h2Reserve(col) * FUEL.hydrogen.yield);
-    const minted = mfLvl ? burn(col, Math.min(COL.MFARM_EN * mfLvl, enSpare)) * COL.TOKEN_PER_EN : 0;
+    // КАЖДАЯ ферма считается отдельно: сжигает СВОЙ объём энергии и даёт СВОЙ объём крипты
+    // (COL.MFARM по уровню). Не хватило энергии на целую порцию — эта ферма такт не майнит:
+    // половинной добычи нет, иначе энергия утекала бы в крипту мимо зданий.
+    let minted = 0, mfBurn = 0;
+    for (const b of L) {
+      if (b.kind !== 'mfarm' || !manned.has(b) || b.off) continue;
+      const M = COL.MFARM[b.lvl] || COL.MFARM[1];
+      if ((col.energy || 0) < M.en) continue;
+      col.energy -= M.en; mfBurn += M.en; minted += M.crypto;
+    }
+    col.mfBurn = mfBurn;
     // ФАКТИЧЕСКИЙ ДОХОД — скользящее среднее намыва за сутки. Из него колония и выводит границу
     // роста (crewPlan, autoStep): номинал ферм врёт, потому что их кормит только излишек водорода.
     col.income = col.income == null ? minted : col.income + (minted - col.income) / COL.DAY_TICKS;
@@ -882,15 +1082,9 @@ const Colony = (() => {
         if (!col.prodWarned) { col.prodWarned = true; note(col, 'Производство ' + pr.lvl + ' уровня не делает компоненты ' + order.tier + ' уровня — нужно улучшение'); }
       } else if (order.kind === 'comp') {
         col.prodWarned = false;
-        const cost = compCost(order.mat, order.tier);
-        let n = COL.PROD_COMP * pr.lvl;
-        for (const k in cost) n = Math.min(n, Math.floor((col.stock[k] || 0) / cost[k]));
-        if (n > 0) {
-          for (const k in cost) col.stock[k] -= cost[k] * n;
-          col.comp = col.comp || {};
-          const key = compKey(order.mat, order.tier);
-          col.comp[key] = (col.comp[key] || 0) + n;
-        }
+        // Предел — по ВЫПУСКУ за такт, своя цифра на уровень здания (COL.PROD_RATE).
+        const lim = COL.PROD_RATE[pr.lvl] || COL.PROD_RATE[1];
+        col.made = craft(col, order.mat, order.tier, batches(col, order.mat, order.tier, lim));
       } else {
         col.prodClock = (col.prodClock || 0) + pr.lvl;
         const pick = uniqPick(col);
@@ -944,11 +1138,29 @@ const Colony = (() => {
   // Без этого первый час уходит на то, чтобы наскрести на что угодно: шахта стоит 10 000, а
   // купол и ферма ещё и требуют биомассы, которой на стартовой планете может не быть вовсе.
   // Даётся ОДИН раз, первой колонии игрока.
-  const START_KIT = ['dome', 'gen', 'farm'];
-  const START_KIT_SILICATES = 1000;   // твёрдых (реголит) — ровно на первую шахту (было 10 000 силикатов)
-  // ДОПУЩЕНИЕ: сырьё на пищу и питьё первых суток одного купола на пище 1 ур. (ТЗ §5.6: 1 152 пищи
-  // = 1 152 реголита и 1 152 воды, плюс 432 воды на питьё), пока шахт под новое сырьё нет.
-  const START_KIT_FOOD = { regolith: 1200, water: 1600 };
+  // МИНИМАЛЬНЫЙ НАБОР ВЫЖИВАНИЯ (решение пользователя 2026-12-06): купол, генератор, ферма и ТРИ
+  // добывающих здания. Шахты и культиваторы в этой тройке равноценны — у них одна цена и одна
+  // энергия («имея в виду 3 шахты я имел в виду и культиваторы, так как они эквивалентны по цене»).
+  //
+  // ПОЧЕМУ ИМЕННО ОДНА ШАХТА И ДВА КУЛЬТИВАТОРА (расчёт node tools/upkeep.js). Наземная шахта берёт
+  // только твёрдое, культиватор — воду, водород и биомассу. Баланс суток на стартовой планете:
+  //   реголит +3 255, вода +8 726, биомасса +4 378, водород +3 888 — в плюсе по всему.
+  // Другие тройки не сходятся: два культиватора и одна шахта дают минус по реголиту, если купол
+  // сидит на пище 1 уровня, а две шахты и один культиватор — минус по воде в любом случае.
+  // Баланс держится на том, что ферма переходит на ПИЩУ 2 УРОВНЯ, как только есть биомасса:
+  // купол ест 3 штуки за такт вместо 8, и расход падает втрое (ТЗ §5.6, farmFood берёт лучшую).
+  const START_KIT = ['dome', 'gen', 'farm', 'mine_s', 'mine_b', 'mine_b'];
+  // СТАРТОВОЕ СЫРЬЁ — на стройку этого набора плюс трое суток жизни (содержание теперь суточное,
+  // трое суток — запас времени игроку). Считает tools/upkeep.js, числа округлены:
+  //   реголит 6 000 — стройка 4 600 и содержание 1 380;
+  //   вода 10 000 и биомасса 8 000 — пища и питьё купола, вода ещё и на батареи генератора;
+  //   водород 900 — батареи;
+  //   криолёд 250 и осмирид 150 — стройка и содержание купола, генератора и фермы.
+  // КРИОЛЁДА И ОСМИРИДА НА СТАРТОВОЙ ПЛАНЕТЕ НЕТ ВОВСЕ (замер §5.3.1), а содержание требует их
+  // каждые сутки: 16 и 10. Запаса хватит недели на две, дальше их возит КОРАБЛЬ — он добывает
+  // с гекса любой планеты системы (решение пользователя: «для этого есть корабль который может
+  // добывать ресурс и привозить на планету»). Это и есть первая задача игрока после высадки.
+  const START_KIT_STOCK = { regolith: 6000, water: 10000, biomass: 8000, hydrogen: 900, cryo: 250, osmirid: 150 };
   function startKit(col, surf) {
     const taken = new Set(col.buildings.map(b => b.q + ',' + b.r));
     // Ставим у центра карты: там же, где обычно садится корабль.
@@ -960,9 +1172,9 @@ const Colony = (() => {
       taken.add(h.q + ',' + h.r);
       col.buildings.push({ kind, q: h.q, r: h.r, lvl: 1, missed: 0 });
     }
-    add(col.stock, 'regolith', START_KIT_SILICATES);
-    for (const k in START_KIT_FOOD) add(col.stock, k, START_KIT_FOOD[k]);
-    note(col, 'Стартовый набор: купол, генератор, ферма, ' + START_KIT_SILICATES + ' реголита на шахту, вода и реголит на пищу');
+    for (const k in START_KIT_STOCK) add(col.stock, k, START_KIT_STOCK[k]);
+    note(col, 'Стартовый набор: купол, генератор, ферма, шахта и два культиватора, ' +
+      'сырьё на трое суток. Криолёд и осмирид здесь не добываются — их возит корабль');
   }
 
   // ---------- стройка по приказу игрока ----------
@@ -1007,7 +1219,7 @@ const Colony = (() => {
   const fullMeal = col => {
     for (let l = 3; l >= 1; l--) {
       const m = COL.DOME_MEAL[l];
-      if ((col.meal[l] || 0) >= m.food - 1e-9 && (col.stock.water || 0) >= m.water - 1e-9) return l;
+      if (((col.comp || {})['food' + l] || 0) >= m.food - 1e-9 && (col.stock.water || 0) >= m.water - 1e-9) return l;
     }
     return 0;
   };
@@ -1018,7 +1230,12 @@ const Colony = (() => {
   // Вода на питьё на один такт всех заселённых куполов не трогается.
   function farmFood(col, L, manned, domes) {
     const ops0 = L.reduce((a, b) => a + (b.kind === 'farm' && manned.has(b) && !b.off ? COL.FARM_OPS * b.lvl : 0), 0);
-    const M = col.meal, S = col.stock;
+    col.comp = col.comp || {};
+    // M — та же пища, что и компонент: ключи food1/2/3 в общем хранилище компонентов.
+    const M = { get 1() { return col.comp.food1 || 0; }, set 1(v) { col.comp.food1 = v; },
+                get 2() { return col.comp.food2 || 0; }, set 2(v) { col.comp.food2 = v; },
+                get 3() { return col.comp.food3 || 0; }, set 3(v) { col.comp.food3 = v; } };
+    const S = col.stock;
     const keep = domes * COL.DOME_MEAL[1].water;                       // питьё на такт
     const target = Math.max(1, domes) * COL.FOOD_KEEP;                  // запас в «купол-тактах»
     const stockT = () => (M[3] || 0) + (M[2] || 0) / COL.DOME_MEAL[2].food + (M[1] || 0) / COL.DOME_MEAL[1].food;
@@ -1037,7 +1254,7 @@ const Colony = (() => {
   }
   // Такт куполов: ферма, кормление по очереди, голод, рост. Состояние для интерфейса — col.domes.
   function domeStep(col, surf, L, manned) {
-    col.meal = col.meal || { 1: 0, 2: 0, 3: 0 };
+    col.comp = col.comp || {};
     const load = domeLoad(col), slots = load.reduce((a, d) => a + d.cap, 0);
     const lived = load.filter(d => d.n > 0);
     const farm = farmFood(col, L, manned, lived.length);
@@ -1048,15 +1265,15 @@ const Colony = (() => {
       const l = fullMeal(col);
       if (l) {                                                          // полный набор
         const m = COL.DOME_MEAL[l];
-        col.meal[l] -= m.food; col.stock.water -= m.water; eat[l]++;
+        col.comp['food' + l] -= m.food; col.stock.water -= m.water; eat[l]++;
         fed++; dPop += grow1;
         continue;
       }
       // Часть набора: берётся всё, что осталось, на лучший уровень, где что-то есть.
-      const lv = [3, 2, 1].find(x => (col.meal[x] || 0) > 1e-9) || 1, m = COL.DOME_MEAL[lv];
-      const f = Math.min(col.meal[lv] || 0, m.food), w = Math.min(col.stock.water || 0, m.water);
+      const lv = [3, 2, 1].find(x => ((col.comp || {})['food' + x] || 0) > 1e-9) || 1, m = COL.DOME_MEAL[lv];
+      const f = Math.min((col.comp || {})['food' + lv] || 0, m.food), w = Math.min(col.stock.water || 0, m.water);
       if (f <= 1e-9 && w <= 1e-9) { starve++; dead += d.n; continue; } // ничего — купол вымирает
-      col.meal[lv] -= f; col.stock.water -= w; part++;
+      col.comp['food' + lv] -= f; col.stock.water -= w; part++;
       dPop -= 1;                                                        // часть — минус 1 за такт
     }
     if (dead > 0) {
@@ -1216,7 +1433,7 @@ const Colony = (() => {
   // Заказ производству: сперва планетарная единица, потом компоненты на майнинг-ферму и космодром.
   function autoOrder(col, surf) {
     if (col.uniq < 1) return { kind: 'uniq' };
-    const L = live(col), jobs = L.filter(b => COL_BUILDING[b.kind].work).length;
+    const L = live(col), jobs = L.filter(b => works(b)).length;
     const nMf = L.filter(b => b.kind === 'mfarm').length;
     // Ещё майнинг-ферма — только если её ЕСТЬ ЧЕМ КОРМИТЬ (водорода сверх нужд уже стоящих ферм)
     // и рабочий на неё найдётся. Раньше условие было по номиналу (jobs ≥ nMf × 10) и колония
@@ -1304,7 +1521,7 @@ const Colony = (() => {
     col.order = supply ? { kind: 'uniq' } : autoOrder(col, surf);
     if (col.site) return null;
     const L = live(col);
-    const jobs = L.filter(b => COL_BUILDING[b.kind].work).length;
+    const jobs = L.filter(b => works(b)).length;
     const hexAt = (q, r) => surf.hexes.find(h => h.q === q && h.r === r);
     const h2In = L.reduce((a, b) => {
       if (!COL_BUILDING[b.kind].group) return a;   // водород копают жидкостная и наземная
@@ -1322,7 +1539,7 @@ const Colony = (() => {
     // в вечный убыток, пока не проедала кассу до смерти (docs/Журнал.md, прогон 60 суток).
     // БАЗОВЫЙ НАБОР (AUTO_PLAN) из этой границы ИСКЛЮЧЁН: без него у колонии вообще нет дохода,
     // поэтому на него касса и дана — это вложение, а не вечное обязательство.
-    const need = L.filter(b => COL_BUILDING[b.kind].work).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
+    const need = L.filter(b => works(b)).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
     const crew = crewPlan(col, need, surf);
     // 2. базовый набор. У снабженца он КОРОЧЕ: энергия, пища и шахты под нужду базы — ни
     //    производства, ни куполов под рост, ни майнинг-фермы ради крипты (ТЗ §8.31).
@@ -1651,7 +1868,7 @@ const Colony = (() => {
     const subs = (col.subs || []).length;
     if (subs >= SUB.MAX_SUBS) return say('снабженцев уже ' + subs);
     // 1. ИЗЛИШЕК. Потолок роста (мест столько, сколько по средствам) и склад под завязку.
-    const need = live(col).filter(b => COL_BUILDING[b.kind].work).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
+    const need = live(col).filter(b => works(b)).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
     const crew = crewPlan(col, need, surf);
     if (used(col) < capacity(col) * SUB.MIN_SPARE) return say('склад ещё не забит — излишка нет');
     if (col.crypto < COL.CRYPTO_START * 2) return say('крипты мало: нужно ' + (COL.CRYPTO_START * 2));
@@ -1819,7 +2036,7 @@ const Colony = (() => {
   // (86 436 → 6 492 за 60 суток), теряла рабочие места и не достраивала космодром (прогон 2026-11-28).
   function subPay(base, sub, surf) {
     if (!sub || sub.role !== 'supply') return 0;
-    const need = live(sub).filter(b => COL_BUILDING[b.kind].work)
+    const need = live(sub).filter(b => works(b))
       .sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
     const crew = crewPlan(sub, need, surf);
     const day = crew.grow * COL.WAGE * COL.DAY_TICKS;          // сутки жалованья за рост
@@ -1861,7 +2078,7 @@ const Colony = (() => {
   function summary(col, surf) {
     terraSurf(surf, col);
     const L = live(col);
-    const need = L.filter(b => COL_BUILDING[b.kind].work).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
+    const need = L.filter(b => works(b)).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
     const crew = crewPlan(col, need, surf);   // тот же расчёт, что в step: минимум бесплатно, рост по средствам
     const paid = crew.manned;
     const rate = {};
@@ -1876,17 +2093,22 @@ const Colony = (() => {
       cap: capacity(col), used: used(col), room: roomLeft(col),
       upkeep: L.reduce((a, b) => a + (COL_BUILDING[b.kind].up || 0) * b.lvl, 0),
       h2: L.reduce((a, b) => a + h2Of(b), 0),
+      en: L.reduce((a, b) => a + enOf(b, col), 0),  // энергии за такт нужно всем зданиям
+      energy: col.energy || 0, enCap: enCap(col),   // сколько в аккумуляторах и сколько влезает
+      gen: col.gen || { made: 0, burned: 0, got: 0 },
       gen: L.some(b => b.kind === 'gen'), powered: col.powered !== false, port: has(col, 'port'),
       stock: col.stock, food: col.food, crypto: col.crypto, pop: col.pop, uniq: col.uniq,
       popCap: domeCap(col), site: col.site,
       // граница роста (ТЗ §8.30): минимум работает всегда, рост — по фактическому доходу
-      vital: crew.vital, wage: crew.wage, income: col.income || 0, domes: col.domes, meal: col.meal };
+      vital: crew.vital, wage: crew.wage, income: col.income || 0, domes: col.domes,
+      meal: { 1: (col.comp || {}).food1 || 0, 2: (col.comp || {}).food2 || 0, 3: (col.comp || {}).food3 || 0 } };
   }
 
   return { blank, advance, step, build, canBuild, summary, live, has, inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum,
     compKey, compName, compCost, compTotal,
     shipOutput, mineOutput, tickAt, note, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste,
+    enOf, enCap, setShut, works, upkeepOf, buildCost,
     subPlan, foundSub, subGive, spareOf, subAsk, subGrant, subAutonomous, subPlanKinds, subPay,
     wallet, resetPurse, purseFunded };
 })();
@@ -2086,7 +2308,7 @@ const Ship = (() => {
       if (k === 'food') continue; // пища идёт в запас колонии, а не в сырьё
       if (/^meal\d$/.test(k)) {  // пища куполов — в их запас
         const got = Math.min(ship.cargo[k], Colony.roomLeft(col));
-        col.meal = col.meal || { 1: 0, 2: 0, 3: 0 }; col.meal[k.slice(-1)] = (col.meal[k.slice(-1)] || 0) + got; n += got;
+        col.comp = col.comp || {}; col.comp['food' + k.slice(-1)] = (col.comp['food' + k.slice(-1)] || 0) + got; n += got;
         if (got < ship.cargo[k]) { ship.cargo[k] -= got; left += ship.cargo[k]; } else delete ship.cargo[k];
         continue;
       }
@@ -2119,19 +2341,19 @@ const Ship = (() => {
     for (const k in col.comp || {}) if (col.comp[k] > 0.5)
       out.push({ key: k, name: Colony.compName(k.slice(0, -1), +k.slice(-1)), qty: col.comp[k] });
     if (col.food > 0.5) out.push({ key: 'food', name: 'Пища', qty: col.food });
-    for (const l of [1, 2, 3]) if (((col.meal || {})[l] || 0) > 0.5) out.push({ key: 'meal' + l, name: 'Пища ' + l + ' ур.', qty: col.meal[l] });
+    // Пища больше не отдельная строка: она в общем списке компонентов выше (food1/2/3).
     return out;
   }
   const takeFromColony = (col, key, q) => {
     if (key === 'food') { col.food -= q; return; }
-    if (/^meal\d$/.test(key)) { col.meal[key.slice(-1)] -= q; return; }
+    if (/^meal\d$/.test(key)) { col.comp['food' + key.slice(-1)] -= q; return; }   // старый ключ — на всякий случай
     if (col.stock[key] != null) { col.stock[key] -= q; return; }
     col.comp[key] -= q;
   };
   // Склад → трюм: сколько влезет в трюм и сколько есть на складе.
   function load(tbl, ship, col, key, qty) {
     const st = stats(tbl, ship);
-    const have = key === 'food' ? col.food : /^meal\d$/.test(key) ? ((col.meal || {})[key.slice(-1)] || 0) : (col.stock[key] != null ? col.stock[key] : (col.comp || {})[key] || 0);
+    const have = key === 'food' ? col.food : /^meal\d$/.test(key) ? ((col.comp || {})['food' + key.slice(-1)] || 0) : (col.stock[key] != null ? col.stock[key] : (col.comp || {})[key] || 0);
     const q = Math.min(qty, have, cargoFree(tbl, ship, st) / Colony.volOf(key));   // место в трюме — объём
     if (q <= 0) return 0;
     takeFromColony(col, key, q);
@@ -2174,7 +2396,8 @@ const Ship = (() => {
     // на FOOD_KEEP тактов.
     let got = Math.min(need, col.food || 0);
     col.food -= got;
-    const M = col.meal || {}, lived = Colony.domeLoad(col).filter(d => d.n > 0).length;
+    const C2 = col.comp || {}, M = { 1: C2.food1 || 0, 2: C2.food2 || 0, 3: C2.food3 || 0 };
+    const lived = Colony.domeLoad(col).filter(d => d.n > 0).length;
     for (const l of [1, 2, 3]) {
       const keep = lived * COL.FOOD_KEEP * COL.DOME_MEAL[l].food;
       const take = Math.min(need - got, Math.max(0, (M[l] || 0) - keep));

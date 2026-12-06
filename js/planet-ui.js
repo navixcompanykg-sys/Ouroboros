@@ -376,7 +376,23 @@ const PlanetUI = (() => {
         COL_BUILDING[b.kind].name + ' (' + b.q + ', ' + b.r + ') · уровень ' + b.lvl + '<i>' + (err && !price ? err : (err ? err.replace(/\.$/, '') + '. ' : '') + 'Улучшить: ' + price + (effect ? ' — ' + effect : '')) +
         '</i></span><b>' + (err ? '—' : 'улучшить') + '</b></button>';
     }).join('');
+    // ПИТАНИЕ: здание можно отключить от энергии (решение пользователя 2026-12-06). Выключенное
+    // не ест энергию, не просит рабочего и не работает, но остаётся целым и требует содержания.
+    // b.shut — выключил игрок; b.off — энергии не хватило в этот такт (это разные вещи).
+    const pw = Colony.live(col).filter(b => COL_BUILDING[b.kind].work).map(b => {
+      const need = Colony.enOf(Object.assign({}, b, { shut: false }), col);
+      const state = b.shut ? 'выключено' : b.off ? 'нет энергии' : 'работает';
+      return '<button class="bl' + (b.shut ? '' : ' on') + '" data-shut="' + b.q + ',' + b.r + ',' + b.kind + '"><span>' +
+        COL_BUILDING[b.kind].name + ' (' + b.q + ', ' + b.r + ')' + (b.lvl > 1 ? ' · уровень ' + b.lvl : '') +
+        '<i>' + state + (need > 0 ? ' · ' + n0(need) + ' энергии за такт' : ' · энергии не требует') + '</i>' +
+        '</span><b>' + (b.shut ? 'включить' : 'выключить') + '</b></button>';
+    }).join('');
+    const energy = '<div class="rg-h">Питание · в аккумуляторе ' + n0(col.energy || 0) +
+      ' из ' + n0(Colony.enCap(col)) + '</div>';
     return '<h4>Колония</h4><div class="sub">Такт 10 минут · содержание раз в час</div>' + stats + auto +
+      (pw ? '<div class="sect">' + energy + pw +
+        '<div class="note">Отключённое здание не тратит энергию и освобождает рабочего, но ' +
+        'содержание платит по-прежнему — это пауза, а не снос.</div></div>' : '') +
       (ups ? '<div class="sect"><div class="rg-h">Улучшения</div>' + ups + '</div>' : '') +
       '<div class="sect"><div class="rg-h">Постройки' + (sel ? ' · гекс ' + sel.q + ', ' + sel.r : ' · выберите гекс') +
       '</div>' + rows + '</div>';
@@ -446,7 +462,7 @@ const PlanetUI = (() => {
       // ловить, и разделы не переключались.
       const b = e.target.closest('#vtabs [data-view],#colony [data-act],#colony [data-open],' +
         '#colony [data-ship],#colony [data-pick],#colony [data-order],#colony [data-take],' +
-        '#colony [data-put],#colony [data-rgo],#colony [data-rtarget],#colony [data-upg],#con-modal [data-act]');
+        '#colony [data-put],#colony [data-rgo],#colony [data-rtarget],#colony [data-upg],#colony [data-shut],#con-modal [data-act]');
       if (!b || b.disabled) return;
       const ship = World.active(), sel = ctxRef.selected();
       if (b.dataset.view) view = b.dataset.view;
@@ -458,6 +474,12 @@ const PlanetUI = (() => {
       else if (b.dataset.take) { Ship.load(tbl, ship, col, b.dataset.take, Infinity); World.save(); }
       else if (b.dataset.put) putOne(ship, b.dataset.put);
       else if (b.dataset.rtarget) { rTarget = b.dataset.rtarget; rScan = null; }
+      else if (b.dataset.shut && col) {
+        const [q, r, kind] = b.dataset.shut.split(',');
+        const bl = Colony.live(col).find(x => x.kind === kind && x.q === +q && x.r === +r);
+        if (bl) Colony.setShut(col, bl, !bl.shut);
+        World.save();
+      }
       else if (b.dataset.upg && col) {
         const [q, r, kind] = b.dataset.upg.split(',');
         const bl = Colony.live(col).find(x => x.kind === kind && x.q === +q && x.r === +r);
