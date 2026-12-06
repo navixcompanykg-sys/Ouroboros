@@ -122,7 +122,7 @@ const show = d => {
     ', слотов ' + st.used + ' из ' + st.slots + ', масса ' + f(st.mass) + ' т');
   console.log('      ' + mods.map(m => G.modName(G.modId(m.key, m.tier))).join(', '));
   console.log('      топливо ' + st.fuelName + ', ускорение ' + st.accel.toFixed(2) +
-    ' ед./с², до света ' + f(st.accel > 0 ? G.timeToSpeed(st.accel, G.SHIP_LIGHT) : Infinity) + ' с' +
+    ' ед./с², до света ' + f(st.accel > 0 ? G.deepTimeTo(st.accel, 0.98 * G.SHIP_LIGHT) : Infinity) + ' с' +
     ', систему за ' + f(G.travelTime(st.accel, 2 * G.SYSTEM_RADIUS)) + ' с');
 };
 show(G.SHIP_LIBRARY.find(d => d.name === G.START_DESIGN));
@@ -191,7 +191,7 @@ for (const [name, d] of SHIPS) for (const t of TIERS) {
   const st = G.shipStats(d, fk);
   console.log(pad(name, 20) + pad(t, 5) + pad(G.FUEL[fk].name, 22) + padl(f(st.mass), 10) +
     padl(f(st.thrust), 8) + padl(f(st.ratio * 100) + '%', 7) + padl(st.accel.toFixed(2), 8) +
-    padl(isFinite(st.accel) && st.accel > 0 ? f(G.timeToSpeed(st.accel, G.SHIP_LIGHT)) + ' с' : '—', 11) +
+    padl(isFinite(st.accel) && st.accel > 0 ? f(G.deepTimeTo(st.accel, 0.98 * G.SHIP_LIGHT)) + ' с' : '—', 11) +
     padl(f(G.travelTime(st.accel, 2 * G.SYSTEM_RADIUS)) + ' с', 10) +
     padl(st.burnPerCycle.toFixed(2), 13) + padl(f(st.burnTime) + ' с', 9));
 }
@@ -209,7 +209,7 @@ console.log(String.fromCharCode(10) + '   ГРУЗ И ВРЕМЯ ПОЛЁТА (�
     const k = G.loadFactor(hull, m), a = st.accel * k;
     console.log('   ' + pad(name, 24) + padl(f(m), 12) + padl('× ' + k.toFixed(3).replace('.', ','), 14) +
       padl(T(G.travelTime(a, 9 * G.AU)), 11) + padl(T(G.travelTime(a, 2 * G.SYSTEM_RADIUS)), 11) +
-      padl(T(G.timeToSpeed(a, G.SHIP_LIGHT)), 11));
+      padl(T(G.deepTimeTo(a, 0.98 * G.SHIP_LIGHT)), 11));
   }
   console.log('   На малом грузе правило почти совпадает с прежним прямым (1 % трюма: 28 с против 28 с),');
   console.log('   расходятся они на больших: полный трюм — 6,3 мин на систему вместо 29,7 мин.');

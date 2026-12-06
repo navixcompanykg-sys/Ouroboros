@@ -111,6 +111,12 @@ const FUEL = {
   energy3: { name: 'Энергоисточник 3 ур.', tier: '3 уровень', rel: 10,  yield: 800, tank: SHIP_GEN_KEEP },
 };
 const FUEL_KEYS = Object.keys(FUEL);
+// ПРИОРИТЕТ ТОПЛИВА МЕНЯЕТСЯ С РЕЖИМОМ (решение пользователя 2026-12-06: «научи в разных режимах жечь
+// разное топливо»; «сейчас стоит приоритет на сжигание дешёвого топлива, а приоритет должен меняться
+// с режимом»). В системе — сначала дешёвое: короткие перелёты, бака хватает и на дейтерии. В
+// межзвёздном пространстве — сначала дорогое: батарея старше даёт в разы больше времени тяги, и
+// перелёт к соседней звезде умещается в несколько баков вместо десятков.
+const FUEL_PRIORITY = { sys: ['energy1', 'energy2', 'energy3'], deep: ['energy3', 'energy2', 'energy1'] };
 // ЭНЕРГИЯ И ТОПЛИВО СЧИТАЮТСЯ ЗА КАЖДУЮ СЕКУНДУ РАБОТЫ ДВИГАТЕЛЯ (решение пользователя 2026-11-27:
 // «считать энергопотребление и сжигание топлива за каждую секунду разгона; только инерционный
 // полёт не жжёт энергии, торможение тоже жжёт»). Раньше это был 60-секундный цикл v2, и полёт
@@ -151,44 +157,71 @@ function avgShip() {
   _avg = { mass, engines: eng || 1, n: 1 };
   return _avg;
 }
-// ---------- Ускорение, растущее со скоростью ----------
-// a(v) = a₀ · (1 + K · u²), u = v/c (корабль «легчает» на разгоне). Отсюда формулы (m — доля тяги на
-// торможении, у автопилота 0,85):
-//   время разгона 0 → v:      t = c / (a₀·√K) · atan(√K·u)
-//   путь разгона/торможения:  s = c² / (2·m·a₀·K) · ln(1 + K·u²)
-//   скорость, с которой ещё успеть остановиться на пути s — обратная к пути.
-// K и средний a₀ подбираются вместе (calibrate): средний корабль на тритии пересекает систему за
-// SHIP_CROSS_T и разгоняется до c за SHIP_LIGHT_T (data.js).
-let _cal = null;
-function calibrate() {
-  if (_cal) return _cal;
-  const c = SHIP_LIGHT, D = 2 * SYSTEM_RADIUS;
-  let a = 25, K = 100;
-  const cross = (a, K) => { const vp = brakeSpeedK(D / 2, a, K, 1); return 2 * timeToSpeedK(vp, a, K) + (vp >= c ? (D - 2 * stopDistK(c, a, K, 1)) / c : 0); };
-  for (let it = 0; it < 30; it++) {
-    let lo = 0.01, hi = 1e4;
-    for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (cross(m, K) > SHIP_CROSS_T) lo = m; else hi = m; }
-    a = (lo + hi) / 2;
-    lo = 1e-3; hi = 1e6;
-    for (let i = 0; i < 80; i++) { const m = Math.sqrt(lo * hi); if (timeToSpeedK(c, a, m) > SHIP_LIGHT_T) lo = m; else hi = m; }
-    K = Math.sqrt(lo * hi);
-  }
-  return (_cal = { a, K });
+// ---------- ДВА РЕЖИМА ТЯГИ (решение пользователя 2026-12-06: «подход хороший, пробуем») ----------
+// Одна формула не могла дать сразу и спокойный полёт между планетами, и быстрый разгон до скачка:
+// время между планетами задаёт ускорение на малой скорости, расход на скачок — секунды тяги до
+// света, а потребление двигателей пользователь трогать не велел. Поэтому режимы разведены по месту:
+//
+// 1) В СИСТЕМЕ (внутри её границы) — ПОСТОЯННОЕ ускорение a₀ = тяга × доля энергии ÷ масса
+//    (THRUST_SCALE, components.js). Эталон CAL_SHIP — SHIP_SYS_A = 20 ед./с² (с 2026-12-07, было 40):
+//    ближняя планета (5 а. е.) за ~12 с, вся система (500 а. е.) за ~123 с с торможением автопилота.
+//    Функции accelAt / timeToSpeed / stopDistance / brakeSpeed / travelTime — этот режим.
+// 2) В МЕЖЗВЁЗДНОМ ПРОСТРАНСТВЕ — двигатель даёт больше тяги на ту же энергию (DEEP_THRUST — во
+//    сколько раз; число выводится из эталона, а не из таблицы) и ускорение ПАДАЕТ со скоростью
+//    («в начале ускорение большое и потом падает логарифмически»):
+//        a(v) = a₀ · DEEP_THRUST / (1 + K·ln(1 + B·u)),  u = v/c
+//    Эталон доходит до 0,98 c за SHIP_LIGHT_T = 30 с (с 2026-12-07, было 60: расход на перелёт вдвое меньше). Функции deepAccelAt / deepTimeTo / deepStop /
+//    deepBrakeSpeed — этот режим (карта галактики, оценки скачка). Им передаётся a₀ корабля В СИСТЕМЕ,
+//    множитель они берут сами. Расход за секунду тяги в обоих режимах ОДИН — потребление двигателей
+//    не меняется, дешевле становится только потому, что до скорости скачка короче.
+// Формулы падающего закона (m — доля тяги на торможении), I(u) = ∫₀ᵘ ln(1 + Bx) dx, J(u) = ∫₀ᵘ x·ln(1 + Bx) dx:
+//   время разгона 0 → v:      t = c / a · (u + K·I(u))
+//   путь разгона/торможения:  s = c² / (m·a) · (u²/2 + K·J(u))
+// B, K — ДОПУЩЕНИЕ формы: при K = 0,5 у света ускорение 0,45 от стартового.
+const ACCEL_FALL_K = 0.5, ACCEL_FALL_B = 10;
+const fallI = u => { const B = ACCEL_FALL_B, Y = 1 + B * u; return (Y * Math.log(Y) - B * u) / B; };
+const fallJ = u => { const B = ACCEL_FALL_B, Y = 1 + B * u, L = Math.log(Y); return (Y * Y / 2 * L - Y * Y / 4 - Y * L + Y - 0.75) / (B * B); };
+function timeToSpeedK(v, a0, K) { const u = Math.max(0, v) / SHIP_LIGHT; return SHIP_LIGHT / a0 * (u + K * fallI(u)); }
+function stopDistK(v, a0, K, m) { const u = Math.max(0, v) / SHIP_LIGHT; return SHIP_LIGHT * SHIP_LIGHT / (m * a0) * (u * u / 2 + K * fallJ(u)); }
+function brakeSpeedK(s, a0, K, m) {
+  if (!(s > 0)) return 0;
+  if (stopDistK(SHIP_LIGHT, a0, K, m) <= s) return SHIP_LIGHT;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 50; i++) { const u = (lo + hi) / 2; if (stopDistK(u * SHIP_LIGHT, a0, K, m) > s) hi = u; else lo = u; }
+  return lo * SHIP_LIGHT;
 }
-function timeToSpeedK(v, a0, K) { return SHIP_LIGHT / (a0 * Math.sqrt(K)) * Math.atan(Math.sqrt(K) * v / SHIP_LIGHT); }
-function stopDistK(v, a0, K, m) { const u = v / SHIP_LIGHT; return SHIP_LIGHT * SHIP_LIGHT / (2 * m * a0 * K) * Math.log(1 + K * u * u); }
-function brakeSpeedK(s, a0, K, m) { const x = Math.exp(Math.max(0, s) * 2 * m * a0 * K / (SHIP_LIGHT * SHIP_LIGHT)) - 1; return SHIP_LIGHT * Math.min(1, Math.sqrt(x / K)); }
+// calibrate().a — ускорение эталона в системе (запасному расчёту thrustK, пока таблица не загружена).
+let _cal = null;
+function calibrate() { return _cal || (_cal = { a: SHIP_SYS_A, K: ACCEL_FALL_K }); }
+// Во сколько раз межзвёздная тяга больше системной: эталон (a₀ = SHIP_SYS_A) до 0,98 c за SHIP_LIGHT_T.
+// Выводится из ДВУХ КОНСТАНТ, а не из таблицы пользователя, — поэтому не съедает правки тяги.
+let _deep = null;
+function deepThrust() {
+  if (_deep) return _deep;
+  let lo = 1e-3, hi = 1e6;
+  for (let i = 0; i < 100; i++) { const m = Math.sqrt(lo * hi); if (timeToSpeedK(0.98 * SHIP_LIGHT, SHIP_SYS_A * m, ACCEL_FALL_K) > SHIP_LIGHT_T) lo = m; else hi = m; }
+  return (_deep = Math.sqrt(lo * hi));
+}
 // Автопилот (пользователь: «полёты естественнее — инерция, развороты, пересчёт курса»):
 //  - тяга только вдоль носа, нос разворачивается не быстрее TURN_RATE рад/с — повороты дугой,
 //    перед торможением корабль разворачивается кормой вперёд (~2 с на 180°);
 //  - торможение планируется на AP_BRAKE доли тяги: начинается раньше и мягче, запас остаётся
 //    на разворот и догон графика.
 const AP_BRAKE = 0.5, TURN_RATE = 1.6;
-// Рабочие формы — с откалиброванным K.
-const accelAt = (a0, v) => { const u = v / SHIP_LIGHT; return a0 * (1 + calibrate().K * u * u); };
-const timeToSpeed = (a0, v) => a0 > 0 ? timeToSpeedK(v, a0, calibrate().K) : Infinity;
-const stopDistance = (v, a0, m = 0.85) => stopDistK(v, a0, calibrate().K, m);
-const brakeSpeed = (s, a0, m = 0.85) => brakeSpeedK(s, a0, calibrate().K, m);
+// В СИСТЕМЕ — постоянное ускорение.
+const accelAt = (a0, v) => a0;
+const timeToSpeed = (a0, v) => a0 > 0 ? Math.max(0, v) / a0 : Infinity;
+const stopDistance = (v, a0, m = 0.85) => v * v / (2 * m * a0);
+const brakeSpeed = (s, a0, m = 0.85) => Math.min(SHIP_LIGHT, Math.sqrt(Math.max(0, 2 * m * a0 * s)));
+// В МЕЖЗВЁЗДНОМ ПРОСТРАНСТВЕ — усиленная тяга, ускорение падает со скоростью. a0 — системное.
+const deepAccelAt = (a0, v) => a0 * deepThrust() / (1 + ACCEL_FALL_K * Math.log(1 + ACCEL_FALL_B * Math.max(0, v) / SHIP_LIGHT));
+const deepTimeTo = (a0, v) => a0 > 0 ? timeToSpeedK(v, a0 * deepThrust(), ACCEL_FALL_K) : Infinity;
+const deepStop = (v, a0, m = 0.85) => stopDistK(v, a0 * deepThrust(), ACCEL_FALL_K, m);
+const deepBrakeSpeed = (s, a0, m = 0.85) => brakeSpeedK(s, a0 * deepThrust(), ACCEL_FALL_K, m);
+// Скорость, с которой корабль из межзвёздного пространства входит в систему: такая, чтобы системной
+// тягой (на торможении AP_BRAKE) успеть остановиться на 80 % радиуса системы. Межзвёздное торможение
+// заканчивается на ней у границы, а не у звезды: иначе системная тяга не погасила бы скорость.
+const edgeSpeed = a0 => brakeSpeed(0.8 * SYSTEM_RADIUS, a0, AP_BRAKE);
 
 let _thrustK = null;
 function thrustK() {
@@ -318,15 +351,18 @@ function fuelTable() {
   });
 }
 
-// Межзвёздный перелёт: «быстро» — двигатели на полной мощности, «экономно» — на половине (пользователь
-// просил выбор; по физике Δv перелёта одинаков при любой тяге, поэтому экономия — через энергетику
-// корабля: двигателям нужно вдвое меньше энергии, бо́льшую долю покрывает реактор — бесплатно).
-// fuelK — во сколько раз меньше топлива на единицу Δv, чем на полной мощности (0 — всё кормит реактор).
-const WARP_MODES = { fast: { name: 'Быстро', p: 1 }, eco: { name: 'Экономно', p: 0.5 } };
+// Межзвёздный перелёт: «Быстро» — разгон до 0,98 c и мгновенный скачок к точке торможения у цели;
+// «Экономно» — БЕЗ СКАЧКА (решение пользователя 2026-12-06: «чтоб перелететь со звезды на звезду, не
+// обязательно делать прыжок, можно пересекать пространство на досветовой скорости»): разгон до своей
+// скорости, полёт по инерции (тяга не работает, топливо на разгон не идёт), торможение у цели.
+// Расстояния настоящие, поэтому такой перелёт длится сутки реального времени — это и есть цена
+// экономии. Мощность двигателей в обоих режимах полная (p = 1; поле оставлено для старых сохранений).
+const WARP_MODES = { fast: { name: 'Быстро', p: 1 }, eco: { name: 'Экономно', p: 1 } };
+const WARP_JUMP_U = 0.98;   // скорость скачка «Быстро», доля c
 // «ЭКОНОМНО» = ДЕСЯТАЯ ЧАСТЬ ТОПЛИВА «БЫСТРО» (решение пользователя: «сделай экономно как 1 к 10
 // к быстро, чтоб совсем медленно не летали»). Одно правило на оба полёта: в системе — самая
 // быстрая дуга, укладывающаяся в 1/10 топлива быстрого полёта (orbit.js planEco, dvCap), между
-// звёздами — мощность двигателей, при которой скачок стоит 1/10 топлива (warpEcoP).
+// звёздами — скорость скачка, при которой разгон и торможение стоят 1/10 топлива (warpEcoU).
 // Раньше экономный режим был жёстко «половина мощности»: шаттлу это давало 46 % бака против 100 %,
 // а в системе — 1/18 топлива ценой полёта в разы дольше.
 const ECO_FUEL_SHARE = 0.1;
@@ -378,16 +414,14 @@ function updateEcoPay(el, cost) {
 // больше ECO_FUEL_SHARE от полной мощности. Топливо скачка ∝ fuelK(p) — время тяги растёт как 1/p,
 // тяга падает как p, и это сокращается. Если 1/10 недостижима (нет реактора — каждая секунда
 // тяги стоит одинаково), берётся самый экономный режим из возможных; не медленнее 1/10 мощности.
-function warpEcoP(st) {
-  const P_MIN = 0.1;
-  const share = ecoShare();
-  if (warpFuelK(st, P_MIN) > share) {
-    let bp = 1, bk = warpFuelK(st, 1);
-    for (let p = 0.9; p >= P_MIN - 1e-9; p -= 0.05) { const k = warpFuelK(st, p); if (k < bk - 1e-9) { bk = k; bp = p; } }
-    return bp;
-  }
-  let lo = P_MIN, hi = 1;
-  for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (warpFuelK(st, m) <= share) lo = m; else hi = m; }
+// Крейсерская скорость «Экономно»: та, при которой разгон и торможение стоят ecoShare() (ползунок
+// «Цена скорости», по умолчанию 1/10) топлива перелёта «Быстро». Расход идёт по времени тяги, а торможение на
+// AP_BRAKE тяги длится в 1/AP_BRAKE раз дольше при той же доле тяги — оба плеча равны t(v).
+function warpEcoU(st) {
+  const a = st.accel, full = deepTimeTo(a, WARP_JUMP_U * SHIP_LIGHT), share = ecoShare();
+  if (!(a > 0) || share >= 1 - 1e-9) return WARP_JUMP_U;
+  let lo = 0.001, hi = WARP_JUMP_U;
+  for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; if (deepTimeTo(a, m * SHIP_LIGHT) > share * full) hi = m; else lo = m; }
   return lo;
 }
 function warpFuelK(st, p) {
@@ -399,21 +433,24 @@ function warpFuelK(st, p) {
 }
 // Прикидка межзвёздного перелёта: время разгона до c, торможения и доля бака. Топливо идёт по ВРЕМЕНИ
 // работы двигателя (запас st.dv = время горения × a₀): секунда тяги на мощности p стоит a₀·p·fuelK.
-function warpEstimate(st, mode) {
-  // ЕСЛИ ДВИГАТЕЛИ ЦЕЛИКОМ КОРМИТ РЕАКТОР — экономить нечего (замечание пользователя: «такому
-  // кораблю имеет смысл лететь на полном газе даже в режиме экономно»). Экономия режима в том,
-  // что половину спроса закрывает реактор бесплатно, а остаток не приходится жечь топливом; когда
-  // реактор и так покрывает весь спрос, половинная тяга только удваивает время полёта. Поэтому
-  // такой корабль летит на ПОЛНОЙ тяге в любом режиме, а интерфейс это пишет прямо.
+// kpc — длина перелёта: для «Экономно» по ней считается время полёта по инерции (cruise, с).
+function warpEstimate(st, mode, kpc) {
+  // ЕСЛИ ДВИГАТЕЛИ ЦЕЛИКОМ КОРМИТ РЕАКТОР — экономить нечего: «Экономно» летит как «Быстро».
   const free = warpFuelK(st, 1) === 0;
-  const p = free ? 1 : mode === 'eco' ? warpEcoP(st) : WARP_MODES[mode].p, a = st.accel * p, fk = warpFuelK(st, p);
-  const ta = timeToSpeed(a, SHIP_LIGHT), tb = timeToSpeed(AP_BRAKE * a, SHIP_LIGHT);
-  return { accel: ta, brake: tb, fuelK: fk, p, free,
-    fuel: isFinite(st.dv) && st.dv > 0 ? st.accel * p * fk * (ta + AP_BRAKE * tb) / st.dv : 0 };
+  const p = 1, a = st.accel, fk = warpFuelK(st, 1);
+  const u = !free && mode === 'eco' ? warpEcoU(st) : WARP_JUMP_U, v = u * SHIP_LIGHT;
+  const eco = u < WARP_JUMP_U - 1e-6;   // цена скорости 10 — «Экономно» = «Быстро», со скачком
+  // Межзвёздный участок: разгон от скорости выхода из системы, торможение до скорости входа в систему.
+  const ve = Math.min(v, edgeSpeed(a));
+  const ta = Math.max(0, deepTimeTo(a, v) - deepTimeTo(a, ve)), tb = Math.max(0, deepTimeTo(AP_BRAKE * a, v) - deepTimeTo(AP_BRAKE * a, ve));
+  let cruise = 0;
+  if (eco && kpc != null) cruise = Math.max(0, kpc * UNITS_PER_KPC - 2 * SYSTEM_RADIUS - (deepStop(v, a, 1) - deepStop(ve, a, 1)) - (deepStop(v, a, AP_BRAKE) - deepStop(ve, a, AP_BRAKE))) / v;
+  return { accel: ta, brake: tb, fuelK: fk, p, free, jumpU: u, noJump: eco, cruise,
+    fuel: isFinite(st.dv) && st.dv > 0 ? st.accel * fk * (ta + AP_BRAKE * tb) / st.dv : 0 };
 }
 
 // Время перелёта «с места до места» по прямой (разгон до середины — торможение; на скорости света —
-// участок по инерции), с ускорением, растущим со скоростью. accel — базовое a₀ корабля.
+// участок по инерции), с ускорением, падающим со скоростью (accelAt). accel — базовое a₀ корабля.
 function travelTime(accel, dist) {
   if (!(accel > 0)) return Infinity;
   const vp = brakeSpeed(dist / 2, accel, 1);
@@ -459,8 +496,18 @@ const SHIP_LIBRARY = [
   // (топливо корабля с двигателем 1 уровня) один генератор даёт 100 энергии в секунду, а двигателю
   // с пассивом цитадели нужно 227 — корабль вышел бы в космос на 39 % тяги. Три генератора дают
   // 300: полная тяга, свободным остаётся один слот. Замер — node tools/shipspec.js, раздел 9.
+  // ПОСЛЕДНИЙ СВОБОДНЫЙ СЛОТ — ВТОРОЙ ДВИГАТЕЛЬ (решение пользователя 2026-12-06: «дополнить
+  // корабль с пустыми модулями, например ещё двигатель или генератор» — нужно для рейсов в соседние
+  // системы). Сравнение (замер 2026-12-06): +двигатель на дейтерии — a₀ 17,0 → 22,6, разгон до
+  // света 164 → 124 с, систему 106 → 92 с при доле энергии 72 %, на углеводородах — a₀ 31,2 и
+  // доля 100 %; бака на скачок уходит столько же (707 → 744 %). +генератор не даёт ничего: тяга
+  // и так полная, разгон падает от массы (17,0 → 15,9), а батареи генератор корабля делает по
+  // своему УРОВНЮ, не по числу генераторов (Ship.makeFuel).
+  // Топливо сборки — дейтерий (по уровню двигателя), но в межзвёздном рейсе корабль берёт лучшие
+  // батареи, какие есть (FUEL_PRIORITY.deep, Ship.setFuelKey): на дейтерии рейс к соседней звезде за
+  // осмиридом стоил бы 27 баков, на углеводородах — около четырёх.
   { name: "Фрегат Стартовый", decks: [
-    [2, 2, ["engine", "generator", "generator"]],
+    [2, 2, ["engine", "generator", "generator", "engine"]],
     [2, 3, ["life_support","radar","generator","cargo","miner","colonist"]]] },
   { name: "Фрегат 2", decks: [[2, 4, []], [2, 3, ["life_support","radar"]]] },
   { name: "Челнок 2", decks: [[2, 2, []], [2, 3, ["life_support","radar"]]] },
@@ -509,6 +556,12 @@ function loadDesigns() {
         const st = SHIP_LIBRARY.find(d => d.name === START_DESIGN);
         if (st) s.push(JSON.parse(JSON.stringify(st)));
       }
+      // Второй двигатель стартового фрегата (2026-12-06): сохранённую сборку обновляем, ТОЛЬКО если
+      // она в точности прежняя заводская (двигатель и два генератора на кормовой палубе) — значит,
+      // игрок её не правил. Иначе это его сборка, и она остаётся как есть.
+      const sd = s.find(d => d.name === START_DESIGN), lib = SHIP_LIBRARY.find(d => d.name === START_DESIGN);
+      if (sd && lib && sd.decks && sd.decks[0] && JSON.stringify(sd.decks[0][2]) === '["engine","generator","generator"]'
+        && JSON.stringify(sd.decks[1]) === JSON.stringify(lib.decks[1])) sd.decks[0][2] = lib.decks[0][2].slice();
       return s;
     }
   } catch (_) { /* нет или испорчено */ }

@@ -643,6 +643,9 @@ console.log('  копит ' + Math.round(share * 100) + '% добычи'
   console.log('  на складе: сырьё ' + Math.round(Colony.volSum(r.col.stock)).toLocaleString('ru') + ' объёма, пища '
     + Math.round(r.col.food) + ', компоненты ' + Math.round(Colony.volSum(cm)).toLocaleString('ru') + ' объёма ('
     + Object.keys(cm).filter(k => cm[k] > 0.5).map(k => k + ' ' + Math.round(cm[k]) + ' шт. по ' + Colony.volOf(k)).join(', ') + ')');
+  // По видам: в новой экономике содержание платится КАЖДЫМ сырьём цены, и гибнут от одного вида.
+  const sk = r.col.stock || {};
+  console.log('  сырьё по видам: ' + Object.keys(sk).filter(k => sk[k] > 0.5).map(k => k + ' ' + Math.round(sk[k]).toLocaleString('ru')).join(', '));
   console.log('  майнинг-ферма 1 ур.: ' + COL.MFARM_CRYPTO + ' крипты за такт из ' + Math.round(COL.MFARM_H2) + ' водорода'
     + (ROUTE_ARG ? '; авторейсов ' + (r.routeTrips || 0) : ''));
 }
@@ -665,5 +668,5 @@ if (Object.keys(r.subs || {}).length) {
 }
 if (r.col.log.length) {
   console.log('\nПОСЛЕДНИЕ ЗАПИСИ ЖУРНАЛА КОЛОНИИ (его же видит игрок на экране):');
-  for (const l of r.col.log.slice(0, 12)) console.log('  такт ' + String(l.t).padStart(4) + '  ' + l.text);
+  for (const l of r.col.log.slice(0, +(process.env.LOGN || 12))) console.log('  такт ' + String(l.t).padStart(4) + '  ' + l.text);
 }

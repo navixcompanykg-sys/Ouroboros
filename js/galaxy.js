@@ -24,28 +24,60 @@
   addEventListener('ouro:hull', () => { myShip = flightStats(findDesign(World.design()), World.active()); });
   const travelPos = () => { const f = gal.stars[travel.from], k = travel.along / UNITS_PER_KPC; return { x: f.x + travel.dx * k, y: f.y + travel.dy * k }; };
   function stepTravel(dt) {
+    // МЕЖЗВЁЗДНЫЙ РЕЖИМ ТЯГИ (ships.js deep*): a — ускорение корабля В СИСТЕМЕ, усиление берут deep-функции.
+    // Торможение заканчивается не у звезды, а у ГРАНИЦЫ системы назначения на скорости входа edgeSpeed:
+    // дальше корабль гасит её системной тягой (system.js jumpIn).
     const T = travel, a = myShip.accel * (T.p || 1), c = SHIP_LIGHT;
+    const ve = edgeSpeed(a), edge = T.D - SYSTEM_RADIUS;
+    const stopAt = v => edge - Math.max(0, deepStop(v, a, AP_BRAKE) - deepStop(Math.min(v, ve), a, AP_BRAKE));
     if (T.jumpAnim != null && (T.jumpAnim += dt) > 1.2) T.jumpAnim = null;
-    let dv;
+    let dv, burn = false;
     if (T.phase === 'accel') {
-      dv = Math.min(accelAt(a, T.v) * dt, c - T.v); T.v += dv; T.along += T.v * dt;
-      if (T.v >= 0.98 * c) {
-        // Скачок: сразу на расстояние торможения от звезды назначения.
+      dv = Math.min(deepAccelAt(a, T.v) * dt, c - T.v); T.v += dv; T.along += T.v * dt; burn = true;
+      if (T.jumpU && T.jumpU < WARP_JUMP_U) {
+        // «ЭКОНОМНО» — БЕЗ СКАЧКА: набрал крейсерскую скорость — дальше по инерции; пора тормозить —
+        // торможение (короткий перелёт может и не успеть набрать крейсерскую).
+        if (T.along >= stopAt(T.v)) T.phase = 'brake';
+        else if (T.v >= T.jumpU * c) { T.v = T.jumpU * c; T.phase = 'cruise'; }
+      } else if (T.v >= WARP_JUMP_U * c) {
+        // Скачок: сразу на расстояние торможения от системы назначения.
         T.jumpFrom = T.along;
-        T.along = Math.max(T.along, T.D - stopDistance(T.v, a, AP_BRAKE));
+        T.along = Math.max(T.along, stopAt(T.v));
         T.phase = 'brake'; T.jumpAnim = 0;
       }
+    } else if (T.phase === 'cruise') {
+      // По инерции: тяги нет, топливо на разгон не идёт. Пора тормозить — тормозим.
+      dv = 0; T.along += T.v * dt;
+      if (T.along >= stopAt(T.v)) T.phase = 'brake';
     } else {
-      dv = Math.min(T.v, AP_BRAKE * accelAt(a, T.v) * dt); T.v -= dv; T.along += T.v * dt;
-      if (T.D - T.along <= SYSTEM_RADIUS || T.v <= 0) return arriveTravel();
+      // Торможение до скорости входа; дальше — по инерции до границы системы.
+      if (T.v > ve) { dv = Math.min(T.v - ve, AP_BRAKE * deepAccelAt(a, T.v) * dt); T.v -= dv; burn = true; }
+      T.along += T.v * dt;
+      if (T.along >= edge || T.v <= 0) return arriveTravel();
     }
-    // Топливо — по тяге (доля бака); сохраняем не каждый кадр.
-    if (isFinite(myShip.dv) && myShip.dv > 0) fuelBurn += myShip.accel * (T.p || 1) * (T.fuelK ?? 1) * (T.phase === 'accel' ? 1 : AP_BRAKE) * dt / myShip.dv; // по времени тяги
+    // Топливо — по тяге (доля бака); сохраняем не каждый кадр. Расход за секунду тот же, что в системе.
+    if (burn && isFinite(myShip.dv) && myShip.dv > 0) fuelBurn += myShip.accel * (T.p || 1) * (T.fuelK ?? 1) * (T.phase === 'accel' ? 1 : AP_BRAKE) * dt / myShip.dv; // по времени тяги
     if ((travelSave += dt) > 0.5) {
       travelSave = 0;
       if (fuelBurn) { World.setFuel(World.fuel() - fuelBurn); fuelBurn = 0; }
+      // Бак опустел — подпитка батареями из трюма (Ship.topUp), межзвёздно — сначала дорогие.
+      if (World.fuel() <= 0.05) {
+        const r = Ship.topUp(World.active(), 'deep');
+        if (r) { World.save(); if (r === 'switched') myShip = flightStats(findDesign(World.design()), World.active()); }
+      }
       World.setTravel(T);
     }
+  }
+  // Сколько до начала торможения (по инерции) и до границы системы (торможение + по инерции).
+  function cruiseLeft(T, a) {
+    const ve = edgeSpeed(a), at = T.D - SYSTEM_RADIUS - Math.max(0, deepStop(T.v, a, AP_BRAKE) - deepStop(Math.min(T.v, ve), a, AP_BRAKE));
+    return Math.max(0, (at - T.along) / T.v);
+  }
+  function brakeLeft(T, a) {
+    const ve = edgeSpeed(a);
+    const tb = Math.max(0, deepTimeTo(AP_BRAKE * a, T.v) - deepTimeTo(AP_BRAKE * a, ve));
+    const rest = Math.max(0, T.D - SYSTEM_RADIUS - T.along - Math.max(0, deepStop(T.v, a, AP_BRAKE) - deepStop(Math.min(T.v, ve), a, AP_BRAKE)));
+    return tb + rest / Math.max(1, Math.min(T.v, ve));
   }
   function arriveTravel() {
     const T = travel;
@@ -57,13 +89,17 @@
     screenFade(1, 400);
     setTimeout(() => { location.href = World.systemUrl(T.to) + '&jumpin=1'; }, 450);
   }
-  const fmtTT = s => s < 120 ? Math.round(s) + ' с' : Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0');
+  // «Экономно» без скачка идёт сутками — длинные сроки пишем часами и сутками.
+  const fmtLong = s => s < 2 * 86400 ? Math.floor(s / 3600) + ' ч ' + Math.round(s % 3600 / 60) + ' мин' : (s / 86400).toFixed(1).replace('.', ',') + ' сут';
+  const fmtTT = s => s < 120 ? Math.round(s) + ' с' : s < 3600 ? Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0') : fmtLong(s);
   function travelText() {
     const T = travel, a = myShip.accel * (T.p || 1), c = SHIP_LIGHT, ly = (T.D - T.along) / AU / AU_PER_LY;
     const left = ly > 1 ? Math.round(ly).toLocaleString('ru-RU') + ' св. лет' : Math.round((T.D - T.along) / AU).toLocaleString('ru-RU') + ' а. е.';
+    const mode = (T.jumpU || WARP_JUMP_U) < WARP_JUMP_U ? 'экономно' : 'быстро';
     return T.phase === 'accel'
-      ? `Перелёт к ${T.name} (${T.p < 1 ? 'экономно' : 'быстро'}): разгон · скачок через ${fmtTT(Math.max(0, timeToSpeed(a, 0.98 * c) - timeToSpeed(a, T.v)))} · до цели ${left}`
-      : `Перелёт к ${T.name} (${T.p < 1 ? 'экономно' : 'быстро'}): торможение · до системы ${fmtTT(timeToSpeed(AP_BRAKE * a, T.v))} · до цели ${left}`;
+      ? `Перелёт к ${T.name} (${mode}): разгон · ${mode === 'экономно' ? 'до крейсерской' : 'скачок через'} ${fmtTT(Math.max(0, deepTimeTo(a, (T.jumpU || WARP_JUMP_U) * c) - deepTimeTo(a, T.v)))} · до цели ${left}`
+      : T.phase === 'cruise' ? `Перелёт к ${T.name} (${mode}): по инерции на ${Math.round(T.v / c * 100)} % c · торможение через ${fmtTT(cruiseLeft(T, a))} · до цели ${left}`
+      : `Перелёт к ${T.name} (${mode}): торможение · до системы ${fmtTT(brakeLeft(T, a))} · до цели ${left}`;
   }
   // Панель скорости и топлива — всегда видна (как в системе).
   function renderGauges() {
@@ -76,10 +112,12 @@
     if (travel) {
       const a = myShip.accel * (travel.p || 1);
       const acc = travel.phase === 'accel';
-      const left = acc ? Math.max(0, timeToSpeed(a, 0.98 * SHIP_LIGHT) - timeToSpeed(a, travel.v)) : timeToSpeed(AP_BRAKE * a, travel.v);
-      gj.firstElementChild.textContent = acc ? 'Скачок через' : 'До системы';
+      const cru = travel.phase === 'cruise', eco = (travel.jumpU || WARP_JUMP_U) < WARP_JUMP_U;
+      const left = acc ? Math.max(0, deepTimeTo(a, (travel.jumpU || WARP_JUMP_U) * SHIP_LIGHT) - deepTimeTo(a, travel.v))
+        : cru ? cruiseLeft(travel, a) : brakeLeft(travel, a);
+      gj.firstElementChild.textContent = acc ? (eco ? 'Крейсерская через' : 'Скачок через') : cru ? 'Торможение через' : 'До системы';
       const sec = Math.ceil(left);
-      gj.lastElementChild.textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+      gj.lastElementChild.textContent = sec >= 3600 ? fmtLong(sec) : Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
     }
     const f = World.fuel() - fuelBurn;
     document.getElementById('g-fuel').innerHTML = `<span>Топливо</span><b>${isFinite(myShip.dv) ? (f * 100).toFixed(f < 0.1 ? 2 : 1).replace('.', ',') + '%' : 'реактор'}</b>`;
@@ -558,7 +596,7 @@
         (here ? '' : (() => {
           const st = flightStats(findDesign(World.design()), World.active());
           if (!(st.accel > 0)) return '<div><span>Перелёт</span>нет двигателей</div>';
-          const m = x => x < 120 ? Math.round(x) + ' с' : (x / 60).toFixed(1).replace('.', ',') + ' мин';
+          const m = x => x < 120 ? Math.round(x) + ' с' : x < 3600 ? (x / 60).toFixed(1).replace('.', ',') + ' мин' : fmtLong(x);
           const f = x => !isFinite(st.dv) || x === 0 ? 'не тратится (реактор)' : (x * 100 < 1 ? (x * 100).toFixed(2) : (x * 100).toFixed(1)).replace('.', ',') + '%';
           // Двигатели, которые целиком кормит реактор, в экономном режиме только теряют время:
           // топлива не тратится ни там, ни там. Такому кораблю показываем ОДНУ строку (warpEstimate.free).
@@ -568,8 +606,10 @@
           // доп. обвеса не тянет такой перелёт на максимальной скорости — хорошо, так и должно быть»):
           // строка говорит об этом прямо и предлагает «Экономно».
           const have = World.fuel();
-          const rows = ['fast', 'eco'].map(k => { const e = warpEstimate(st, k), short = isFinite(st.dv) && e.fuel > have + 1e-9;
-            return `<div class="wide"><span>${WARP_MODES[k].name}</span>разгон ${m(e.accel)} · скачок · торможение ${m(e.brake)} · топливо ${f(e.fuel)}${short ? ' — <b>не хватит</b>' : ''}</div>`; }).join('');
+          const kpc = distKpc(s, cur);
+          const rows = ['fast', 'eco'].map(k => { const e = warpEstimate(st, k, kpc), short = isFinite(st.dv) && e.fuel > have + 1e-9;
+            const jump = e.noJump ? `без скачка, ${Math.round(e.jumpU * 100)} % c по инерции ${m(e.cruise)}` : 'скачок';
+            return `<div class="wide"><span>${WARP_MODES[k].name}</span>разгон ${m(e.accel)} · ${jump} · торможение ${m(e.brake)} · топливо ${f(e.fuel)}${short ? ' — <b>не хватит</b>' : ''}</div>`; }).join('');
           const fastShort = isFinite(st.dv) && warpEstimate(st, 'fast').fuel > have + 1e-9;
           const ecoShort = isFinite(st.dv) && warpEstimate(st, 'eco').fuel > have + 1e-9;
           return rows + (fastShort && !ecoShort

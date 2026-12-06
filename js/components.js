@@ -435,26 +435,17 @@ function ecmReach(power, defense, radar) {
 }
 
 // ---------- Масштаб тяги ----------
-// Пользователь вводит «тягу» в своих единицах, а время разгона должно остаться каноничным
-// (ТЗ §7.1: средний корабль библиотеки на тритии разгоняется до света за SHIP_LIGHT_T и
-// пересекает систему за SHIP_CROSS_T). Поэтому тягу переводим в ускорение через множитель,
-// который подбирается ПО ЭТАЛОННОМУ КОРАБЛЮ — числа пользователя при этом не трогаются.
-// Эталон — встроенная сборка `CAL_SHIP` (ships.js), а НЕ корабль из библиотеки: корабли в
-// конструкторе пользователь собирает сам, и пустой дизайн обнулил бы масштаб времени.
-let _ts = null, _tsFor = null;
-function thrustScale(tbl) {
-  if (_tsFor === tbl && _ts !== null) return _ts;
-  _tsFor = tbl; _ts = 1;                      // на время подбора масштаб единичный
-  try {
-    // ЭТАЛОН СЧИТАЕТСЯ НА КОМПОНЕНТАХ 1 УРОВНЯ И НА ТРИТИИ (ТЗ §7.1 «средний корабль на тритии»;
-    // уровень — 2026-12-06, решение пользователя «стартовые модули на всех кораблях 1 уровня»).
-    // Раньше брался 2 уровень, и каноничные 120 / 90 с не относились ни к одному стартовому
-    // кораблю. Менять эти три числа = менять масштаб времени во всей игре.
-    const raw = shipTotals(tbl, CAL_SHIP, 1, null, 2, 1).accel;
-    _ts = raw > 0 ? calibrate().a / raw : 1;
-  } catch (_) { _ts = 1; }
-  return _ts;
-}
+// Пользователь вводит «тягу» в своих единицах; ускорение = THRUST_SCALE × тяга × доля энергии ÷ масса.
+// ЗАМОРОЖЕНО ОДНИМ ЧИСЛОМ (решение пользователя 2026-12-06: «нужно отвязать тягу от времени, это
+// создаёт ловушку»). Раньше множитель ПЕРЕСЧИТЫВАЛСЯ по эталону CAL_SHIP под каноничное время, и любая
+// правка тяги, энергии или массы тут же съедалась.
+// Число получено ОДИН РАЗ (2026-12-06): эталон на компонентах 1 уровня и таблице data/parts.json того
+// дня имеет В СИСТЕМЕ ускорение SHIP_SYS_A (два режима тяги, ships.js). Межзвёздная тяга — это
+// же ускорение × deepThrust(). Менять THRUST_SCALE = менять масштаб времени во всей игре.
+// 2026-12-07 — вдвое меньше (было 93,1, эталон 40 ед./с²; стало 20): решение пользователя «уменьшим
+// в 2 раза тягу внутри звёздной системы».
+const THRUST_SCALE = 46.55;
+function thrustScale() { return THRUST_SCALE; }
 
 // ---------- Итоги корабля ----------
 // Галактический сектор: пятая часть радиуса галактики (толщина зоны), пересекается по модели
@@ -555,14 +546,13 @@ function shipTotals(tbl, design, tier = 1, gun = null, fuelTier = tier, powerTie
     energyStore: store, cyclesThrust: cycles(needThrust), cyclesCombat: cycles(needCombat),
     deficitThrust: Math.max(0, needThrust - supply), deficitCombat: Math.max(0, needCombat - supply),
     accel, ms2: accel * MS2_PER_UNIT, turnRate,
-    toLight: accel > 0 ? timeToSpeed(accel, SHIP_LIGHT) : Infinity,
+    toLight: accel > 0 ? deepTimeTo(accel, 0.98 * SHIP_LIGHT) : Infinity,   // в межзвёздном режиме
     crossSystem: travelTime(accel, 2 * SYSTEM_RADIUS),
     crossSector: accel > 0 ? sectorTime(accel) : Infinity,
   };
 }
 // Пересечение сектора: разгон до 0,98 c, скачок (мгновенно), торможение на AP_BRAKE доли тяги.
 function sectorTime(a) {
-  const ta = timeToSpeed(a, WARP_V), tb = timeToSpeed(AP_BRAKE * a, WARP_V);
-  const sa = stopDistance(WARP_V, a, 1), sb = stopDistance(WARP_V, a, AP_BRAKE);
-  return sa + sb >= SECTOR_UNITS ? travelTime(a, SECTOR_UNITS) : ta + tb;
+  // межзвёздный режим: разгон до 0,98 c, скачок, торможение (сектор всегда длиннее пути разгона)
+  return deepTimeTo(a, WARP_V) + deepTimeTo(AP_BRAKE * a, WARP_V);
 }

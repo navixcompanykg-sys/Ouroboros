@@ -24,7 +24,10 @@
     const now = Date.now();
     // Масса корпуса — для ручного полёта с грузом (Ship.flightK): у экранов системы и галактики
     // таблицы нет при открытии, они берут её отсюда.
-    let hullChanged = false;
+    // Первый такт с таблицей — тоже повод пересчитать: до неё экраны считали корабль запасным
+    // расчётом (shipStatsBuiltin), и если масса корпуса уже была сохранена, события не было вовсе —
+    // ручной полёт так и шёл на чужих числах (найдено 2026-12-06: разгон 2,9 вместо 28,5).
+    let hullChanged = !beat.done; beat.done = true;
     for (const s of World.fleet()) { const was = s.hullT; Ship.rememberHull(tbl, s); if (s.hullT !== was) hullChanged = true; }
     if (hullChanged) dispatchEvent(new Event('ouro:hull'));
     // Авторейсы всего флота (js/routes.js): события по порядку времени, колонии доводятся до
