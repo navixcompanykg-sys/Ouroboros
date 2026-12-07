@@ -496,7 +496,9 @@ const Routes = (() => {
         col.critTrips = col.critTrips || {}; col.critTarget = col.critTarget || {};
         for (const k of Object.keys(c.crit)) {
           col.critTrips[k] = (col.critTrips[k] || 0) + 1;
-          col.critTarget[k] = { star: c.star, planet: c.planet, name: c.name, q: c.q, r: c.r };
+          const sf = env.surface(c.star, c.planet), hx = sf && sf.hexes.find(h => h.q === c.q && h.r === c.r);
+          const mine = hx ? Object.keys(COL_MINES).find(m => mineKeys(m, hx).includes(k)) : null;
+          col.critTarget[k] = { star: c.star, planet: c.planet, name: c.name, q: c.q, r: c.r, mine };   // mine — вид вахтовой шахты
         }
         return { pick: c, ready: true };
       }

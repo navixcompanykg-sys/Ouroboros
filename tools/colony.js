@@ -49,6 +49,9 @@ function loadGame() {
     'js/ships.js', 'js/components.js', 'js/parts-preset.js', 'js/colony.js', 'js/routes.js'])
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
   ctx.__built = built;
+  // Полный журнал колонии в прогоне (в игре он обрезан до 40 записей) — для --detail.
+  ctx.__log = [];
+  ctx.COL_LOG_HOOK = (col, text) => { if (ctx.__log.length < 20000) ctx.__log.push({ t: col.t, sup: col.role === 'supply', text }); };
 
   // Таблица компонентов и цены — те же файлы, что читает экран (js/planet-ui.js строки 20–26).
   const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/parts.json'), 'utf8')));
@@ -375,12 +378,20 @@ if ((argv.find(x => x.startsWith('--tox=')) || '').split('=')[1] === 'old') {
 // иначе любая твёрдая.
 // ВЫЖИЛА — к концу прогона рабочие работают, шахты добывают, население за последние сутки не
 // убыло, и крипта либо не убывает, либо её хватит ещё на неделю при нынешнем расходе.
+// ЖИВА ЛИ КОЛОНИЯ — КРИТЕРИЙ НОВОЙ ЭКОНОМИКИ (решение пользователя 2026-12-07 «обновить критерий»).
+// Прежний (крипта на неделю, жалованье, убыль населения за последние сутки) остался от старой экономики:
+// жалованья нет, а суточная убыль — колебание, не гибель (у 7 из 10 «гибнущих» не было ни одного сноса).
+// Жива — население есть, базовые здания (купол, генератор, ферма) целы, шахты добывают и за последние
+// сутки за долги ничего не снесено.
 function survived(r) {
-  const h = r.hist, last = h[h.length - 1], prev = h[h.length - 1 - COL.DAY_TICKS] || h[0];
-  const dCrypto = last.crypto - prev.crypto;                    // за сутки
-  const why = last.paid <= 0 ? 'рабочих нет' : last.mined <= 0 ? 'добыча стоит'
-    : last.pop < prev.pop ? 'население убывает'
-    : dCrypto < -1 && last.crypto < -dCrypto * 7 ? 'крипта кончится за неделю' : null;
+  const h = r.hist, last = h[h.length - 1];
+  const has = k => Colony.live(r.col).some(b => b.kind === k);
+  const since = r.col.t - COL.DAY_TICKS;
+  const demolished = (G.__log || []).some(l => !l.sup && l.t > since && /Разобрано за долги/.test(l.text));
+  const why = r.col.pop <= 0 ? 'населения нет'
+    : !['dome', 'gen', 'farm'].every(has) ? 'нет базовых зданий: ' + ['dome', 'gen', 'farm'].filter(k => !has(k)).map(k => COL_BUILDING[k].name.toLowerCase()).join(', ')
+    : last.mined <= 0 ? 'добыча стоит'
+    : demolished ? 'сносы за долги за последние сутки' : null;
   return { ok: !why, why, last };
 }
 // ───────────────────────── СНИМОК КОЛОНИЙ (--save / --load) ─────────────────────────
@@ -439,6 +450,7 @@ if (argv.includes('--load') || argv.some(x => x.startsWith('--load='))) {
   console.log('планета                 насел  раб/мест  крипта   доход  план.ед  добыча  кораблей  итог');
   const out = { made: new Date().toISOString().slice(0, 16), seed: snap.seed, ticks: 0, colonies: [] };
   for (const c of snap.colonies) {
+    G.__log.length = 0;
     const shipsWas = (G.__built || []).length;
     const st = gal.stars[c.star];
     const p = G.generateSystem(st).planets[c.planet];
@@ -482,22 +494,43 @@ if (argv.includes('--survive')) {
   const gal = G.generateGalaxy(1);
   const rnd = G.mulberry32(arg('seed', 20261127));
   const pool = gal.stars.filter(s => s.zone === 1);
-  const N = arg('n', 20), picks = [];
+  // ПОСЕВ — ТОЛЬКО ПРИГОДНЫЕ МИРЫ (решение пользователя 2026-12-07: «засев только в мирах, где есть
+  // жизнь в системе и есть осмирид в системе старта; в других случаях после проверки засев не
+  // делаем»; «20 много для тестов… 5 чтоб просто проверить алгоритмы»). По умолчанию — 5 колоний.
+  const N = arg('n', 5), picks = [];
+  let skipped = 0;
+  const hasOsmirid = (s, sys) => sys.planets.some(pl => G.PLANET_TYPES[pl.type].landable
+    && G.generateSurface(pl, s).hexes.some(h => (h.res.osmirid || 0) > 0));
   while (picks.length < N && pool.length) {
     const s = pool.splice(Math.floor(rnd() * pool.length), 1)[0];
     const sys = G.generateSystem(s);
     const solid = x => G.PLANET_TYPES[x.type].landable && !G.PLANET_TYPES[x.type].lowOrbit;
-    const pl = sys.planets.find(x => x.habitable && solid(x) && x.life !== 'none')
-      || sys.planets.find(x => x.habitable && solid(x)) || sys.planets.find(solid);
-    if (pl) picks.push({ st: s, p: pl });
+    const pl = sys.planets.find(x => x.habitable && solid(x) && x.life !== 'none');
+    if (!pl || !hasOsmirid(s, sys)) { skipped++; continue; }
+    picks.push({ st: s, p: pl });
   }
+  console.log('отбор: пропущено ' + skipped + ' систем без жизни или без осмирида');
   console.log('ПОСЕВ: ' + picks.length + ' колоний на периферии (зона 1), ' + TICKS + ' тактов, '
     + (ROUTE_ARG ? 'авторейсы «' + ROUTE_ARG + '»' : 'без рейсов') + ', seed ' + arg('seed', 20261127));
   console.log('планета                 звезда   жизнь     итог      насел  раб    крипта  план.ед  добыча  рейсов  токс(база+гексы−очист)  K    причина');
   let ok = 0; const toxAll = [], portRows = [];
+  const details = [];
   for (const w of picks) {
+    G.__log.length = 0;
     const r = simulate({ st: w.st, p: w.p, surf: G.generateSurface(w.p, w.st) }, TICKS, { startKit: true });
     const v = survived(r);
+    // --detail: причина гибели по колонии — первые сносы (чего не хватило), склад, рейсы к соседям.
+    if (argv.includes('--detail')) {
+      const dem = G.__log.filter(l => !l.sup && /Разобрано за долги/.test(l.text));
+      const why = [...new Set(dem.map(l => (l.text.match(/не хватило: ([^)]*)/) || [, '?'])[1]))].slice(0, 3).join(' | ');
+      const crit = G.__log.filter(l => /не собран/.test(l.text)).map(l => l.text.replace(/.*не собран: /, '')).map(t => t.replace(/[0-9 %]+/g, '#'));
+      const critTop = Object.entries(crit.reduce((a, k) => (a[k] = (a[k] || 0) + 1, a), {})).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, n]) => k + ' ×' + n).join('; ');
+      const sk = r.col.stock;
+      details.push(w.p.name.padEnd(22) + (v.ok ? 'ЖИВА ' : 'гибнет') + ' первый снос: ' + (dem[0] ? (dem[0].t / COL.DAY_TICKS).toFixed(1) + ' сут' : '—')
+        + ' · не хватило: ' + (why || '—') + '\n      рейсов к соседям ' + JSON.stringify(r.col.critTrips || {}) + ' · дальний не собран: ' + (critTop || '—')
+        + '\n      склад: осм ' + Math.round(sk.osmirid || 0) + ' крио ' + Math.round(sk.cryo || 0) + ' био ' + Math.round(sk.biomass || 0) + ' H2 ' + Math.round(sk.hydrogen || 0) + ' вода ' + Math.round(sk.water || 0) + ' рег ' + Math.round(sk.regolith || 0)
+        + ' · буры ' + Math.round((r.col.comp || {}).equip1 || 0) + ' · здания: ' + Colony.live(r.col).map(b => b.kind).join(','));
+    }
     if (v.ok) ok++;
     portRows.push({ name: w.p.name, m: r.miles, ok: v.ok, col: r.col });
     snapAdd(w, r, v.ok);
@@ -525,6 +558,7 @@ if (argv.includes('--survive')) {
   console.log('ДОШЛИ ДО КОСМОДРОМА: ' + portRows.filter(x => x.m.port != null).length + ' из ' + portRows.length
     + STAGES.map(st => ' · ' + st[1] + ' ' + portRows.filter(x => x.m[st[0]] != null).length).join(''));
   console.log('ВЫЖИЛО: ' + ok + ' из ' + picks.length + ' = ' + Math.round(ok / picks.length * 100) + '%');
+  if (details.length) { console.log('\nПОДРОБНО (--detail):'); details.forEach(d => console.log('  ' + d)); }
   snapWrite();
   process.exit(0);
 }
