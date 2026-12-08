@@ -324,6 +324,9 @@ function paramValue(tbl, partKey, paramKey, tier) {
   if (role === 'dur') return partDurability(partKey, tier);
   if (role === 'dmg' && isGun(partKey)) return paramKey === GUN_DMG_PARAM[partKey] ? gunDamage(partKey, tier) : 0;
   if (role === 'fire' && isGun(partKey)) return gunRange(partKey, tier);
+  // Дальность радара — тоже число ТЗ (RADAR_RANGE 5/8/13 по шкале дальности), а не влияние
+  // компонентов: пользователь задал её по уровням прямо, как дальность орудий.
+  if (role === 'range' && partKey === 'radar') return radarRange(tier);
   if (role === 'enGen' && partKey === 'reactor_atomic') return SHIP_REACTOR_GEN[tier - 1];
   // У ГЕНЕРАТОРА СВОЕЙ ВЫРАБОТКИ НЕТ: он жжёт топливо, и его отдача = SHIP_GEN_BURN × энергоёмкость
   // единицы (считается в shipTotals, где известно топливо). Если бы он ещё и копил «выработку» из

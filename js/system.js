@@ -78,6 +78,10 @@
       anim: 0, thrust: false, trail: [], pending: null, eco: null,
       maxSpeed: SHIP_LIGHT, ...shipFromDesign(),
     };
+    // Запрет после попадания (ТЗ §5.5) живёт у корабля флота в настоящих миллисекундах, а экран
+    // считает свои секунды от нуля: переносим ОСТАТОК, чтобы уход на карту и обратно его не снимал.
+    const left = World.hitLeft();
+    if (left > 0) ship.hitT = simT - (COMBAT_LOCK_T - left);
     selected = home;
 
     fitCamera();
@@ -168,8 +172,22 @@
     if (cam.follow) cam.zoomGoal = Math.min(cam.zoom, (Math.min(cam.W, cam.H) * 0.42) / far);
     renderCard(true);
   }
+  // Под обстрелом корабль не садится и не уходит из системы: 5 секунд после последнего попадания
+  // (COMBAT_LOCK_T, ТЗ §5.5). Остаток запрета спрашиваем у Combat — второго места с этим правилом нет.
+  // ПО КОРАБЛЮ ПОПАЛИ — одна точка входа: отмечает время и на экране, и в сохраняемом состоянии.
+  // Боя в игре ещё нет, поэтому зовёт её пока только отладка (__dbg().hit()).
+  function takeHit() {
+    Combat.hit(ship, simT);
+    World.setHitAt(Date.now());
+  }
+  function combatLocked(what) {
+    const left = Combat.lockLeft(ship, simT);
+    if (left > 0) say(`Под обстрелом: ${what} через ${left < 1 ? left.toFixed(1) : Math.ceil(left)} с`);
+    return left > 0;
+  }
   function startLanding() {
     if (ship.state !== 'orbit' || !PLANET_TYPES[ship.planet.type].landable) return;
+    if (combatLocked('посадка')) return;
     ship.eco = null;
     ship.state = 'landing'; ship.anim = 0; renderCard();
   }
@@ -526,6 +544,7 @@
     const to = World.galaxy().stars[id], from = sys.gstar;
     if (!to || to.id === from.id) return;
     if (['landed', 'landing', 'takeoff'].includes(ship.state)) { say('Сначала взлетите с планеты'); return; }
+    if (combatLocked('уход из системы')) return;
     if (!(ship.accel > 0)) { say('У корабля нет двигателей — лететь нечем'); return; }
     const est = warpEstimate(ship.stats, WARP_MODES[mode] ? mode : 'fast');
     if (isFinite(ship.fuelMax) && ship.fuel < est.fuel * ship.fuelMax) {
@@ -606,7 +625,15 @@
       if (!cruise) useFuel(s.accel * (w.p || 1) * w.fuelK * dt); // по времени тяги
       s.x += s.vx * dt; s.y += s.vy * dt;
       s.thrust = !cruise;
-      if (Math.hypot(s.x, s.y) > sys.radius) leaveSystem();
+      // Попали, когда корабль уже разгонялся на выход, — скачок срывается: уйти из системы нельзя,
+      // пока идёт запрет. Иначе правило обходилось бы разгоном заранее.
+      if (Combat.locked(s, simT)) {
+        // 'adrift' — полёт по инерции под притяжением звезды с ручной тягой, без маршрута
+        // (см. updateShip): именно то, чем становится сорванный разгон.
+        s.warp = null; s.state = 'adrift'; s.planet = null; s.target = null; s.capturing = false;
+        say('Под обстрелом: скачок сорван');
+        renderCard(true);
+      } else if (Math.hypot(s.x, s.y) > sys.radius) leaveSystem();
     }
     else if (s.state === 'coast') updateCoast(dt);
     else if (s.state === 'adrift') {
@@ -1353,6 +1380,13 @@
   }
 
   let lastCardKey = '';
+  // Температура планеты словом и цветом — те же классы, что в карточке заселения (Habitat).
+  function tempText(p) {
+    if (typeof Habitat === 'undefined' || !Habitat.tempTone) return p.tempK + ' K';
+    const k = raceNormK((RACES[RACE_DEFAULT] || {}).norm.tempK, p.tempK);
+    const t = Habitat.tempTone(p.tempK, k);
+    return `<b style="color:${Habitat.COLORS[t]}">${p.tempK} K · ${Habitat.tempName[t]}</b>`;
+  }
   function renderCard(force) {
     const key = [selected && selected.index, ship.state, ship.planet && ship.planet.index, showScan].join('|');
     if (!force && key === lastCardKey) return;
@@ -1369,7 +1403,9 @@
     $('c-facts').innerHTML =
       `<div><span>Орбита</span>${(p.a / AU).toFixed(2)} а.е.</div>` +
       `<div><span>Год</span>${p.period < 120 ? Math.round(p.period) + ' с' : Math.round(p.period / 60) + ' мин'}</div>` +
-      `<div><span>Температура</span>${p.tempK} K</div>` +
+      // Температура — цветом и словом (ТЗ §8.21): холодная синим, жаркая красным, нормальная зелёным,
+      // умеренная жёлтым. Классы и цвета — у Habitat, второго набора не заводим.
+      `<div><span>Температура</span>${tempText(p)}</div>` +
       `<div><span>Посадка</span>${T.lowOrbit ? 'низкая орбита' : T.landable ? 'возможна' : 'нет'}</div>` +
       `<div><span>Жизнь</span>${LIFE_STATES[p.life].name}</div>` +
       `<div><span>Масса</span>${p.massE < 10 ? p.massE.toFixed(2).replace('.', ',') : Math.round(p.massE)} M⊕</div>` +
@@ -1459,7 +1495,11 @@
     plan: i => estimates(sys.planets[i]),
     fly: (i, mode) => orderFlyTo({ planet: sys.planets[i] }, mode),
     // __dbg().run(с) — прокрутить время игры вперёд шагами по 0,05 с (проверка долгих полётов).
-    run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; } });
+    run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; },
+    // __dbg().hit() — имитировать попадание по кораблю: боя в игре ещё нет, а запрет посадки и ухода
+    // из системы (5 с, ТЗ §5.5) проверить надо.
+    hit: () => { takeHit(); return { hitT: ship.hitT, left: Combat.lockLeft(ship, simT) }; },
+    lock: () => Combat.lockLeft(ship, simT) });
 
   loadSystem(World.currentStar());
 

@@ -276,7 +276,11 @@ function distributeHexResources(hexes, planet, gstar, R) {
       else {
         P = on[k] * (m.zone ? m.zone[zi] : 1);
         if (m.terr) P *= h.type in m.terr ? m.terr[h.type] : (m.terr._ || 0);
-        if (m.north) P *= h.r <= -R / 3 ? 1 : 0;
+        // ПОЛЯРНЫЕ ШАПКИ — НА ОБОИХ ПОЛЮСАХ (решение пользователя 2026-12-09: «должно быть на обеих
+        // шапках»). Было `h.r <= -R / 3` — только северная треть карты, хотя сам рельеф ставит шапки
+        // симметрично (широта считается как |r| / R). Теперь полоса берётся по модулю строки, то есть
+        // и сверху, и снизу; m.polar — доля радиуса, с которой полоса начинается.
+        if (m.polar) P *= Math.abs(h.r) >= R * m.polar ? 1 : 0;
       }
       if (rng() < P) {
         const r = k === 'water' && icy ? D.water.icyAsteroid : (m.range[h.type] || m.range._);

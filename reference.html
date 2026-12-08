@@ -16,6 +16,13 @@
   .ref .scroll { overflow-x: auto; }
   .ref p, .ref li { font-size: 13px; color: #c6d2e8; }
   .ref code { color: #ffd9a0; }
+  .gunfx-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; font-size: 12px; }
+  .gunfx-bar button { min-height: 30px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: rgba(255,255,255,.04); color: #dce6f7; font-size: 12px; cursor: pointer; }
+  .gunfx-bar button:hover { border-color: var(--accent); }
+  .gunfx-bar button.on { border-color: var(--accent); background: rgba(120,180,255,.16); color: #fff; }
+  .gunfx-canvas { width: 100%; max-width: 980px; height: 190px; display: block; border: 1px solid var(--line);
+    border-radius: 10px; background: #05080f; touch-action: none; }
 </style>
 </head>
 <body class="page">
@@ -90,6 +97,28 @@
     <div class="scroll"><table id="t-cls"></table></div>
     <p>Класс задаётся числом палуб (сетка 5 × 7). Слоты фиксированные (ТЗ §7.0): цитадель — 6, любая другая палуба — 4; модуль занимает 1 слот на первом уровне, 2 на втором и 4 на третьем, то есть модуль 3 уровня забирает обычную палубу целиком. <b>Корпус тоже стоит денег:</b> палуба — <span id="frame"></span>, цена корпуса = число палуб × эта цена.</p>
   </section>
+  <section class="glass panel">
+    <h2>Орудия: дальность, выстрел и цвет уровня</h2>
+    <div class="scroll"><table id="t-guns"></table></div>
+    <p id="guns-note"></p>
+    <div class="gunfx-bar">
+      <span class="muted">Орудие:</span>
+      <button class="btn sm" data-gun="gun_kinetic">Кинетическое</button>
+      <button class="btn sm" data-gun="gun_energy">Энергетическое</button>
+      <button class="btn sm" data-gun="gun_missile">Ракеты</button>
+      <span class="muted">Уровень:</span>
+      <button class="btn sm" data-tier="1">1</button>
+      <button class="btn sm" data-tier="2">2</button>
+      <button class="btn sm" data-tier="3">3</button>
+      <span class="muted">Скорость корабля:</span>
+      <button class="btn sm" data-v="0">стоит</button>
+      <button class="btn sm" data-v="0.2">20 % c</button>
+      <button class="btn sm" data-v="0.5">50 % c</button>
+      <button class="btn sm" id="gun-fire">Выстрел</button>
+    </div>
+    <canvas id="gun-demo" class="gunfx-canvas"></canvas>
+    <p id="gun-demo-note" class="muted small-text"></p>
+  </section>
 </main>
 
 <script src="js/serve-guard.js"></script>
@@ -98,6 +127,7 @@
 <script src="js/ships.js"></script>
 <script src="js/components.js"></script>
 <script src="js/parts-preset.js"></script>
+<script src="js/gunfx.js"></script>
 <script>
 // Справочник собирается из тех же функций, что считают корабли в игре (ships.js), — числа не расходятся.
 (() => {
@@ -129,6 +159,124 @@
     MAT_TYPES.filter(m => DECK_FRAME[m.key]).map(m => m.name.split(' ')[0].toLowerCase() + ' ' + DECK_FRAME[m.key]).join(', ') + ')';
   }
   renderTop();
+
+  // ---------- Орудия: дальность, скорость снаряда, выстрел, цвет уровня (ТЗ §5.4) ----------
+  // Числа — из data.js (gunRange, gunSpeed, gunFlightTime, gunDamage, GUN_ANIM, missileHp),
+  // рисование выстрела — js/gunfx.js. Своих расчётов на странице нет.
+  const GUNS = ['gun_kinetic', 'gun_energy', 'gun_missile'];
+  const KIND = { burst: 'очередь', beam: 'луч', missile: 'ракета' };
+  const howFire = A => A.kind === 'burst' ? `${A.shots} снарядов за ${A.time} с`
+    : A.kind === 'beam' ? `${A.time} с, урон раз в секунду`
+    : 'дуга с доворотом на цель';
+  const speedCell = (k, t) => k === 'gun_missile'
+    ? `разгон ${f(missileAccel() * KMS_PER_UNIT / 9.81)} g до c`
+    : `${f(gunSpeed(k, t) / SHIP_LIGHT * 100)} % c`;
+  $('t-guns').innerHTML =
+    '<tr><th>Орудие</th><th>Дальность</th><th>Доля радиуса системы</th><th>Выстрел</th>' +
+    '<th>Скорость снаряда</th><th>Летит до цели на своей дальности</th>' +
+    '<th>Урон за попадание</th><th>Попаданий за нажатие</th><th>Урон за нажатие</th>' +
+    '<th>Боеприпас за нажатие</th><th>Цвет</th></tr>' +
+    GUNS.map(k => TIERS.map(t => {
+      const col = gunColor(t);
+      return `<tr><td>${SHIP_PART[k].name} ${t} ур.</td>` +
+        `<td>${f(gunRange(k, t) / AU)} а. е.</td><td>${f(GUN_RANGE[k][t - 1], 1)} / ${GUN_RANGE_MAX}</td>` +
+        `<td>${KIND[GUN_ANIM[k].kind]}: ${howFire(GUN_ANIM[k])}</td>` +
+        `<td>${speedCell(k, t)}</td><td>${f(gunFlightTime(k, t, gunRange(k, t)), 2)} с</td>` +
+        `<td>${f(gunDamage(k, t))}</td><td>${GUN_ANIM[k].hits}</td>` +
+        `<td>${f(gunBurstDamage(k, t))}</td><td>${gunBurstAmmo(k) || '—'}</td>` +
+        `<td style="color:${col.body}">${col.name}</td></tr>`;
+    }).join('')).join('');
+  $('guns-note').innerHTML =
+    `<b>Дальность привязана к размеру системы:</b> дальность 6 — это весь радиус системы ` +
+    `(${f(SYSTEM_RADIUS / AU)} а. е.), единица шкалы — ${f(gunRangeUnit() / AU)} а. е. Потолок пока ` +
+    `не достаёт никто: самые дальние — ракеты 1 уровня (5 из 6).<br>` +
+    `<b>Скорости настоящие:</b> снаряд кинетического идёт долей скорости света и <b>наследует ` +
+    `скорость корабля по направлению стрельбы</b>, луч бьёт ровно со скоростью света, ракета стартует ` +
+    `со скоростью корабля и разгоняется до световой со средним ускорением игры ` +
+    `(c ÷ ${SHIP_LIGHT_T} с). Отсюда главное следствие: <b>разогнавшийся корабль уходит от снарядов ` +
+    `и ракет более медленного преследователя</b> — снаряд кинетического 1 уровня идёт ` +
+    `${f(gunSpeed('gun_kinetic', 1) / SHIP_LIGHT * 100)} % от скорости света, а корабль разгоняется до 98 %.<br>` +
+    `<b>Радар видит дальше, чем бьют орудия:</b> ${RADAR_RANGE.join(' / ')} по той же шкале — ` +
+    `${TIERS.map(t => f(radarRange(t) / AU)).join(' / ')} а. е. Радар 1 уровня достаёт ровно туда же, куда ` +
+    `бьют самые дальние в игре ракеты 1 уровня; радар 2 уровня покрывает систему целиком (её радиус — ` +
+    `6 единиц шкалы), 3 уровня — с запасом за край. <b>Планетарная батарея</b> бьёт лазером на ` +
+    `${BATTERY_RANGE_K} (${f(batteryRange() / AU)} а. е.); здание пока не работает, задано только число.<br>` +
+    `<b>Перезарядка — ${GUN_RELOAD} с</b> на все орудия (временно: настоящим механизмом будет перегрев).<br>` +
+    `<b>Урон за попадание не менялся</b> — коридоры «сколько попаданий выводит модуль из строя» ` +
+    `(кинетическое ${GUN_HITS.gun_kinetic.join('…')}, энергетическое ${GUN_HITS.gun_energy.join('…')}, ` +
+    `ракеты ${GUN_HITS.gun_missile.join('…')}) считаются по ОДНОМУ попаданию, а очередь — это 12 попаданий подряд.<br>` +
+    `<b>Здоровье ракеты</b> — два попадания кинетического снаряда своего уровня: ` +
+    TIERS.map(t => `${t} ур. — ${f(missileHp(t))}`).join(', ') +
+    `. Перехват ракет кинетическим орудием (ПВО) в коде ещё не прописан — задано только число.`;
+
+  // Живой показ выстрела: корабль слева, цель справа. Это ДЕМОНСТРАЦИЯ, а не бой — урона нет.
+  // Снаряды живут в мировых единицах, как будут жить в системе; холст только пересчитывает их в пиксели.
+  (() => {
+    const cv = $('gun-demo'), c = cv.getContext('2d');
+    let gun = 'gun_kinetic', tier = 1, vFrac = 0, shots = [], last = 0, wait = 0;
+    const shipV = () => vFrac * SHIP_LIGHT;
+    const range = () => gunRange(gun, tier);
+    const from = () => ({ x: 0, y: 0 });
+    const to = () => ({ x: range() * 0.8, y: 0 });
+    const mark = () => {
+      for (const b of document.querySelectorAll('.gunfx-bar button[data-gun]'))
+        b.classList.toggle('on', b.dataset.gun === gun);
+      for (const b of document.querySelectorAll('.gunfx-bar button[data-tier]'))
+        b.classList.toggle('on', +b.dataset.tier === tier);
+      for (const b of document.querySelectorAll('.gunfx-bar button[data-v]'))
+        b.classList.toggle('on', +b.dataset.v === vFrac);
+      const A = GUN_ANIM[gun], col = gunColor(tier), d = range() * 0.8;
+      const end = A.kind === 'burst' ? 'в конце полёта снаряд взрывается, 3–5 осколков'
+        : A.kind === 'beam' ? 'в конце луч просто обрывается'
+        : 'когда дальность иссякает — огненная вспышка';
+      $('gun-demo-note').innerHTML =
+        `${SHIP_PART[gun].name} ${tier} ур.: ${KIND[A.kind]}, цвет <b style="color:${col.body}">${col.name}</b>, ` +
+        `дальность ${f(gunRange(gun, tier) / AU)} а. е., цель на ${f(d / AU)} а. е. — ` +
+        `${f(gunFlightTime(gun, tier, d), 2)} с полёта. ${end}. ` +
+        (vFrac ? `Корабль идёт на цель ${f(vFrac * 100)} % c — снаряд наследует эту скорость.`
+               : 'Корабль неподвижен.');
+    };
+    const size = () => {
+      const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+      cv.width = Math.max(320, r.width * d); cv.height = Math.max(120, r.height * d);
+    };
+    // Мировые единицы → пиксели: путь до цели занимает 80 % ширины холста.
+    const mapping = () => {
+      const k = cv.width * 0.8 / Math.max(1, range() * 0.8);
+      return { k, px: (x, y) => [cv.width * 0.1 + x * k, cv.height * 0.5 + y * k] };
+    };
+    const fire = () => {
+      const sh = GunFx.fire(gun, tier, from(), to(), { vel: { x: shipV(), y: 0 } });
+      if (sh) shots.push(sh);
+    };
+    const frame = ts => {
+      const dt = Math.min(0.05, last ? (ts - last) / 1000 : 0.016); last = ts;
+      c.clearRect(0, 0, cv.width, cv.height);
+      const map = mapping();
+      const [ax, ay] = map.px(0, 0), [bx, by] = map.px(to().x, 0);
+      c.fillStyle = '#8fa6c8';
+      c.beginPath(); c.moveTo(ax - 9, ay - 6); c.lineTo(ax + 11, ay); c.lineTo(ax - 9, ay + 6); c.fill();
+      c.strokeStyle = 'rgba(200,220,255,.5)'; c.lineWidth = 1.4;
+      c.beginPath(); c.arc(bx, by, 11, 0, Math.PI * 2); c.stroke();
+      c.beginPath(); c.moveTo(bx - 16, by); c.lineTo(bx - 4, by);
+      c.moveTo(bx + 4, by); c.lineTo(bx + 16, by); c.stroke();
+      shots = shots.filter(sh => { const live = GunFx.step(sh, dt); GunFx.draw(c, sh, map); return live; });
+      // Сам повторяет через перезарядку — чтобы цикл «выстрел — перезарядка» был виден.
+      wait += dt;
+      if (!shots.length && wait > GUN_RELOAD) { wait = 0; fire(); }
+      requestAnimationFrame(frame);
+    };
+    for (const b of document.querySelectorAll('.gunfx-bar button[data-gun]'))
+      b.onclick = () => { gun = b.dataset.gun; shots = []; mark(); fire(); };
+    for (const b of document.querySelectorAll('.gunfx-bar button[data-tier]'))
+      b.onclick = () => { tier = +b.dataset.tier; shots = []; mark(); fire(); };
+    for (const b of document.querySelectorAll('.gunfx-bar button[data-v]'))
+      b.onclick = () => { vFrac = +b.dataset.v; shots = []; mark(); fire(); };
+    $('gun-fire').onclick = fire;
+    cv.onclick = fire;
+    addEventListener('resize', size);
+    size(); mark(); requestAnimationFrame(frame);
+  })();
 
   // ---------- Сырьё, компоненты, энергия: всё из таблицы производства (data/parts.json) ----------
   // Справочник ничего не считает сам — берёт те же числа и те же функции, что экран производства

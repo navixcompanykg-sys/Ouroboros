@@ -50,13 +50,15 @@ for (let g = 1; g <= G.DUR_GRADES; g++)
 
 console.log('\n4. ОРУДИЯ (ТЗ §5.4, §7.0): урон = база × уровень боеприпаса');
 console.log(pad('орудие', 24) + padl('база', 7) + padl('расход', 8) +
-  '   урон по боеприпасу 1/2/3' + padl('дальность', 14));
+  '   урон по боеприпасу 1/2/3' + padl('дальность', 20) + padl('доля радиуса', 14));
 for (const k of ['gun_kinetic', 'gun_energy', 'gun_missile']) {
   const p = G.SHIP_PART[k];
   for (const t of TIERS) {
     const dmg = G.GUN_AMMO[k] ? TIERS.map(a => G.gunDamage(k, t, a)).join(' / ') : String(G.gunDamage(k, t)) + ' (без боеприпаса)';
     console.log(pad(p.name + ' ' + t + ' ур.', 24) + padl(G.GUN_BASE[k][t - 1], 7) +
-      padl(G.GUN_AMMO[k] || '—', 8) + '   ' + pad(dmg, 25) + padl(G.gunRange(k, t), 10) + ' ед.');
+      padl(G.GUN_AMMO[k] || '—', 8) + '   ' + pad(dmg, 25) +
+      padl(f(G.gunRange(k, t) / G.AU) + ' а. е.', 20) +
+      padl(G.GUN_RANGE[k][t - 1] + ' / ' + G.GUN_RANGE_MAX, 14));
   }
 }
 

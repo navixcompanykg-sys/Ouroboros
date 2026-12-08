@@ -3142,6 +3142,7 @@ const Ship = (() => {
   return { stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, HARVEST_H2, unload, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
+    found: foundColony, ensureStartColony,
     value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps };
 })();
 
@@ -3202,6 +3203,53 @@ function shipCostTotal(cost) { return Object.values(cost).reduce((a, v) => a + v
 // пищу как колонист, поэтому с полным модулем стандартный блок жизнеобеспечения кончается не
 // за сутки, а за два с небольшим часа — высаживать надо быстро либо ставить блоки и возить пищу.
 const PAX_PER_MODULE = 10;
+
+// ВЫСАДКА КОЛОНИСТОВ — ОДНА РЕАЛИЗАЦИЯ НА ВСЮ ИГРУ (docs/Уроки.md §3). Раньше она жила внутри
+// экрана планеты (planet-ui.js), и стартовая колония появлялась только если игрок сам открыл этот
+// экран: до тех пор у него не было ни склада, ни стартового капитала — то есть и денег.
+// Колонисты становятся населением, трюм — складом, пища — запасом колонии.
+// База населения по дикой флоре (ТЗ §8.3) — ниже неё население само не опускается.
+//   isStart — стартовая колония: ей ставится набор построек (startKit) и возвращается водород на съём.
+function foundColony(tbl, ship, gstar, planet, surf, isStart) {
+  const c = Colony.blank(Date.now(), gstar.id, planet.index);
+  c.floraBase = Math.round((planet.composition.find(x => x.key === 'flora') || {}).value || 0);
+  c.pop = ship.pax || 0;
+  // Стартовый капитал колонии: без крипты рабочие не выходят, шахта стоит и колония мертва
+  // с первой минуты. Это деньги игрока, вложенные в высадку (ТЗ §8.8).
+  // Кошелёк общий на игрока (ТЗ §8.31): стартовый капитал кладётся ОДИН раз — первой колонии.
+  // Иначе высадка второй колонии обнуляла бы общий баланс до CRYPTO_START.
+  if (!Colony.purseFunded()) c.crypto = COL.CRYPTO_START;
+  ship.pax = 0;
+  // Стартовая колония строится раньше выгрузки: склад у неё уже есть под постройки набора.
+  if (isStart) Colony.startKit(c, surf);
+  Ship.unload(ship, c);
+  // Корабль выгружает всё, включая водород, — а без водорода он не может снять добычу.
+  // Возвращаем ему РОВНО СТОЛЬКО, СКОЛЬКО ОН ПРИВЁЗ (START_LOAD.hydrogen), а не весь склад.
+  // Раньше брали 3 000, то есть и свои 600, и складские 900: колония игрока оставалась с нулём
+  // водорода и без энергии с первой минуты, тогда как колония NPC начинала с запасом на шесть
+  // тактов. Решение пользователя 2026-12-09 — полное равенство старта.
+  if (isStart) Ship.load(tbl, ship, c, 'hydrogen', START_LOAD.hydrogen);
+  Colony.note(c, isStart ? 'Стартовая колония: высажено ' + c.pop + ' колонистов'
+    : 'Колония основана, высажено ' + c.pop + ' колонистов');
+  World.putColony(gstar.id, planet.index, c);
+  return c;
+}
+
+// СТАРТОВАЯ КОЛОНИЯ (решение пользователя: «это как бы его стартовая колония»). На планете, где
+// игрок начал, колония уже стоит — высаживать никого не надо, игрок приходит в готовое хозяйство.
+// Ставится один раз: колоний ещё нет вовсе, звезда стартовая, корабль СЕЛ на эту планету.
+// Условие «сел» важно: иначе трюм корабля выгрузился бы в колонию через полгалактики.
+function ensureStartColony(tbl, surfaceOf) {
+  if (!tbl || World.colonyList().length) return null;
+  const ship = World.active();
+  if (!ship || !ship.landed || ship.planet == null) return null;
+  if (ship.star !== World.startStarId()) return null;
+  const gstar = World.galaxy().stars[ship.star]; if (!gstar) return null;
+  const planet = generateSystem(gstar).planets[ship.planet];
+  if (!planet || !planet.habitable || (PLANET_TYPES[planet.type] || {}).lowOrbit) return null;
+  const surf = surfaceOf(ship.star, ship.planet); if (!surf) return null;
+  return foundColony(tbl, ship, gstar, planet, surf, true);
+}
 function paxCap(design) { return designModules(design).filter(k => k === 'colonist').length * PAX_PER_MODULE; }
 
 // Стартовая загрузка первого корабля — ровно та, что в прогоне tools/colony.js: сырьё на первую
@@ -3261,8 +3309,23 @@ function shipBuildTicks(design) {
 //   планет вообще непригодны для заселения, включая газовые».
 //   Процент — Q планеты / среднее Q твёрдых планет галактики × 100.
 const Habitat = (() => {
-  const COLORS = { good: '#3fb950', mid: '#d29922', bad: '#f85149' };
+  const COLORS = { good: '#3fb950', mid: '#d29922', bad: '#f85149', cold: '#58a6ff', hot: '#f85149' };
   const tone = k => k >= 0.9 ? 'good' : k >= 0.5 ? 'mid' : 'bad';
+  // ТЕМПЕРАТУРА — ЦВЕТОМ И СЛОВОМ (пользователь 2026-12-09: «Не понятно тут холодно или жарко…
+  // Лучше холодную сделать синими а жарку красным и нормальную зеленым а умеренную желтым»).
+  // Прежде строка красилась по одному множителю, и 82 K выглядели так же, как 600 K: красным.
+  // Пороги НЕ НОВЫЕ — те же 0,9 и 0,5, что у всех остальных строк карточки (tone); в какую сторону
+  // отклонение, решает норма расы (RACES.human.norm.tempK.value = 288 K, то есть земная).
+  // В градусах при норме 288 и разбросе 150 выходит: 239…337 K нормальная, 163…413 умеренная,
+  // ниже 163 — холодная, выше 413 — жаркая.
+  const tempName = { good: 'нормальная', mid: 'умеренная', cold: 'холодная', hot: 'жаркая' };
+  function tempTone(tempK, k) {
+    if (k >= 0.9) return 'good';
+    const norm = ((RACES[RACE_DEFAULT] || {}).norm || {}).tempK;
+    const hot = norm ? tempK > norm.value : false;
+    if (k >= 0.5) return 'mid';
+    return hot ? 'hot' : 'cold';
+  }
   const solid = p => PLANET_TYPES[p.type].landable && !PLANET_TYPES[p.type].lowOrbit;
   let avgCache = null;
   function average(gal) {
@@ -3294,6 +3357,10 @@ const Habitat = (() => {
     const s = status(planet, gstar, gal, tox);
     if (!s.solid) return '<div class="hab"><span>Заселение</span><b style="color:' + COLORS.bad + '">нельзя — нет твёрдой поверхности</b></div>';
     const f = x => x.toFixed(2).replace('.', ',');
+    // Температура: цвет и слово говорят, в какую сторону отклонение, множитель — насколько это мешает.
+    const tempRow = (K, k) => { const t = tempTone(K, k);
+      return '<div class="hab"><span>Температура</span><b style="color:' + COLORS[t] + '">' + K + ' K · ' +
+        tempName[t] + (k <= 0 ? ' · смертельно' : ' · ×' + f(k)) + '</b></div>'; };
     const row = (name, val, k) => '<div class="hab"><span>' + name + '</span><b style="color:' + COLORS[tone(k)] + '">' + val +
       (k <= 0 ? ' · смертельно' : ' · ×' + f(k)) + '</b></div>';
     return '<div class="hab"><span>Для заселения</span><b style="color:' + COLORS[s.cls[1]] + '">' + s.cls[0] +
@@ -3301,8 +3368,8 @@ const Habitat = (() => {
       '<div class="hab"><span>Рост сытого купола</span><b style="color:' + COLORS[s.cls[1]] + '">' + (s.grow1 >= 0 ? '+' : '−') + Math.abs(s.grow1).toFixed(2).replace('.', ',') + ' за такт</b></div>' +
       row('Токсичность', (tox != null ? tox : s.env.toxicity) + ' / 100', s.k.tox) +
       row('Радиация', s.env.radiation + ' / 100', s.k.rad) +
-      row('Температура', Math.round(s.env.tempK) + ' K', s.k.temp) +
+      tempRow(Math.round(s.env.tempK), s.k.temp) +
       row('Давление', s.env.pressure + ' / 100', s.k.press);
   }
-  return { status, html, average, tone, classOf, COLORS };
+  return { status, html, average, tone, classOf, COLORS, tempTone, tempName };
 })();

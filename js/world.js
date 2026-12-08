@@ -42,6 +42,27 @@ const World = (() => {
     return any ? any.id : 0;
   }
 
+  // НОМЕР СТАРТОВОЙ ПЛАНЕТЫ — по тому же правилу, по которому выбрана стартовая звезда:
+  // обитаемая, пригодная для посадки, С ЖИЗНЬЮ. Раньше корабль ставился на орбиту СЛУЧАЙНОЙ
+  // пригодной для посадки планеты системы (system.js), и на голом камне игрок оставался без
+  // стартовой колонии: её условие (planet.habitable) не выполнялось, а вместе с колонией не
+  // появлялись ни стартовый капитал, ни склад. Теперь игра начинается там, где задумано.
+  // УСЛОВИЕ ОДНО И ТО ЖЕ ДЛЯ ИГРОКА И ДЛЯ NPC (решение пользователя 2026-12-09: «и тоже старт у
+  // обитаемого мира с жизнью, как и у NPC, всё идентично по условиям старта»). Поэтому правило живёт
+  // здесь одно, а не копией в js/npc.js.
+  //   strict — вернуть планету ТОЛЬКО если она обитаема, пригодна для посадки и С ЖИЗНЬЮ. Так сеются
+  //   колонии NPC: на безжизненной планете колония гибнет от цены искусственной пищи, и сеять там
+  //   бессмысленно. У игрока запасные варианты остаются на случай вырожденного мира — стартовая
+  //   звезда всё равно выбрана по наличию такой планеты (startStarId).
+  function startPlanetIndex(starId, strict) {
+    const st = galaxy().stars[starId]; if (!st) return null;
+    const ps = generateSystem(st).planets;
+    let i = ps.findIndex(p => p.habitable && PLANET_TYPES[p.type].landable && p.life !== 'none');
+    if (i < 0 && !strict) i = ps.findIndex(p => p.habitable && PLANET_TYPES[p.type].landable);
+    if (i < 0 && !strict) i = ps.findIndex(p => PLANET_TYPES[p.type].landable);
+    return i < 0 ? null : i;
+  }
+
   // ---------- ФЛОТ ----------
   // Корабль: {id, design, star, planet, landed, fuel, cargo, food, pax, mine, seen}
   //   cargo — сырьё в трюме {ключ ресурса: единицы}; food — пища в жизнеобеспечении;
@@ -52,12 +73,15 @@ const World = (() => {
     if (!(state.star >= 0)) state.star = startStarId();
     state.fleet = [{
       id: 1, design: state.design || (typeof START_DESIGN === 'string' ? START_DESIGN : null),
-      star: state.star, planet: state.ship ? state.ship.planet : null,
-      landed: state.ship ? !!state.ship.landed : false,
+      star: state.star, planet: state.ship ? state.ship.planet : startPlanetIndex(state.star),
+      landed: state.ship ? !!state.ship.landed : true,
       fuel: typeof state.fuel === 'number' ? state.fuel : 1,
       cargo: {}, food: null, pax: 0, mine: null, seen: {},
     }];
     state.active = 1;
+    // Экран системы читает положение корабля из state.ship — на новой игре его ещё нет.
+    if (!state.ship && state.fleet[0].planet != null)
+      state.ship = { planet: state.fleet[0].planet, landed: !!state.fleet[0].landed };
     save();
   }
   function fleet() {
@@ -68,6 +92,10 @@ const World = (() => {
     const f = fleet();
     const a = f.find(s => s.id === state.active) || f[0];
     fixFlyable(a);
+    // СТАРТОВАЯ ЗАГРУЗКА (ТЗ §5.8: реголит 300, водород 600, пища 200, буры, 10 колонистов).
+    // Раньше её выдавал только экран планеты (planet-ui), поэтому игрок, начавший с карты
+    // галактики, летал с пустым трюмом и без колонистов — основать колонию было некем.
+    if (!a.seeded && typeof Ship !== 'undefined' && Ship.ensureStart) Ship.ensureStart(a);
     return a;
   }
   // ПЕРЕХОД НА 18 МОДУЛЕЙ (ТЗ §7.0, 2026-12-06): раньше укомплектованным был «Шатл 2 Скоростной»,
@@ -127,6 +155,14 @@ const World = (() => {
   function setDesign(name) { const a = active(); a.design = name; a.fuel = 1; state.design = name; save(); }
   const fuel = () => { const f = active().fuel; return typeof f === 'number' ? f : 1; };
   function setFuel(f) { active().fuel = Math.max(0, Math.min(1, Math.round(f * 1e6) / 1e6)); save(); }
+  // КОГДА ПО КОРАБЛЮ ПОСЛЕДНИЙ РАЗ ПОПАЛИ — настенные миллисекунды (Date.now). Запрет посадки и ухода
+  // из системы длится COMBAT_LOCK_T секунд (ТЗ §5.5), а часы системы идут 1:1 с настоящими, поэтому
+  // одного числа хватает. Храним у КОРАБЛЯ, а не у экрана: иначе запрет снимался бы уходом на карту
+  // галактики и обратно — то есть ровно тем, что он должен запрещать.
+  const hitAt = () => active().hitAt || 0;
+  function setHitAt(ms) { active().hitAt = ms || Date.now(); save(); }
+  // Сколько секунд запрета осталось сейчас.
+  const hitLeft = () => Math.max(0, COMBAT_LOCK_T - (Date.now() - hitAt()) / 1000);
   // Межзвёздный скачок: откуда шёл корабль (единичный вектор по карте галактики) — система
   // назначения ставит его на подлёте с этой стороны. Читается один раз.
   function setArrival(a) { state.arrival = a; save(); }
@@ -150,6 +186,17 @@ const World = (() => {
     colonies()[colKey(star, planet)] = typeof Colony !== 'undefined' && Colony.wallet ? Colony.wallet(col) : col;
     save();
   }
+  // ---------- КОЛОНИИ NPC (ТЗ §8.32) ----------
+  // Лежат ОТДЕЛЬНО от колоний игрока: у них свой кошелёк (у игрока он общий на все его колонии,
+  // §8.31), их не видит панель колонии и не трогают авторейсы. Ключ тот же — звезда и планета.
+  const npcs = () => (state.npc = state.npc || {});
+  const npcList = () => Object.entries(npcs()).map(([k, col]) => {
+    const [star, planet] = k.split(':').map(Number);
+    return { star, planet, col };
+  });
+  function putNpc(star, planet, col) { npcs()[colKey(star, planet)] = col; save(); }
+  function dropNpc(star, planet) { delete npcs()[colKey(star, planet)]; save(); }
+
   function colonyList() {
     return Object.entries(colonies()).map(([k, col]) => {
       const [star, planet] = k.split(':').map(Number);
@@ -164,12 +211,13 @@ const World = (() => {
   return {
     hexLog,
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
+    hitAt, setHitAt, hitLeft,
     ship: () => state.ship || null,
     currentStarId,
     currentStar: () => galaxy().stars[currentStarId()],
     fleet, active, addShip, setActive, activeId: () => active().id,
-    startStarId,   // где игрок начал: там его стартовая колония
-    colony, putColony, colonyList, save,
+    startStarId, startPlanetIndex,   // где игрок начал: там его стартовая колония
+    colony, putColony, colonyList, npcList, putNpc, dropNpc, save,
     galaxyUrl: () => `index.html?g=${seed}`,
     systemUrl: id => `system.html?g=${seed}&star=${id}`,
     planetUrl: (id, p) => `planet.html?g=${seed}&star=${id}&p=${p}`,

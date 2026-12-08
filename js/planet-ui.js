@@ -27,9 +27,8 @@ const PlanetUI = (() => {
     Store.load('prices').then(r => Colony.setPrices(r.data));
     col = World.colony(ctxRef.gstar.id, ctxRef.planet.index);
     Ship.ensureStart(World.active());
-    // СТАРТОВАЯ КОЛОНИЯ (решение пользователя: «это как бы его стартовая колония»). На планете,
-    // где игрок начал, колония уже стоит: купол, генератор, ферма и 10 000 силикатов на первую
-    // шахту. Высаживать никого не надо — игрок приходит в готовое хозяйство.
+    // СТАРТОВАЯ КОЛОНИЯ: условие и постройка — в colony.js (Ship.ensureStartColony), чтобы она
+    // появлялась и на картах системы и галактики, а не только при заходе на экран планеты.
     if (!col && !World.colonyList().length && ctxRef.gstar.id === World.startStarId()
         && ctxRef.planet.habitable && !lowOrbit) {
       found(World.active(), true);
@@ -554,28 +553,10 @@ const PlanetUI = (() => {
     World.save();
   }
 
-  // Высадка колонистов: они становятся населением, трюм — складом, пища — запасом колонии.
-  // База населения по дикой флоре (ТЗ §8.3) — ниже неё население само не опускается.
+  // Высадка колонистов. Сам расчёт — в colony.js (Ship.found): им же поднимается стартовая колония
+  // на экранах, где панели колонии нет. Второй реализации не заводить (docs/Уроки.md §3).
   function found(ship, isStart) {
-    const c = Colony.blank(Date.now(), ctxRef.gstar.id, ctxRef.planet.index);
-    c.floraBase = Math.round((ctxRef.planet.composition.find(x => x.key === 'flora') || {}).value || 0);
-    c.pop = ship.pax || 0;
-    // Стартовый капитал колонии: без крипты рабочие не выходят, шахта стоит и колония мертва
-    // с первой минуты. Это деньги игрока, вложенные в высадку (ТЗ §8.8).
-    // Кошелёк общий на игрока (ТЗ §8.31): стартовый капитал кладётся ОДИН раз — первой колонии.
-    // Иначе высадка второй колонии обнуляла бы общий баланс до CRYPTO_START.
-    if (!Colony.purseFunded()) c.crypto = COL.CRYPTO_START;
-    ship.pax = 0;
-    // Стартовая колония строится раньше выгрузки: склад у неё уже есть под постройки набора.
-    if (isStart) Colony.startKit(c, ctxRef.surf);
-    Ship.unload(ship, c);
-    // Корабль выгружает всё, включая водород, — а без водорода он не может снять добычу
-    // (100 за съём). Возвращаем ему топливо, чтобы с первой минуты было чем копать.
-    if (isStart) Ship.load(tbl, ship, c, 'hydrogen', 3000);
-    Colony.note(c, isStart ? 'Стартовая колония: высажено ' + c.pop + ' колонистов'
-      : 'Колония основана, высажено ' + c.pop + ' колонистов');
-    col = c;
-    World.putColony(ctxRef.gstar.id, ctxRef.planet.index, c);
+    col = Ship.found(tbl, ship, ctxRef.gstar, ctxRef.planet, ctxRef.surf, isStart);
   }
 
   function routeGo(ship, pick) {

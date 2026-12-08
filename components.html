@@ -357,7 +357,8 @@
   const BY_TZ = { mass: 'масса — ТЗ §5.7', dur: 'прочность — ТЗ §7.4.1',
     dmg: 'урон — ТЗ §5.4', fire: 'дальность — ТЗ §7.0',
     enActive: 'потребление — ТЗ §7.0', enPassive: 'потребление — ТЗ §7.0',
-    enCap: 'запас энергии — ТЗ §7.0', enGen: 'выработка — ТЗ §7.0' };
+    enCap: 'запас энергии — ТЗ §7.0', enGen: 'выработка — ТЗ §7.0',
+    range: 'дальность радара — ТЗ §7.0' };
   const byTz = key => BY_TZ[(paramByKey(tbl, key) || {}).role];
   const inpInf = (t, key, i) => {
     const a = tbl.inf[t][key] || (tbl.inf[t][key] = [null, null, null]);
