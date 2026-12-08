@@ -39,7 +39,13 @@ function loadGame() {
     parseInt, parseFloat, Infinity, NaN,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     World: {
-      addShip(name, star, planet) { const s = { id: built.length + 2, design: name, star, planet }; built.push(s); return s; },
+      // Собранный космодромом корабль сразу во флоте прогона (ctx.__fleet): его водят авторейсы, его видит
+      // план флота колонии (Colony.fleetPlan через World.fleet). Номера — с 1000, чтобы не совпасть со стартовыми.
+      addShip(name, star, planet) {
+        const s = { id: ctx.__nextId++, design: name, star, planet, landed: true, fuel: 1, cargo: {}, pax: 0 };
+        built.push(s); if (ctx.__fleet) ctx.__fleet.push(s); return s;
+      },
+      fleet: () => ctx.__fleet || [],
       save() {}, galaxy: () => null, design: () => null,
     },
   };
@@ -49,6 +55,12 @@ function loadGame() {
     'js/ships.js', 'js/components.js', 'js/parts-preset.js', 'js/colony.js', 'js/routes.js'])
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
   ctx.__built = built;
+  ctx.__nextId = 1000;
+  // Полный журнал колонии в прогоне (в игре он обрезан до 40 записей) — для --detail.
+  ctx.__log = [];
+  // --notes=ШАБЛОН: журнал держит записи по шаблону и всё о долгах (иначе предел 20 000 забивался в первые сутки)
+  const NRE = (process.argv.find(x => x.startsWith('--notes=')) || '').slice(8);
+  ctx.COL_LOG_HOOK = (col, text) => { if (ctx.__log.length < 20000 && (!NRE || new RegExp(NRE + '|Разобрано за долги|не собран').test(text))) ctx.__log.push({ t: col.t, sup: col.role === 'supply', text }); };
 
   // Таблица компонентов и цены — те же файлы, что читает экран (js/planet-ui.js строки 20–26).
   const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/parts.json'), 'utf8')));
@@ -141,10 +153,11 @@ function simulate(world, ticks, opts = {}) {
   // как есть: ship.at и col.t остаются согласованными.
   // Кошелёк игрока общий на все его колонии (ТЗ §8.31), но у КАЖДОГО прогона он свой — иначе
   // 20 колоний посева считались бы одним игроком и делили одну кассу.
-  Colony.resetPurse(0);
+  // При продолжении кошелёк берётся из снимка (col.crypto там записан числом): раньше resetPurse(0)
+  // шёл первым, и wallet() уже не заводил кошелёк из сохранённого — крипта обнулялась на каждом --load.
   const resume = opts.state || null;
+  Colony.resetPurse(resume ? (resume.purse != null ? resume.purse : +resume.col.crypto || 0) : 0);
   const col = resume ? Colony.wallet(resume.col) : Colony.blank(nowAt(0), gstar.id, p.index);
-  if (resume && resume.purse != null) Colony.resetPurse(resume.purse);
   if (!resume) {
     col.floraBase = Math.round((p.composition.find(x => x.key === 'flora') || {}).value || 0);
     col.pop = G.START_LOAD.pax;
@@ -160,6 +173,14 @@ function simulate(world, ticks, opts = {}) {
     Ship.ensureStart(ship);
     ship.pax = 0;   // колонисты высажены (как в игре, planet-ui found) — иначе экипаж 11 и жизнеобеспечения на 13 тактов
   }
+  // ВТОРОЙ КОРАБЛЬ СТАРТА — шаттл снабжения для своей системы (решение пользователя 2026-12-07).
+  // --oneship — без него, для сравнения.
+  const ship2 = resume ? (resume.ship2 || null) : (argv.includes('--oneship') ? null
+    : { id: 2, design: G.SUPPLY_DESIGN, star: gstar.id, planet: p.index, landed: true, at: nowAt(0), fuel: 1, cargo: {}, pax: 0 });
+  // Корабли, собранные космодромом (2026-12-08), — в снимке полем more.
+  const fleet = [ship, ship2].concat(resume && resume.more ? resume.more : []).filter(Boolean);
+  G.__fleet = fleet;
+  for (const s of fleet) if (s.id >= G.__nextId) G.__nextId = s.id + 1;
   const shipSt = Ship.stats(tbl, ship);
   if (!resume) Ship.unload(ship, col);          // сырьё на склад, пища в запас колонии
   const T1 = resume ? col.t : 0;                 // с какого такта продолжаем
@@ -179,7 +200,9 @@ function simulate(world, ticks, opts = {}) {
   // Окружение авторейсов: галактика и поверхности из seed, колония — эта (других у прогона нет).
   const gal = G.generateGalaxy(1), surfs = {};
   // СУБКОЛОНИИ (ТЗ §8.31): в прогоне живут все колонии системы, а не одна. Ключ — «звезда:планета».
-  const subs = {};                                   // колонии-снабженцы, которые основал корабль
+  // колонии-снабженцы (вахты), которые основал корабль; в снимке хранятся вместе с колонией (2026-12-08)
+  const subs = resume && resume.subs ? resume.subs : {};
+  for (const k in subs) Colony.wallet(subs[k]);
   const colAt = (s2, i2) => (s2 === gstar.id && i2 === p.index) ? col : subs[s2 + ':' + i2] || null;
   const surfOf = (s2, i2) => surfs[s2 + ':' + i2] || (surfs[s2 + ':' + i2] = (pl => pl ? G.generateSurface(pl, gal.stars[s2]) : null)(G.generateSystem(gal.stars[s2]).planets[i2]));
   const routeEnv = {
@@ -203,6 +226,7 @@ function simulate(world, ticks, opts = {}) {
   for (let t = T1 + 1; t <= T1 + ticks; t++) {
     const now = nowAt(t);
     const live = Colony.live(col);
+    Colony.payFleet(fleet, 1, col);               // содержание флота в токенах (первый корабль бесплатен)
 
     // ИГРОК: чего колонии не хватает больше всего — на ближайшую постройку плана, на энергию зданий
     // и на содержание (на 6 часов вперёд). Туда же шлёт шаттл — копать на месте или в рейс.
@@ -239,46 +263,19 @@ function simulate(world, ticks, opts = {}) {
       // прогона (--route=…) — когда майнинг-ферма уже стоит. Сменилась нужда — рейс снимается.
       // --route=need — путевой лист по нуждам колонии (сама колония решает, что везти).
       const want = ROUTE_ARG === 'need' ? 'need' : Colony.has(col, 'mfarm') ? ROUTE_ARG : needG;
-      if (ship.route && ship.route.target !== want && !ship.route.stop) Routes.stop(ship, now);
-      if (!ship.route && ship.landed && ship.star === gstar.id && ship.planet === p.index && t % COL.UPKEEP_EVERY === 1) {
-        const err = Routes.start(tbl, ship, col, want, null, now, routeEnv);
-        if (err && !routeErr) { routeErr = err; events.push([t, 'авторейс не начат: ' + err]); }
-      }
-      Routes.tick(tbl, [ship], now, routeEnv);
-      shipAt = ship.route ? 'route' : null;
-    }
-    // ── ИГРОК: СНАБЖЕНИЕ (--sub, ТЗ §8.31). Раз в час, если корабль дома и свободен:
-    //    сперва забрать накопленное у снабженцев, потом — не пора ли основать нового.
-    //    Сам расчёт «стоит ли» живёт в игре (Colony.subPlan), здесь только решение послать корабль.
-    if (SUB_ON && !ship.route && ship.landed && ship.star === gstar.id && ship.planet === p.index
-      && t % COL.UPKEEP_EVERY === 1) {
-      let sent = false;
-      // ИГРОК: сперва тот снабженец, которому нужен ПОДВОЗ (без него он погибнет), потом тот,
-      // у кого набралось на полтрюма вывоза — иначе корабль гоняет впустую.
-      const order = Object.keys(subs).sort((x, y) =>
-        Colony.volSum(Colony.subAsk(subs[y])) - Colony.volSum(Colony.subAsk(subs[x])));
-      for (const key of order) {
-        const i2 = +key.split(':')[1];
-        const needVol = Colony.volSum(Colony.subAsk(subs[key]));
-        const giveVol = Colony.volSum(Colony.subGive(subs[key]));
-        if (needVol < 1 && giveVol < shipSt.capacity * 0.5) continue;
-        const err = Routes.startSupply(tbl, ship, col, { pickup: true, planet: i2, name: subs[key].name || ('планета ' + i2) }, now, routeEnv);
-        if (!err) { sent = true; if (events.length < 400) events.push([t, 'рейс снабжения на планету ' + i2 + ': подвоз ' + Math.round(needVol) + ', вывоз ' + Math.round(giveVol)]); break; }
-        if (err && !supErrSeen[err]) { supErrSeen[err] = 1; events.push([t, 'рейс снабжения не вышел: ' + err]); }
-      }
-      if (!sent) {
-        const plan = Colony.subPlan(col, surf, routeEnv, {
-          hold: shipSt.capacity, ships: 1,
-          roundOf: idx => Routes.supRound(tbl, ship, routeEnv, gstar.id, p.index, idx),
-        });
-        if (plan) {
-          const err = Routes.startSupply(tbl, ship, col, plan, now, routeEnv);
-          if (!err) events.push([t, 'экспедиция: основать снабженца на ' + plan.name
-            + ' (' + (plan.want || []).join(',') + ', оборот ' + plan.round + ' тактов)']);
-          else if (!routeErr) { routeErr = err; events.push([t, 'экспедиция не вышла: ' + err]); }
+      // ИГРОК: каждый корабль флота, стоящий дома без рейса, раз в час берёт задание (очередь — needPick).
+      for (const s of fleet) {
+        if (s.route && s.route.target !== want && s.route.target !== 'line' && !s.route.stop) Routes.stop(s, now);   // постоянный маршрут не снимаем
+        if (!s.route && s.landed && s.star === gstar.id && s.planet === p.index && t % 6 === 1) {   // раз в час
+          const err = Routes.start(tbl, s, col, want, null, now, routeEnv);
+          if (err && !routeErr) { routeErr = err; events.push([t, 'авторейс не начат: ' + err]); }
         }
       }
+      Routes.tick(tbl, fleet, now, routeEnv);
+      shipAt = ship.route ? 'route' : null;
     }
+    // СНАБЖЕНЦЫ (ТЗ §8.31) с 2026-12-07 решает сама очередь заданий (Routes, supplyJob): основание
+    // за критическим сырьём и обмен. Прежний блок «игрока» (--sub) удалён вместе со старой механикой.
     if (!ship.route) {
       // ── КОРАБЛЬ. Ship.advance — настоящий код: ест пищу, снимает добычу с гекса (100 водорода
       // за съём, лимит один гекс на планету за такт), останавливается на пище, топливе и трюме.
@@ -299,6 +296,12 @@ function simulate(world, ticks, opts = {}) {
         + Colony.live(col).reduce((a2, b) => a2 + (COL_BUILDING[b.kind].upkeep === 'e' ? COL_BUILDING[b.kind].up || 0 : 0), 0);
       if (((ship.cargo || {}).hydrogen || 0) < Ship.HARVEST_H2 * 2 && Colony.inGroup(col, 'e') > colH2Need * 2)
         Ship.load(tbl, ship, col, 'hydrogen', Ship.HARVEST_H2 * 5);
+      // ИГРОК: буры шахтёра (2026-12-07) — держит в трюме запас на сутки съёмов, берёт со склада колонии.
+      for (const t of new Set(Ship.miners(ship))) {
+        const dk = Ship.drillKey(t), have = (ship.cargo || {})[dk] || 0, want = COL.DAY_TICKS - have;
+        const can = Math.min(Math.max(0, want), Math.floor((col.comp || {})[dk] || 0));
+        if (can > 0) { col.comp[dk] -= can; ship.cargo = ship.cargo || {}; ship.cargo[dk] = have + can; }
+      }
 
     }
 
@@ -317,7 +320,7 @@ function simulate(world, ticks, opts = {}) {
     if (ship.route && ship.route.trips > routeTrips) {
       routeTrips = ship.route.trips;
       if (routeTrips <= 3 || routeTrips % 10 === 0) events.push([t, 'авторейс #' + routeTrips + ' с ' + ship.route.last.from + ': '
-        + Math.round(ship.route.last.brought) + ' (' + G.ROUTE_TARGETS[ship.route.target].unit + ')']);
+        + Math.round(ship.route.last.brought || 0) + ' (' + ((G.ROUTE_TARGETS[ship.route.target] || {}).unit || ship.route.target) + ')']);
     }
     const uniqWas = col.uniq, deadWas = col.buildings.filter(b => b.dead).length;
     const foodWas = col.food, cryptoWas = col.crypto;
@@ -364,7 +367,7 @@ function simulate(world, ticks, opts = {}) {
       alive: Colony.live(col).length, powered: col.powered !== false, shipAt,
       hold: Math.round(Ship.cargoUsed(ship)), cap: Math.round(sum.cap), usedCap: Math.round(sum.used) });
   }
-  return { col, ship, shipSt, events, hist, auto, routeTrips, miles, subs, surfOf };
+  return { col, ship, ship2, shipSt, events, hist, auto, routeTrips, miles, subs, surfOf, more: fleet.filter(s => s !== ship && s !== ship2) };
 }
 
 const fmtT = t => { const m = t * 10, d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60); return String(d).padStart(2) + 'д ' + String(h).padStart(2) + 'ч'; };
@@ -390,12 +393,20 @@ if ((argv.find(x => x.startsWith('--tox=')) || '').split('=')[1] === 'old') {
 // иначе любая твёрдая.
 // ВЫЖИЛА — к концу прогона рабочие работают, шахты добывают, население за последние сутки не
 // убыло, и крипта либо не убывает, либо её хватит ещё на неделю при нынешнем расходе.
+// ЖИВА ЛИ КОЛОНИЯ — КРИТЕРИЙ НОВОЙ ЭКОНОМИКИ (решение пользователя 2026-12-07 «обновить критерий»).
+// Прежний (крипта на неделю, жалованье, убыль населения за последние сутки) остался от старой экономики:
+// жалованья нет, а суточная убыль — колебание, не гибель (у 7 из 10 «гибнущих» не было ни одного сноса).
+// Жива — население есть, базовые здания (купол, генератор, ферма) целы, шахты добывают и за последние
+// сутки за долги ничего не снесено.
 function survived(r) {
-  const h = r.hist, last = h[h.length - 1], prev = h[h.length - 1 - COL.DAY_TICKS] || h[0];
-  const dCrypto = last.crypto - prev.crypto;                    // за сутки
-  const why = last.paid <= 0 ? 'рабочих нет' : last.mined <= 0 ? 'добыча стоит'
-    : last.pop < prev.pop ? 'население убывает'
-    : dCrypto < -1 && last.crypto < -dCrypto * 7 ? 'крипта кончится за неделю' : null;
+  const h = r.hist, last = h[h.length - 1];
+  const has = k => Colony.live(r.col).some(b => b.kind === k);
+  const since = r.col.t - COL.DAY_TICKS;
+  const demolished = (G.__log || []).some(l => !l.sup && l.t > since && /Разобрано за долги/.test(l.text));
+  const why = r.col.pop <= 0 ? 'населения нет'
+    : !['dome', 'gen', 'farm'].every(has) ? 'нет базовых зданий: ' + ['dome', 'gen', 'farm'].filter(k => !has(k)).map(k => COL_BUILDING[k].name.toLowerCase()).join(', ')
+    : last.mined <= 0 ? 'добыча стоит'
+    : demolished ? 'сносы за долги за последние сутки' : null;
   return { ok: !why, why, last };
 }
 // ───────────────────────── СНИМОК КОЛОНИЙ (--save / --load) ─────────────────────────
@@ -410,48 +421,58 @@ function survived(r) {
 //   node tools/colony.js --survive --ticks=8640 --save     — прогнать 60 суток и сохранить дошедших
 //   node tools/colony.js --load --ticks=1440               — продолжить сохранённых ещё на 10 суток
 //   node tools/colony.js --load --ticks=1440 --save        — ...и перезаписать снимок новой точкой
-const SNAP = (() => {
-  const a = (argv.find(x => x.startsWith('--save=')) || argv.find(x => x.startsWith('--load=')) || '').split('=')[1];
-  return path.join(ROOT, a || 'tools/.colonies-port.json');
-})();
+// ВЫЖИВШИЕ (--alive, решение пользователя 2026-12-07: «по колониям выживаемости будем тестировать
+// дальше на тех, кто выжил; 13 значит не выживают, и это нормально»): в снимок идут все ЖИВЫЕ
+// колонии, а не только с космодромом; свой файл tools/.colonies-alive.json. С --load --alive
+// погибшие за продолжение из снимка выпадают.
+//   node tools/colony.js --survive --route=need --save --alive
+//   node tools/colony.js --load --alive --route=need --ticks=2880 --save
+const SNAP_ALIVE = argv.includes('--alive');
+// Откуда читать (--load=файл) и куда писать (--save=файл) — разные пути: продолжить снимок 34-х суток
+// и сохранить итог в другой файл, не затирая исходный. Без имени — общий файл по умолчанию.
+const snapArg = k => (argv.find(x => x.startsWith('--' + k + '=')) || '').split('=')[1];
+const SNAP_DEF = SNAP_ALIVE ? 'tools/.colonies-alive.json' : 'tools/.colonies-port.json';
+const SNAP_IN = path.resolve(ROOT, snapArg('load') || SNAP_DEF);
+const SNAP = path.resolve(ROOT, snapArg('save') || snapArg('load') || SNAP_DEF);
 const SNAP_ON = argv.includes('--save') || argv.some(x => x.startsWith('--save='));
 const snapshot = { made: new Date().toISOString().slice(0, 16), seed: arg('seed', 20261127), ticks: 0, colonies: [] };
 function snapAdd(w, r, alive) {
   if (!SNAP_ON) return;
-  if (!Colony.has(r.col, 'port')) return;        // успешная — та, что построила космодром
+  if (SNAP_ALIVE ? !alive : !Colony.has(r.col, 'port')) return;   // успешная — живая (--alive) или с космодромом
   const col = Object.assign({}, r.col, { log: (r.col.log || []).slice(0, 30) });   // журнал не тащим целиком
   snapshot.ticks = Math.max(snapshot.ticks, r.col.t);
-  snapshot.colonies.push({ star: w.st.id, planet: w.p.index, name: w.p.name, alive, t: r.col.t, col, ship: r.ship });
+  snapshot.colonies.push({ star: w.st.id, planet: w.p.index, name: w.p.name, alive, t: r.col.t, col, ship: r.ship, ship2: r.ship2 || null, subs: r.subs || {}, more: r.more || [] });
 }
 function snapWrite() {
   if (!SNAP_ON) return;
   fs.writeFileSync(SNAP, JSON.stringify(snapshot, null, 1));
-  console.log('\nСНИМОК: ' + snapshot.colonies.length + ' колоний с космодромом на такте '
+  console.log('\nСНИМОК: ' + snapshot.colonies.length + (SNAP_ALIVE ? ' живых колоний' : ' колоний с космодромом') + ' на такте '
     + snapshot.ticks + ' (' + (snapshot.ticks / COL.DAY_TICKS).toFixed(1) + ' сут) → ' + path.relative(ROOT, SNAP)
-    + (snapshot.colonies.length ? '\n  продолжить: node tools/colony.js --load --ticks=1440' : ''));
+    + (snapshot.colonies.length ? '\n  продолжить: node tools/colony.js --load' + (SNAP_ALIVE ? ' --alive --route=need' : '') + ' --ticks=1440' : ''));
 }
 
 // ───────────────────────── ПРОДОЛЖЕНИЕ ИЗ СНИМКА ─────────────────────────
 if (argv.includes('--load') || argv.some(x => x.startsWith('--load='))) {
-  if (!fs.existsSync(SNAP)) {
-    console.log('Снимка нет: ' + path.relative(ROOT, SNAP)
+  if (!fs.existsSync(SNAP_IN)) {
+    console.log('Снимка нет: ' + path.relative(ROOT, SNAP_IN)
       + '\nСперва сделайте его: node tools/colony.js --survive --ticks=8640 --save');
     process.exit(1);
   }
-  const snap = JSON.parse(fs.readFileSync(SNAP, 'utf8'));
+  const snap = JSON.parse(fs.readFileSync(SNAP_IN, 'utf8'));
   const gal = G.generateGalaxy(snap.seed === undefined ? 1 : 1);
-  console.log('ПРОДОЛЖЕНИЕ ИЗ СНИМКА ' + path.relative(ROOT, SNAP) + ' (' + snap.made + '): '
-    + snap.colonies.length + ' колоний с космодромом, такт ' + snap.ticks
+  console.log('ПРОДОЛЖЕНИЕ ИЗ СНИМКА ' + path.relative(ROOT, SNAP_IN) + ' (' + snap.made + '): '
+    + snap.colonies.length + (SNAP_ALIVE ? ' живых колоний' : ' колоний с космодромом') + ', такт ' + snap.ticks
     + ' (' + (snap.ticks / COL.DAY_TICKS).toFixed(1) + ' сут) + ' + TICKS + ' тактов ('
     + (TICKS / COL.DAY_TICKS).toFixed(1) + ' сут)');
   console.log('планета                 насел  раб/мест  крипта   доход  план.ед  добыча  кораблей  итог');
   const out = { made: new Date().toISOString().slice(0, 16), seed: snap.seed, ticks: 0, colonies: [] };
   for (const c of snap.colonies) {
+    G.__log.length = 0;
     const shipsWas = (G.__built || []).length;
     const st = gal.stars[c.star];
     const p = G.generateSystem(st).planets[c.planet];
     const surf = G.generateSurface(p, st);
-    const r = simulate({ st, p, surf }, TICKS, { state: { col: c.col, ship: c.ship } });
+    const r = simulate({ st, p, surf }, TICKS, { state: { col: c.col, ship: c.ship, ship2: c.ship2 || null, subs: c.subs || {}, more: c.more || [] } });
     const v = survived(r), sum = Colony.summary(r.col, surf);
     const ships = (G.__built || []).length - shipsWas;   // собрано космодромом за это продолжение
     console.log(c.name.padEnd(24) + String(r.col.pop).padStart(5)
@@ -459,9 +480,36 @@ if (argv.includes('--load') || argv.some(x => x.startsWith('--load='))) {
       + String(Math.round(sum.income)).padStart(8) + String(r.col.uniq).padStart(9)
       + String(v.last.mined).padStart(8) + String(ships).padStart(10)
       + '  ' + (v.ok ? 'ЖИВА' : 'гибнет: ' + v.why));
+    // --detail: на чём колония стоит — здания, склад по видам, батареи и пища, журнал
+    if (argv.includes('--detail')) {
+      const cnt = {}; for (const b of Colony.live(r.col)) cnt[b.kind] = (cnt[b.kind] || 0) + 1;
+      const sk = r.col.stock || {}, cm = r.col.comp || {};
+      console.log('    здания: ' + Object.keys(cnt).map(k => k + (cnt[k] > 1 ? '×' + cnt[k] : '')).join(' ')
+        + (r.col.site ? ' · строится ' + r.col.site.kind : ''));
+      console.log('    сырьё: ' + Object.keys(sk).filter(k => sk[k] > 0.5).map(k => k + ' ' + Math.round(sk[k])).join(', '));
+      console.log('    компоненты: ' + Object.keys(cm).filter(k => cm[k] > 0.5).map(k => k + ' ' + Math.round(cm[k])).join(', ')
+        + ' · энергия ' + Math.round(r.col.energy || 0));
+      const fl = (r.more || []).map(x => x.design);
+      if (fl.length) console.log('    собрано космодромом: ' + fl.join(', ') + (r.col.yard ? ' · собирается ' + r.col.yard.name : ''));
+      else if (r.col.yard) console.log('    собирается ' + r.col.yard.name);
+      if (r.col.buildGoal) console.log('    цель стройки: ' + (r.col.buildGoal === 'ship' ? 'корабль ' + r.col.shipGoal : r.col.buildGoal));
+      for (const id in r.col.lines || {}) {
+        const L = r.col.lines[id];
+        console.log('    маршрут #' + id + ': ' + L.stops.join(' → ') + ' · кругов ' + L.loops + ' · подвоз/сут ' + (L.measured ? Object.keys(L.rate).map(k => k + ' ' + Math.round(L.rate[k])).join(', ') : 'нет, прикидка ' + Object.keys(L.est || {}).map(k => k + ' ' + Math.round(L.est[k])).join(', ')));
+      }
+      for (const k in r.subs || {}) { const c2 = r.subs[k]; console.log('    вахта ' + k + ': насел ' + c2.pop + ', здания ' + Colony.live(c2).map(b => b.kind).join(' ') + ', склад ' + Object.keys(c2.stock).filter(x => c2.stock[x] > 0.5).map(x => x + ' ' + Math.round(c2.stock[x])).join(', ') + (c2.grown ? ' · КОЛОНИЯ с такта ' + c2.grown : c2.growWhy ? ' · ' + c2.growWhy : '') + (c2.buildGoal ? ' · цель ' + c2.buildGoal : '') + ((c2.log || [])[0] ? ' · ' + c2.log[0].text : '')); }
+      const seen = new Set();
+      const notes = (r.col.log || []).filter(l => !/Авторейс #|выгрузил|Заправка|Нет жилья|Авторейс: /.test(l.text))
+        .filter(l => { const k = l.text.replace(/[0-9]+/g, '#'); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 6);
+      for (const l of notes) console.log('    такт ' + l.t + '  ' + l.text);
+      // --notes=ШАБЛОН — все записи журнала колонии по шаблону (разбор, например --notes=Маршрут)
+      const NRE = (argv.find(x => x.startsWith('--notes=')) || '').slice(8);
+      if (NRE) for (const l of G.__log.filter(l => new RegExp(NRE).test(l.text))) console.log('      · такт ' + l.t + (l.sup ? '  [вахта] ' : '  ') + l.text);
+    }
     out.ticks = Math.max(out.ticks, r.col.t);
+    if (SNAP_ALIVE && !v.ok) continue;            // погибшая выпадает из снимка выживших
     out.colonies.push({ star: c.star, planet: c.planet, name: c.name, alive: v.ok, t: r.col.t,
-      col: Object.assign({}, r.col, { log: (r.col.log || []).slice(0, 30) }), ship: r.ship });
+      col: Object.assign({}, r.col, { log: (r.col.log || []).slice(0, 30) }), ship: r.ship, ship2: r.ship2 || null, subs: r.subs || {}, more: r.more || [] });
   }
   if (SNAP_ON) {
     fs.writeFileSync(SNAP, JSON.stringify(out, null, 1));
@@ -475,22 +523,43 @@ if (argv.includes('--survive')) {
   const gal = G.generateGalaxy(1);
   const rnd = G.mulberry32(arg('seed', 20261127));
   const pool = gal.stars.filter(s => s.zone === 1);
-  const N = arg('n', 20), picks = [];
+  // ПОСЕВ — ТОЛЬКО ПРИГОДНЫЕ МИРЫ (решение пользователя 2026-12-07: «засев только в мирах, где есть
+  // жизнь в системе и есть осмирид в системе старта; в других случаях после проверки засев не
+  // делаем»; «20 много для тестов… 5 чтоб просто проверить алгоритмы»). По умолчанию — 5 колоний.
+  const N = arg('n', 5), picks = [];
+  let skipped = 0;
+  const hasOsmirid = (s, sys) => sys.planets.some(pl => G.PLANET_TYPES[pl.type].landable
+    && G.generateSurface(pl, s).hexes.some(h => (h.res.osmirid || 0) > 0));
   while (picks.length < N && pool.length) {
     const s = pool.splice(Math.floor(rnd() * pool.length), 1)[0];
     const sys = G.generateSystem(s);
     const solid = x => G.PLANET_TYPES[x.type].landable && !G.PLANET_TYPES[x.type].lowOrbit;
-    const pl = sys.planets.find(x => x.habitable && solid(x) && x.life !== 'none')
-      || sys.planets.find(x => x.habitable && solid(x)) || sys.planets.find(solid);
-    if (pl) picks.push({ st: s, p: pl });
+    const pl = sys.planets.find(x => x.habitable && solid(x) && x.life !== 'none');
+    if (!pl || !hasOsmirid(s, sys)) { skipped++; continue; }
+    picks.push({ st: s, p: pl });
   }
+  console.log('отбор: пропущено ' + skipped + ' систем без жизни или без осмирида');
   console.log('ПОСЕВ: ' + picks.length + ' колоний на периферии (зона 1), ' + TICKS + ' тактов, '
     + (ROUTE_ARG ? 'авторейсы «' + ROUTE_ARG + '»' : 'без рейсов') + ', seed ' + arg('seed', 20261127));
   console.log('планета                 звезда   жизнь     итог      насел  раб    крипта  план.ед  добыча  рейсов  токс(база+гексы−очист)  K    причина');
   let ok = 0; const toxAll = [], portRows = [];
+  const details = [];
   for (const w of picks) {
+    G.__log.length = 0;
     const r = simulate({ st: w.st, p: w.p, surf: G.generateSurface(w.p, w.st) }, TICKS, { startKit: true });
     const v = survived(r);
+    // --detail: причина гибели по колонии — первые сносы (чего не хватило), склад, рейсы к соседям.
+    if (argv.includes('--detail')) {
+      const dem = G.__log.filter(l => !l.sup && /Разобрано за долги/.test(l.text));
+      const why = [...new Set(dem.map(l => (l.text.match(/не хватило: ([^)]*)/) || [, '?'])[1]))].slice(0, 3).join(' | ');
+      const crit = G.__log.filter(l => /не собран/.test(l.text)).map(l => l.text.replace(/.*не собран: /, '')).map(t => t.replace(/[0-9 %]+/g, '#'));
+      const critTop = Object.entries(crit.reduce((a, k) => (a[k] = (a[k] || 0) + 1, a), {})).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, n]) => k + ' ×' + n).join('; ');
+      const sk = r.col.stock;
+      details.push(w.p.name.padEnd(22) + (v.ok ? 'ЖИВА ' : 'гибнет') + ' первый снос: ' + (dem[0] ? (dem[0].t / COL.DAY_TICKS).toFixed(1) + ' сут' : '—')
+        + ' · не хватило: ' + (why || '—') + '\n      рейсов к соседям ' + JSON.stringify(r.col.critTrips || {}) + ' · дальний не собран: ' + (critTop || '—')
+        + '\n      склад: осм ' + Math.round(sk.osmirid || 0) + ' крио ' + Math.round(sk.cryo || 0) + ' био ' + Math.round(sk.biomass || 0) + ' H2 ' + Math.round(sk.hydrogen || 0) + ' вода ' + Math.round(sk.water || 0) + ' рег ' + Math.round(sk.regolith || 0)
+        + ' · буры ' + Math.round((r.col.comp || {}).equip1 || 0) + ' · здания: ' + Colony.live(r.col).map(b => b.kind).join(','));
+    }
     if (v.ok) ok++;
     portRows.push({ name: w.p.name, m: r.miles, ok: v.ok, col: r.col });
     snapAdd(w, r, v.ok);
@@ -518,6 +587,7 @@ if (argv.includes('--survive')) {
   console.log('ДОШЛИ ДО КОСМОДРОМА: ' + portRows.filter(x => x.m.port != null).length + ' из ' + portRows.length
     + STAGES.map(st => ' · ' + st[1] + ' ' + portRows.filter(x => x.m[st[0]] != null).length).join(''));
   console.log('ВЫЖИЛО: ' + ok + ' из ' + picks.length + ' = ' + Math.round(ok / picks.length * 100) + '%');
+  if (details.length) { console.log('\nПОДРОБНО (--detail):'); details.forEach(d => console.log('  ' + d)); }
   snapWrite();
   process.exit(0);
 }
@@ -643,6 +713,9 @@ console.log('  копит ' + Math.round(share * 100) + '% добычи'
   console.log('  на складе: сырьё ' + Math.round(Colony.volSum(r.col.stock)).toLocaleString('ru') + ' объёма, пища '
     + Math.round(r.col.food) + ', компоненты ' + Math.round(Colony.volSum(cm)).toLocaleString('ru') + ' объёма ('
     + Object.keys(cm).filter(k => cm[k] > 0.5).map(k => k + ' ' + Math.round(cm[k]) + ' шт. по ' + Colony.volOf(k)).join(', ') + ')');
+  // По видам: в новой экономике содержание платится КАЖДЫМ сырьём цены, и гибнут от одного вида.
+  const sk = r.col.stock || {};
+  console.log('  сырьё по видам: ' + Object.keys(sk).filter(k => sk[k] > 0.5).map(k => k + ' ' + Math.round(sk[k]).toLocaleString('ru')).join(', '));
   console.log('  майнинг-ферма 1 ур.: ' + COL.MFARM_CRYPTO + ' крипты за такт из ' + Math.round(COL.MFARM_H2) + ' водорода'
     + (ROUTE_ARG ? '; авторейсов ' + (r.routeTrips || 0) : ''));
 }
@@ -665,5 +738,5 @@ if (Object.keys(r.subs || {}).length) {
 }
 if (r.col.log.length) {
   console.log('\nПОСЛЕДНИЕ ЗАПИСИ ЖУРНАЛА КОЛОНИИ (его же видит игрок на экране):');
-  for (const l of r.col.log.slice(0, 12)) console.log('  такт ' + String(l.t).padStart(4) + '  ' + l.text);
+  for (const l of r.col.log.slice(0, +(process.env.LOGN || 12))) console.log('  такт ' + String(l.t).padStart(4) + '  ' + l.text);
 }

@@ -278,11 +278,11 @@
    "up": 70,
    "h2": 0,
    "comp": {
-    "equip": 40,
-    "struct": 700,
-    "compute": 30
+    "equip": 442,
+    "struct": 2450,
+    "compute": 111
    },
-   "compTier": 2,
+   "compTier": 1,
    "upkeepDays": 15,
    "upgrades": {
     "2": {
@@ -328,10 +328,10 @@
    "uniq": 0,
    "up": 0,
    "h2": 0,
-   "compTier": 1,
+   "compTier": 2,
    "comp": {
-    "struct": 80,
-    "equip": 80
+    "struct": 23,
+    "equip": 7
    },
    "upgrade": {
     "tier": 3,

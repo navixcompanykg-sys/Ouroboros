@@ -181,6 +181,19 @@
   function useFuel(dv) {
     if (!isFinite(ship.fuelMax)) return;
     ship.fuel = Math.max(0, ship.fuel - dv); World.setFuel(ship.fuelMax ? ship.fuel / ship.fuelMax : 0);
+    // Бак опустел — подпитка батареями из трюма, автоматом и в ручном полёте (Ship.topUp). Сменилось
+    // топливо — разгон и запас пересчитываются под него.
+    if (ship.fuel <= 0.05 * ship.fuelMax) {
+      const sh = World.active(), r = Ship.topUp(sh, 'sys');
+      if (r) {
+        World.save();
+        const keep = { x: ship.x, y: ship.y };
+        if (r === 'switched') Object.assign(ship, shipFromDesign());
+        else ship.fuel = ship.fuelMax * World.fuel();
+        Object.assign(ship, keep);
+        say('Бак долит из трюма: ' + FUEL[Ship.fuelKeyOf(sh)].name.toLowerCase());
+      }
+    }
   }
 
   // Путевая точка обхода звезды: если отрезок «корабль → цель» проходит
@@ -526,7 +539,7 @@
     ship.eco = null;
     if (ship.state === 'orbit') World.setShip(null);
     ship.state = 'warpout'; ship.planet = null; ship.target = null; ship.capturing = false;
-    ship.warp = { id, dest, dx, dy, name: to.name, p: est.p, fuelK: est.fuelK };
+    ship.warp = { id, dest, dx, dy, name: to.name, p: est.p, fuelK: est.fuelK, jumpU: est.jumpU };
     setFollow(true);
     renderCard(true);
   }
@@ -538,7 +551,7 @@
       from: from.id, to: w.id, dest: w.dest ?? null, dx: w.dx, dy: w.dy, name: w.name,
       D: Math.hypot(to.x - from.x, to.y - from.y) * UNITS_PER_KPC,   // путь, мировые ед.
       along: s.x * w.dx + s.y * w.dy,                                  // пройдено от звезды
-      v: Math.max(0, s.vx * w.dx + s.vy * w.dy), phase: 'accel', p: w.p, fuelK: w.fuelK,
+      v: Math.max(0, s.vx * w.dx + s.vy * w.dy), phase: 'accel', p: w.p, fuelK: w.fuelK, jumpU: w.jumpU || WARP_JUMP_U,
     });
     s.state = 'jumping'; World.setShip(null);
     screenFade(1, 400);
@@ -583,14 +596,16 @@
       // Разгон к звезде назначения: полная тяга по направлению на неё, до скорости света — скачок.
       const w = s.warp;
       turnTo(Math.atan2(w.dy, w.dx), dt);
-      const aw = accelAt(s.accel * w.p, Math.hypot(s.vx, s.vy)); // экономно — половина мощности
+      // «Экономно» (без скачка) не разгоняется выше своей крейсерской — дальше по инерции.
+      const cruise = w.jumpU && w.jumpU < WARP_JUMP_U && Math.hypot(s.vx, s.vy) >= w.jumpU * SHIP_LIGHT;
+      const aw = cruise ? 0 : accelAt(s.accel * (w.p || 1), Math.hypot(s.vx, s.vy));
       const hx = Math.cos(s.heading), hy = Math.sin(s.heading), kh = Math.max(0, hx * w.dx + hy * w.dy); // тяга вдоль носа
       s.vx += hx * aw * kh * dt; s.vy += hy * aw * kh * dt;
       const v = Math.hypot(s.vx, s.vy);
       if (v > s.maxSpeed) { s.vx *= s.maxSpeed / v; s.vy *= s.maxSpeed / v; }
-      useFuel(s.accel * w.p * w.fuelK * dt); // по времени тяги
+      if (!cruise) useFuel(s.accel * (w.p || 1) * w.fuelK * dt); // по времени тяги
       s.x += s.vx * dt; s.y += s.vy * dt;
-      s.thrust = true;
+      s.thrust = !cruise;
       if (Math.hypot(s.x, s.y) > sys.radius) leaveSystem();
     }
     else if (s.state === 'coast') updateCoast(dt);
