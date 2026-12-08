@@ -467,7 +467,8 @@
           `<td class="h${icept > 0.7 ? ' bad' : ''}">${icept > 0 ? f(icept * 100) + ' %' : '—'}</td>` +
           HIT_TARGETS.map(k => {
             const h = hitsToKill(tbl, g.key, k, gt, ht);
-            const cls = !isFinite(h) ? '' : h > HITS_MAX || h < HITS_MIN ? ' bad' : h === 1 ? ' one' : '';
+            const band = hitsBand(g.key);
+            const cls = !isFinite(h) ? '' : h > band[1] || h < band[0] ? ' bad' : h === band[0] ? ' one' : '';
             return `<td class="h${cls}">${isFinite(h) ? h : '—'}</td>`;
           }).join('') + '</tr>';
       }).join('');

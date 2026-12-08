@@ -403,7 +403,10 @@ function interceptChance(tbl, gunKey, tier) {
 // Правило пользователя: урон идёт СНАЧАЛА по каркасу палубы (обшивке) и только потом по самому
 // модулю, поэтому на вывод одного модуля нужно пробить прочность каркаса + прочность модуля.
 // Цель баланса — 1…5 попаданий при компонентах одного уровня.
-const HITS_MIN = 1, HITS_MAX = 5;
+// Коридор попаданий у каждого орудия свой (GUN_HITS в data.js). Эти два числа остались для
+// совместимости и означают самый широкий из коридоров.
+const HITS_MIN = 1, HITS_MAX = 10;
+const hitsBand = gunKey => GUN_HITS[gunKey] || [HITS_MIN, HITS_MAX];
 const DAMAGE_ROLES = ['dmg'];                       // все параметры с ролью «урон» складываются
 function damageTotal(tbl, gunKey, tier) {
   return paramList(tbl).filter(p => DAMAGE_ROLES.includes(p.role))

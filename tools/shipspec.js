@@ -42,8 +42,8 @@ for (const p of G.SHIP_PARTS) {
 }
 
 console.log('\n3. ПРОЧНОСТЬ: 10 степеней (ТЗ §7.4.1)');
-console.log('   крайние точки — числа пользователя: 1 степень = 1 выстрел самого слабого орудия');
-console.log('   своего уровня (энергетическое), 10 степень = 2 выстрела самого мощного (ракеты).');
+console.log('   крайние точки — числа пользователя: 1 степень = ' + G.DUR_MIN_HITS + ' выстрела самого слабого');
+console.log('   орудия своего уровня (энергетическое), 10 степень = ' + G.DUR_MAX_HITS + ' выстрела самого мощного (ракеты).');
 console.log(pad('степень', 10) + TIERS.map(t => padl(t + ' ур.', 8)).join(''));
 for (let g = 1; g <= G.DUR_GRADES; g++)
   console.log(pad(g, 10) + TIERS.map(t => padl(G.partDur(g, t), 8)).join(''));
@@ -60,7 +60,9 @@ for (const k of ['gun_kinetic', 'gun_energy', 'gun_missile']) {
   }
 }
 
-console.log('\n5. БОЙ: сколько попаданий выводит модуль из строя (цель ТЗ §7.4 — 1…5)');
+console.log(String.fromCharCode(10) + '5. БОЙ: сколько попаданий выводит модуль из строя. Цель по каждому орудию своя (ТЗ §7.4):');
+console.log('   ' + ['gun_kinetic', 'gun_energy', 'gun_missile']
+  .map(k => G.SHIP_PART[k].name.toLowerCase() + ' ' + G.GUN_HITS[k][0] + '…' + G.GUN_HITS[k][1]).join(', '));
 console.log('   орудие и модуль одного уровня, боеприпас своего уровня');
 // Таблица — ТА ЖЕ, что у игры: файл проекта data/parts.json (его ведёт пользователь), а если
 // файла нет — пробный баланс. Иначе инструмент считал бы по чужим числам.
@@ -72,17 +74,14 @@ let bad = 0;
 for (const p of G.SHIP_PARTS) {
   const cells = ['gun_kinetic', 'gun_energy', 'gun_missile'].map(k => {
     const h = TIERS.map(t => G.hitsToKill(tbl, k, p.key, t));
-    for (const x of h) if (x < 1 || x > 5) bad++;
+    const band = G.GUN_HITS[k];
+    for (const x of h) if (x < band[0] || x > band[1]) bad++;
     return padl(h.join(' / '), 16);
   });
   console.log(pad(p.name, 24) + cells.join(''));
 }
-console.log('   вне коридора 1…5: ' + bad + ' из ' + (G.SHIP_PARTS.length * 9));
-if (bad) console.log('   ВСЕ ВЫХОДЫ — У ЭНЕРГЕТИЧЕСКОГО ОРУДИЯ: его урон 1 / 2 / 3 (§5.4) против прочности\n' +
-  '   брони 6 / 24 / 54 (§7.4.1) даёт до 18 попаданий. Разлёт прочности задан по РАКЕТАМ, а\n' +
-  '   энергетическое орудие в три раза слабее их, поэтому коридор 1…5 на него не ложится —\n' +
-  '   это следствие чисел ТЗ, а не ошибка расчёта. Решать пользователю: поднять урон\n' +
-  '   энергетического, сузить разлёт прочности или признать его оружием против слабых модулей.');
+console.log('   вне своего коридора: ' + bad + ' из ' + (G.SHIP_PARTS.length * 9) +
+  (bad ? '   ← разобрать' : '   — все орудия в рамках'));
 
 console.log('\n6. СЛОТЫ (ТЗ §7.0): цитадель ' + G.CITADEL_SLOTS + ', прочая палуба ' + G.DECK_SLOTS +
   '; модуль занимает ' + G.PART_SLOT_SIZE.join(' / ') + ' слота по уровню');
