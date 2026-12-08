@@ -66,7 +66,9 @@ const COL = {
   UPKEEP_SHARE: 0.1,     // доля цены здания, уходящая на содержание за сутки
   GRACE: 3,              // трое суток подряд без оплаты → здание разбирают
 
-  BUILD_TICKS: 6,        // здание 1 уровня строится реальный час
+  // ЗДАНИЕ СТРОИТСЯ ОДИН ТАКТ (решение пользователя 2026-12-09: «время постройки сделай такт»).
+  // Было 6 тактов — реальный час. Терраформирование со своим buildTicks этого не касается.
+  BUILD_TICKS: 1,
   // ТЕРРАФОРМИРОВАНИЕ (решение пользователя: «делает планету по условиям пригодной для жизни и делает на
   // ней посев жизни»). Пока здание стоит, условия планеты = норма расы колонии (все множители 1), а на
   // гексах, где биомассы меньше, чем в среднем на живой скалистой планете, она досевается до среднего
@@ -1106,16 +1108,25 @@ const Colony = (() => {
       col.prevStock = Object.assign({}, col.stock);
     }
     // 2. стройка
-    if (col.site && --col.site.left <= 0) {
-      if (col.site.upgrade) {                                     // улучшение стоящего здания
-        const b = live(col).find(x => x.kind === col.site.kind && x.q === col.site.q && x.r === col.site.r);
+    // Строек может идти несколько разом (buildSlots): шагаем по всем и закрываем готовые.
+    const S = sites(col);
+    for (let i = S.length - 1; i >= 0; i--) {
+      const st = S[i];
+      if (--st.left > 0) continue;
+      if (st.upgrade) {                                           // улучшение стоящего здания
+        const b = live(col).find(x => x.kind === st.kind && x.q === st.q && x.r === st.r);
         if (b) { b.lvl++; note(col, 'Улучшено: ' + COL_BUILDING[b.kind].name + ' — уровень ' + b.lvl); }
       } else {
-        col.buildings.push({ kind: col.site.kind, q: col.site.q, r: col.site.r, lvl: 1, missed: 0 });
-        note(col, 'Готово: ' + COL_BUILDING[col.site.kind].name);
+        col.buildings.push({ kind: st.kind, q: st.q, r: st.r, lvl: 1, missed: 0 });
+        note(col, 'Готово: ' + COL_BUILDING[st.kind].name);
       }
-      col.site = null;
+      S.splice(i, 1);
     }
+    col.site = S[0] || null;
+
+    // Колонисты сходят с корабля колонии, как только построено жильё (ТЗ §8.35). У колонии игрока
+    // своего корабля нет — там высаживает сам игрок кнопкой.
+    if (col.ship) landPax(col, col.ship);
 
     // 2б. космодром: корабль собирается своё время, по готовности встаёт на этой же планете
     if (col.yard && --col.yard.left <= 0) {
@@ -1234,7 +1245,16 @@ const Colony = (() => {
   function advance(col, surf, now) {
     const target = tickAt(now);
     let n = Math.min(Math.max(0, target - col.t), 4032);
-    while (n-- > 0) { autoStep(col, surf, null); step(col, surf); }   // автостройка — если включена
+    // ЗА ТАКТ АВТОСТРОЙКА ЗАНИМАЕТ ВСЕ СВОБОДНЫЕ МЕСТА (решение пользователя 2026-12-09: «NPC может
+    // за такт поставить сразу все нужные здания и заселить колонию»). autoStep начинает ОДНУ стройку
+    // за вызов, поэтому зовём его, пока он что-то начинает и пока есть свободные руки.
+    // КОРАБЛЬ КОЛОНИИ (col.ship) — у колоний NPC он есть так же, как у игрока: с него берут сырьё
+    // на стройку и с него же сходят колонисты. У колонии игрока его нет: там корабль ведёт игрок.
+    while (n-- > 0) {
+      const sh = col.ship || null;
+      for (let k = 0; k < 24 && autoStep(col, surf, sh); k++) { /* пока есть что и кем строить */ }
+      step(col, surf);
+    }
     col.t = target;
     return col;
   }
@@ -1267,13 +1287,33 @@ const Colony = (() => {
   // с гекса любой планеты системы (решение пользователя: «для этого есть корабль который может
   // добывать ресурс и привозить на планету»). Это и есть первая задача игрока после высадки.
   const START_KIT_STOCK = { regolith: 6000, water: 10000, biomass: 8000, hydrogen: 900, cryo: 250, osmirid: 150 };
-  function startKit(col, surf) {
+  // opts.buildings === false — выдать ТОЛЬКО ЗАПАС, ничего не строя (решение пользователя 2026-12-09:
+  // «только сырьё, всё находится на корабле, всё игрок строит сам»). Ни игрок, ни колония NPC
+  // построек больше не получают — обе поднимаются пустыми.
+  function startKit(col, surf, opts) {
+    const withB = !(opts && opts.buildings === false);
     const taken = new Set(col.buildings.map(b => b.q + ',' + b.r));
     // Ставим у центра карты: там же, где обычно садится корабль.
     const spots = surf.hexes.slice().sort((a, b) =>
       (Math.abs(a.q) + Math.abs(a.r) + Math.abs(a.q + a.r)) - (Math.abs(b.q) + Math.abs(b.r) + Math.abs(b.q + b.r)));
-    for (const kind of START_KIT) {
-      const h = spots.find(x => !taken.has(x.q + ',' + x.r));
+    for (const kind of (withB ? START_KIT : [])) {
+      const B = COL_BUILDING[kind];
+      // ДОБЫВАЮЩЕЕ ЗДАНИЕ СТАВИМ ТУДА, ГДЕ ЕМУ ЕСТЬ ЧТО КОПАТЬ (2026-12-09). Раньше набор брал
+      // ближайший свободный гекс подряд, и наземная шахта садилась на водный гекс, где её группа
+      // не добывается вовсе: здание стояло, ело энергию и содержание и не давало ничего.
+      // Среди подходящих берём самый богатый, при равенстве — ближний к центру (spots уже так
+      // отсортирован, поэтому сравнение нестрогое).
+      let h = null;
+      if (B.group) {
+        let best = 0;
+        for (const x of spots) {
+          if (taken.has(x.q + ',' + x.r)) continue;
+          const o = mineOutput(x, kind, 1);
+          let sum = 0; for (const k in o) sum += o[k];
+          if (sum > best) { best = sum; h = x; }
+        }
+      }
+      if (!h) h = spots.find(x => !taken.has(x.q + ',' + x.r));
       if (!h) break;
       taken.add(h.q + ',' + h.r);
       col.buildings.push({ kind, q: h.q, r: h.r, lvl: 1, missed: 0 });
@@ -1287,8 +1327,9 @@ const Colony = (() => {
       const o = mineOutput(h, b.kind, b.lvl);
       for (const k in o) col.minedNow[k] = (col.minedNow[k] || 0) + o[k];
     }
-    note(col, 'Стартовый набор: купол, генератор, ферма, шахта и два культиватора, ' +
-      'сырьё на трое суток. Криолёд и осмирид здесь не добываются — их возит корабль');
+    note(col, withB
+      ? 'Стартовый набор: купол, генератор, ферма, шахта и два культиватора, сырьё на трое суток'
+      : 'Высадка: сырьё на трое суток. Стройте сами — ни одного здания здесь ещё нет');
   }
 
   // ---------- стройка по приказу игрока ----------
@@ -1310,7 +1351,7 @@ const Colony = (() => {
       o.sum += c; o.max = Math.max(o.max, c);
     };
     live(col).forEach(at);
-    if (col.site && !col.site.upgrade) at(col.site);
+    for (const st of sites(col)) if (!st.upgrade) at(st);
     const extra = Object.values(per).reduce((a, o) => a + Math.max(0, o.sum - 1), 0);   // секций сверх первой
     const clean = live(col).filter(b => b.kind === 'eco').length;
     const env = envOf(col, surf);
@@ -1525,9 +1566,9 @@ const Colony = (() => {
   }
   // Занято секций гекса (стройка тоже считается).
   const hexCells = (col, hex) => live(col).reduce((a, b) => a + (b.q === hex.q && b.r === hex.r ? COL_BUILDING[b.kind].cells : 0), 0)
-    + (col.site && !col.site.upgrade && col.site.q === hex.q && col.site.r === hex.r ? COL_BUILDING[col.site.kind].cells : 0);
+    + sites(col).reduce((a, st) => a + (!st.upgrade && st.q === hex.q && st.r === hex.r ? COL_BUILDING[st.kind].cells : 0), 0);
   const hexBusy = (col, hex) => live(col).filter(b => b.q === hex.q && b.r === hex.r).length
-    + (col.site && col.site.q === hex.q && col.site.r === hex.r ? 1 : 0);
+    + sites(col).reduce((a, st) => a + (st.q === hex.q && st.r === hex.r ? 1 : 0), 0);
 
   // ---------- АВТОСТРОЙКА ----------
   // Решение пользователя: «научить колонию развиваться — строить новые здания и шахты, наращивать
@@ -1545,7 +1586,16 @@ const Colony = (() => {
   // Место: шахты — на лучший по ценности гекс своей группы, где такой шахты ещё нет; прочее —
   // на пустой гекс, где меньше ресурсов. Свободного гекса нет — на гекс с другим зданием, но это
   // портит экологию, поэтому сначала всегда пустые.
-  const AUTO_PLAN = ['mine_e', 'mine_s', 'mine_c', 'prod', 'farm', 'mfarm', 'dome', 'gen', 'mine_b'];
+  // ПОРЯДОК БАЗОВОГО НАБОРА: ЭНЕРГИЯ → ПИЩА → ЖИЛЬЁ, и только потом добыча (2026-12-09).
+  // Раньше порядок начинался с шахт, а купол стоял седьмым — это работало, пока колония получала
+  // готовый стартовый набор (купол, генератор, ферма). С 2026-12-09 колония поднимается ПУСТОЙ, и
+  // прежний порядок убивал её за сутки: пока строились шахты, жители проедали привезённую пищу
+  // (вахта без купола ест 1 за такт на человека), а построенный позже купол вымирал в первый же
+  // такт — купола едят КОМПОНЕНТ пищи, который делает только ферма.
+  //   генератор — без энергии не работает ничего, в том числе ферма;
+  //   ферма     — делает пищу куполов из реголита и воды, которые привезены;
+  //   купол     — жильё; до него жители живут вахтой на привезённой пище.
+  const AUTO_PLAN = ['gen', 'farm', 'dome', 'mine_e', 'mine_s', 'mine_c', 'prod', 'mfarm', 'mine_b'];
   // Гексы для шахты группы g (шахта 'mine_' + g) по ценности: энергетическая — по водороду, прочие —
   // по всему, что шахта там берёт (её местность — море или суша, COL_MINES).
   function hexRank(surf, group) {
@@ -1893,7 +1943,14 @@ const Colony = (() => {
     for (const k in mix) if (isRawKey(k) && P[k] != null) P[k] = Math.max(0, P[k] - mix[k] * n);
   }
   // Свободное для стройки: пулы стройки и торговли (верхние очереди не трогаем).
-  const freeForBuild = (col, k) => { const p = (col.queues || allocate(col)).pool; return ((p.build || {})[k] || 0) + ((p.trade || {})[k] || 0); };
+  // СЫРЬЁ НА СТРОЙКУ — И СО СКЛАДА, И ИЗ ТРЮМА КОРАБЛЯ КОЛОНИИ (2026-12-09). Раньше считался только
+  // склад, а с новым стартом весь запас лежит в трюме: автостройка видела пустые закрома и не
+  // начинала ничего. Ручная стройка берёт из трюма давно (build/canBuild), теперь и автомат.
+  const freeForBuild = (col, k) => {
+    const p = (col.queues || allocate(col)).pool;
+    const hold = col.ship && col.ship.cargo ? (col.ship.cargo[k] || 0) : 0;
+    return ((p.build || {})[k] || 0) + ((p.trade || {})[k] || 0) + hold;
+  };
   // НУЖДЫ КОЛОНИИ — НЕДОСТАЧА ОЧЕРЕДЕЙ (2026-12-07): по каждой очереди сверху вниз — что ей нужно
   // держать минус что лежит в её пуле. Корабли закрывают недостачу (raw); недостача трёх верхних
   // очередей (содержание, буры и энергоносители, запас содержания) — нужда ВЫЖИВАНИЯ и безопасности
@@ -1956,7 +2013,7 @@ const Colony = (() => {
   // вахте нет (осмирид), просит у базы (col.growNeed → subAsk). Рабочих на новые места везёт маршрут.
   const GROW_DAYS = 5;   // ДОПУЩЕНИЕ: запас содержания набора, с которым вахта решается расти
   function growKit(col, surf) {
-    const kit = [], has = k => col.buildings.some(b => !b.dead && b.kind === k) || (col.site && col.site.kind === k);
+    const kit = [], has = k => col.buildings.some(b => !b.dead && b.kind === k) || sites(col).some(st => st.kind === k);
     const water = ['mine_b', 'mine_e'].map(kind => {
       const h = surf.hexes.filter(x => (mineOutput(x, kind, 1).water || 0) > 0 && hexCells(col, x) + COL_BUILDING[kind].cells <= HEX_CELLS)
         .sort((a, b) => (mineOutput(b, kind, 1).water || 0) - (mineOutput(a, kind, 1).water || 0))[0];
@@ -2011,7 +2068,9 @@ const Colony = (() => {
       return null;
     }
     if (!col.growing) { col.growing = true; note(col, 'Вахта начала расти: набор колонии оплачен своим складом, рабочих везёт база'); }
-    if (col.site) return null;
+    // Площадок столько же, сколько у игрока (buildSlots): свободные жители. Раньше стояло
+    // «идёт стройка — стой», и колония ставила по зданию за раз.
+    if (sites(col).length >= buildSlots(col, surf, null)) return null;
     // КУПОЛ — ПОСЛЕДНИМ И С ЗАПАСОМ (проба 2026-12-08, Вела-275 d): воды на складе не было, купол ел
     // «часть набора» и терял жителя каждый такт. Перед куполом — вода на GROW_DAYS суток и пища на сутки
     // (вода с базы, если своя шахта ещё не накопала; ферма начнёт кормить, когда купол заселён).
@@ -2025,7 +2084,7 @@ const Colony = (() => {
         return null;
       }
     }
-    const err = build(col, kit[0].kind, kit[0].hex, false, null);
+    const err = build(col, kit[0].kind, kit[0].hex, false, col.ship || null, surf);
     col.growWhy = err ? 'набор не встал: ' + COL_BUILDING[kit[0].kind].name + ' — ' + err : 'строит набор колонии: ' + COL_BUILDING[kit[0].kind].name;
     return null;
   }
@@ -2040,8 +2099,27 @@ const Colony = (() => {
     // любая колония, из СВОЕГО склада — корабли базы забирают только нужное им (Routes, l-go). Роль
     // 'supply' остаётся: базу по-прежнему возят провизию и рабочих, пока вахта не кормит себя сама.
     if (col.role === 'supply' && !col.grown) return growStep(col, surf);
+    // РАЗВЁРТЫВАНИЕ ЛАГЕРЯ (2026-12-09, слова пользователя: «NPC может за такт поставить сразу все
+    // нужные здания и заселить колонию»). Колония только села: зданий нет, жителей нет, весь запас в
+    // трюме её корабля. Обычная логика тут буксует — она хочет «рабочих», ставит купол, колонисты
+    // сходят в него и в тот же такт вымирают: купола едят КОМПОНЕНТ пищи, а его делает только ферма.
+    // Поэтому первым тактом разворачиваем весь набор выживания разом и выгружаем трюм на склад:
+    // генератор даёт энергию, ферма делает пищу, купол принимает людей — и всё это за один такт.
+    if (col.ship && !col.buildings.length && !sites(col).length) {
+      if (typeof Ship !== 'undefined' && Ship.unload) Ship.unload(col.ship, col);
+      const spots = surf.hexes.slice().sort((x, y) =>
+        (Math.abs(x.q) + Math.abs(x.r) + Math.abs(x.q + x.r)) - (Math.abs(y.q) + Math.abs(y.r) + Math.abs(y.q + y.r)));
+      let put = 0;
+      for (const kind of ['gen', 'farm', 'dome']) {
+        const h = spots.find(x => !canBuild(col, kind, x, false, col.ship, surf));
+        if (h && !build(col, kind, h, false, col.ship, surf)) put++;
+      }
+      if (put) { note(col, 'Лагерь развёрнут: ' + put + ' здания из трюма'); return { kind: 'camp', hex: null, why: 'высадка' }; }
+    }
     col.order = autoOrder(col, surf);
-    if (col.site) return null;
+    // Площадок столько же, сколько у игрока (buildSlots): свободные жители. Раньше стояло
+    // «идёт стройка — стой», и колония ставила по зданию за раз.
+    if (sites(col).length >= buildSlots(col, surf, null)) return null;
     const L = live(col);
     const jobs = L.filter(b => works(b)).length;
     const hexAt = (q, r) => surf.hexes.find(h => h.q === q && h.r === r);
@@ -2197,7 +2275,12 @@ const Colony = (() => {
       else { const m = mineFor(['hydrogen', 'water'], 'энергия: нет сырья на батареи'); if (m) goal = m; }
     }
     // 2. выживание — базовый набор
-    for (const k of ['dome', 'gen', 'farm']) if (!have(k)) want(k, 'выживание: нет «' + COL_BUILDING[k].name + '»');
+    // ПОРЯДОК ВАЖЕН: ЭНЕРГИЯ → ПИЩА → ЖИЛЬЁ (2026-12-09). Раньше стояло dome, gen, farm — это
+    // работало, пока колония получала готовый стартовый набор. С 2026-12-09 она поднимается ПУСТОЙ,
+    // и купол, построенный раньше фермы, вымирал в первый же такт: купола едят КОМПОНЕНТ пищи,
+    // который делает только ферма, а привезённая пища идёт жителям вахты, не куполам. Проверка —
+    // node tools/npc.js: при старом порядке все 12 колоний гибли за сутки, по 168 похорон за 14 суток.
+    for (const k of ['gen', 'farm', 'dome']) if (!have(k)) want(k, 'выживание: нет «' + COL_BUILDING[k].name + '»');
     // 3. пища
     if (!goal && have('farm') && D && D.part + D.starve > 0 && D.farm.made >= D.farm.ops - 1) want('farm', 'пища: купола недоедают');
     // 3б. ОЧИСТНЫЕ — ВЫЖИВАНИЕ, ЕСЛИ ТОКСИЧНОСТЬ ГУБИТ НАСЕЛЕНИЕ (2026-12-07): рост сытого купола
@@ -2321,9 +2404,13 @@ const Colony = (() => {
       if (h) goal = { kind: 'dome', hex: h, why: 'рабочие для «' + COL_BUILDING[goal.kind].name + '»' };
       col.buildGoal = goal.kind;
     } else if (COL_BUILDING[goal.kind].work && !workersFree) return null;   // жильё есть — ждём роста населения
+    // ОДНОВРЕМЕННО — НЕ БОЛЬШЕ ОДНОГО ЗДАНИЯ КАЖДОГО ВИДА (2026-12-09). Площадок теперь много, и
+    // автомат, которому нужны «рабочие для генератора», ставил три купола подряд в один такт и
+    // выгребал весь осмирид. Одного за раз довольно: следующий такт покажет, нужен ли ещё.
+    if (sites(col).some(st => st.kind === goal.kind)) return null;
     const C = (COL_BUILDING[goal.kind].cost && COL_BUILDING[goal.kind].cost.raw) || {};
     if (!Object.keys(C).every(k => freeForBuild(col, k) >= C[k])) return null;   // сырьё везут корабли (очередь стройки)
-    if (build(col, goal.kind, goal.hex, false, ship || null)) return null;
+    if (build(col, goal.kind, goal.hex, false, ship || null, surf)) return null;
     note(col, 'Автостройка: ' + COL_BUILDING[goal.kind].name + ' — ' + goal.why);
     if (goal.kind !== 'eco' && hexBusy(col, goal.hex) > 1) note(col, 'Автостройка: гекс ' + goal.hex.q + ', ' + goal.hex.r + ' уже занят — токсичность растёт');
     return goal;
@@ -2368,7 +2455,8 @@ const Colony = (() => {
     if (!B || !(B.upgrade || B.upgrades)) return 'это здание не улучшается';
     if (b.dead) return 'здание разобрано';
     if (!U || b.lvl >= (U.maxLvl || B.maxLvl || 1)) return 'уже наивысший уровень';
-    if (col.site) return 'уже идёт стройка: ' + COL_BUILDING[col.site.kind].name;
+    const S = sites(col), slots = buildSlots(col, null, null);   // улучшение ведут свои жители
+    if (S.length >= slots) return 'все свободные заняты стройкой: ' + S.length + ' из ' + slots;
     for (const m in U.comp || {}) if (((col.comp || {})[m + U.tier] || 0) < U.comp[m]) return 'мало компонентов: ' + compName(m, U.tier).toLowerCase();
     for (const k in U.raw || {}) if ((col.stock[k] || 0) < U.raw[k]) {
       const r = RAW_ALL.find(x => x.key === k);
@@ -2381,17 +2469,33 @@ const Colony = (() => {
     const U = upgradeSpec(COL_BUILDING[b.kind], b.lvl + 1);
     for (const m in U.comp || {}) col.comp[m + U.tier] -= U.comp[m];
     for (const k in U.raw || {}) col.stock[k] -= U.raw[k];
-    col.site = { kind: b.kind, q: b.q, r: b.r, left: COL.BUILD_TICKS, upgrade: true };
+    sites(col).push({ kind: b.kind, q: b.q, r: b.r, left: COL.BUILD_TICKS, upgrade: true });
+    col.site = sites(col)[0];
     note(col, 'Начато улучшение: ' + COL_BUILDING[b.kind].name + ' → уровень ' + (b.lvl + 1));
     return null;
   }
 
-  function canBuild(col, key, hex, lowOrbit, ship) {
+  // СКОЛЬКО СТРОЕК РАЗОМ (решение пользователя 2026-12-09: «число построек одновременно по числу
+  // свободного населения, включая колонистов на корабле»). Свободные — это те, кто не занят в уже
+  // работающих зданиях (freePop), плюс пассажиры стоящего тут корабля: они ещё не жители, но руки у
+  // них есть. Раньше площадка была ОДНА (col.site), и колония строилась по зданию за раз.
+  //   Старое поле col.site осталось как окно в первую стройку — его читают сохранения и экраны.
+  const sites = col => (col.sites = col.sites || (col.site ? [col.site] : []));
+  function buildSlots(col, surf, ship) {
+    const free = surf ? freePop(col, surf) : (col.pop || 0);
+    const pax = ship ? (ship.pax || 0) : 0;
+    // Пассажиры своего корабля колонии (col.ship) — тоже руки: они ещё не жители, но уже на месте.
+    const own = col.ship && col.ship !== ship ? (col.ship.pax || 0) : 0;
+    return Math.max(1, free + pax + own);
+  }
+
+  function canBuild(col, key, hex, lowOrbit, ship, surf) {
     const B = COL_BUILDING[key];
     if (!B) return 'нет такой постройки';
     if (B.todo) return 'ещё не работает — цену можно задать на странице «Расценки»';
     if (!!B.orbital !== !!lowOrbit) return B.orbital ? 'только на низкой орбите газового гиганта' : 'нужна твёрдая поверхность';
-    if (col.site) return 'уже идёт стройка: ' + COL_BUILDING[col.site.kind].name;
+    const S2 = sites(col), slots2 = buildSlots(col, surf, ship);
+    if (S2.length >= slots2) return 'все свободные заняты стройкой: ' + S2.length + ' из ' + slots2;
     if (B.unique && live(col).some(b => b.kind === key)) return 'на планете уже есть ' + B.name.toLowerCase();
     if (!hex) return 'выберите гекс';
     if (hexCells(col, hex) + B.cells > HEX_CELLS)
@@ -2433,8 +2537,8 @@ const Colony = (() => {
     return q - Math.max(0, left);
   }
 
-  function build(col, key, hex, lowOrbit, ship) {
-    const err = canBuild(col, key, hex, lowOrbit, ship); if (err) return err;
+  function build(col, key, hex, lowOrbit, ship, surf) {
+    const err = canBuild(col, key, hex, lowOrbit, ship, surf); if (err) return err;
     const B = COL_BUILDING[key];
     spendBoth(col, ship, 's', B.cost.s || 0); spendBoth(col, ship, 'c', B.cost.c || 0);
     spendBoth(col, ship, 'b', B.cost.b || 0);
@@ -2446,7 +2550,9 @@ const Colony = (() => {
     col.uniq -= B.cost.uniq || 0;
     col.comp = col.comp || {};
     for (const m in B.comp || {}) col.comp[m + (B.compTier || 1)] -= B.comp[m];
-    col.site = { kind: key, q: hex.q, r: hex.r, left: B.buildTicks || COL.BUILD_TICKS };
+    const site = { kind: key, q: hex.q, r: hex.r, left: B.buildTicks || COL.BUILD_TICKS };
+    sites(col).push(site);
+    col.site = sites(col)[0];                 // окно в первую стройку для старого кода и экранов
     note(col, 'Начата стройка: ' + B.name);
     return null;
   }
@@ -2638,6 +2744,76 @@ const Colony = (() => {
   }
 
   // ---------- сводка для интерфейса ----------
+  // ---------- ЧТО СТОИТ НА ГЕКСЕ (карточка гекса на экране планеты) ----------
+  // Карточка ничего не считает сама: всё — теми же функциями, что и такт колонии (docs/Уроки.md §3).
+  // По каждому зданию: что это, сколько добывает за такт и за сутки, сколько просит содержания,
+  // сколько ест энергии и водорода, работает оно или стоит и почему; у куполов — сколько из скольких
+  // мест заселено.
+  //   manned — здание укомплектовано (crewPlan: жизненный минимум бесплатно, рост по доходу);
+  //   b.off  — энергии в этот такт не хватило и здание стоит (ставится в step);
+  //   b.shut — выключено игроком.
+  // ВЫСАДКА КОЛОНИСТОВ В СТОЯЩУЮ КОЛОНИЮ (решение пользователя 2026-12-09: «колонисты на корабле»).
+  // Пока жилья нет, люди живут в трюме и едят корабельную пищу — на планете их просто нет, поэтому
+  // правило «Нет жилья: население −1 за такт» их не касается. Высаживаем столько, сколько влезает
+  // в свободные места куполов: высадить больше — значит убить лишних тем же правилом.
+  function landPax(col, ship) {
+    if (!col || !ship) return { err: 'колонии нет' };
+    const pax = ship.pax || 0;
+    if (pax <= 0) return { err: 'на борту нет колонистов' };
+    const free = Math.max(0, domeCap(col) - (col.pop || 0));
+    if (free <= 0) return { err: 'негде жить: постройте купол' };
+    const n = Math.min(pax, free);
+    col.pop = (col.pop || 0) + n; ship.pax = pax - n;
+    note(col, 'Высажено колонистов: ' + n + (ship.pax > 0 ? ', на борту осталось ' + ship.pax : ''));
+    return { n, left: ship.pax };
+  }
+
+  function hexInfo(col, surf, q, r) {
+    if (!col) return [];
+    const here = live(col).filter(b => b.q === q && b.r === r);
+    if (!here.length) return [];
+    // Кто укомплектован — тот же порядок и та же граница, что в такте.
+    const need = live(col).filter(b => works(b)).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
+    const crew = crewPlan(col, need, surf);
+    const manned = new Set(crew.order.slice(0, crew.manned));
+    // Заселённость куполов: domeLoad раскладывает жителей по вместимостям, от большей к меньшей.
+    const domes = live(col).filter(b => b.kind === 'dome')
+      .sort((a, b) => COL.DOME_CAP * b.lvl - COL.DOME_CAP * a.lvl);
+    const load = domeLoad(col);
+    const domeAt = new Map(domes.map((b, i) => [b, load[i] || { cap: COL.DOME_CAP * b.lvl, n: 0 }]));
+    const hex = surf && surf.hexes.find(h => h.q === q && h.r === r);
+    const rawName = k => { const R = RAW_ALL.find(x => x.key === k); return R ? R.name : k; };
+
+    return here.map(b => {
+      const B = COL_BUILDING[b.kind];
+      const on = !B.work || manned.has(b);
+      const why = b.shut ? 'выключено вами'
+        : !on ? 'некому работать'
+        : b.off ? 'не хватило энергии'
+        : B.todo ? 'ещё не работает'
+        : null;
+      // Добыча — только у добывающих и только когда здание реально работает.
+      const mine = (B.group && hex && on && !b.off && !b.shut) ? mineOutput(hex, b.kind, b.lvl) : {};
+      // Содержание: сырьё — за сутки (COL.UPKEEP_SHARE от цены), компоненты — за час, приводим к суткам.
+      const U = upkeepOf(B, b), cu = compUpkeep(B, b, col);
+      const upkeep = [];
+      for (const k in U.raw) upkeep.push({ name: rawName(k), day: U.raw[k] });
+      if (cu && cu.comp) for (const m in cu.comp) upkeep.push({ name: compName(m, cu.tier), day: cu.comp[m] * 24 });
+      if (cu && cu.multi) for (const key in cu.multi) {
+        const [m, t] = key.split('@');
+        upkeep.push({ name: compName(m, +t), day: cu.multi[key] * 24 });
+      }
+      return {
+        kind: b.kind, name: B.name, lvl: b.lvl, q, r, desc: B.desc || '', miner: !!B.group,
+        working: !why, why,
+        mine, dayK: COL.DAY_TICKS,          // добыча за сутки = за такт × dayK
+        h2: h2Of(b), en: enOf(b, col),      // за такт
+        upkeep,
+        dome: b.kind === 'dome' ? domeAt.get(b) : null,
+      };
+    });
+  }
+
   function summary(col, surf) {
     terraSurf(surf, col);
     const L = live(col);
@@ -2667,7 +2843,8 @@ const Colony = (() => {
       meal: { 1: (col.comp || {}).food1 || 0, 2: (col.comp || {}).food2 || 0, 3: (col.comp || {}).food3 || 0 } };
   }
 
-  return { blank, advance, step, build, canBuild, summary, live, has, inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
+  return { blank, advance, step, build, canBuild, summary, hexInfo, landPax, live, has,
+    startStock: () => Object.assign({}, START_KIT_STOCK), inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
     shipOutput, mineOutput, tickAt, note, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste,
@@ -3213,22 +3390,20 @@ const PAX_PER_MODULE = 10;
 function foundColony(tbl, ship, gstar, planet, surf, isStart) {
   const c = Colony.blank(Date.now(), gstar.id, planet.index);
   c.floraBase = Math.round((planet.composition.find(x => x.key === 'flora') || {}).value || 0);
-  c.pop = ship.pax || 0;
+  // Стартовая колония поднимается БЕЗ ЛЮДЕЙ: жилья на планете ещё нет, колонисты остаются в трюме
+  // (решение пользователя 2026-12-09). Высадит их игрок сам, когда построит купол — Colony.landPax.
+  c.pop = isStart ? 0 : (ship.pax || 0);
   // Стартовый капитал колонии: без крипты рабочие не выходят, шахта стоит и колония мертва
   // с первой минуты. Это деньги игрока, вложенные в высадку (ТЗ §8.8).
   // Кошелёк общий на игрока (ТЗ §8.31): стартовый капитал кладётся ОДИН раз — первой колонии.
   // Иначе высадка второй колонии обнуляла бы общий баланс до CRYPTO_START.
   if (!Colony.purseFunded()) c.crypto = COL.CRYPTO_START;
-  ship.pax = 0;
+  if (!isStart) ship.pax = 0;
   // Стартовая колония строится раньше выгрузки: склад у неё уже есть под постройки набора.
-  if (isStart) Colony.startKit(c, surf);
-  Ship.unload(ship, c);
-  // Корабль выгружает всё, включая водород, — а без водорода он не может снять добычу.
-  // Возвращаем ему РОВНО СТОЛЬКО, СКОЛЬКО ОН ПРИВЁЗ (START_LOAD.hydrogen), а не весь склад.
-  // Раньше брали 3 000, то есть и свои 600, и складские 900: колония игрока оставалась с нулём
-  // водорода и без энергии с первой минуты, тогда как колония NPC начинала с запасом на шесть
-  // тактов. Решение пользователя 2026-12-09 — полное равенство старта.
-  if (isStart) Ship.load(tbl, ship, c, 'hydrogen', START_LOAD.hydrogen);
+  // ИГРОК СТРОИТ ВСЁ САМ (решение пользователя 2026-12-09): стартовая колония поднимается ПУСТОЙ —
+  // ни одного здания, и трюм НЕ выгружается: «только сырьё, всё находится на корабле». Стройка умеет
+  // брать сырьё прямо из трюма стоящего рядом корабля (canBuild/build), так что всё доступно сразу.
+  if (!isStart) Ship.unload(ship, c);
   Colony.note(c, isStart ? 'Стартовая колония: высажено ' + c.pop + ' колонистов'
     : 'Колония основана, высажено ' + c.pop + ' колонистов');
   World.putColony(gstar.id, planet.index, c);
@@ -3265,6 +3440,10 @@ function ensureStart(ship) {
   ship.seeded = true;
   ship.cargo = ship.cargo || {};
   for (const k in START_LOAD) if (k !== 'pax') Colony.add(ship.cargo, k, START_LOAD[k]);
+  // ВЕСЬ ЗАПАС КОЛОНИИ — ТОЖЕ В ТРЮМ (решение пользователя 2026-12-09): раньше он ложился прямо на
+  // склад стартовым набором, теперь игрок везёт его с собой и тратит, как сочтёт нужным.
+  const stock = Colony.startStock();
+  for (const k in stock) Colony.add(ship.cargo, k, stock[k]);
   ship.pax = START_LOAD.pax;
   World.save();
   return true;

@@ -382,3 +382,13 @@ table.tt input[type=number]:focus { outline: none; border-color: var(--accent); 
 .habbox { margin: 2px 0 8px; }
 .hab { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 1px 0; }
 .hab span { opacity: .7; }
+
+/* Здания на гексе — карточка гекса на экране планеты (ТЗ §8.21). */
+.bld { display: grid; gap: 6px; margin-bottom: 8px; }
+.bli { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: rgba(255,255,255,.03); }
+.blh { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; }
+.blh i { font-style: normal; font-size: 11px; }
+.blh i.ok { color: #3fb950; }
+.blh i.no { color: #d29922; }
+.blf { color: var(--muted); font-size: 11px; margin-top: 2px; }
+.bli .rr { grid-template-columns: 1fr 44px 52px; cursor: default; }

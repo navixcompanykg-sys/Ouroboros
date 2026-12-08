@@ -38,6 +38,15 @@ for (const f of ['js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/surface.js',
 // ---------- МИР ----------
 // World настоящий (js/world.js): хранилище в памяти, галактика из seed. Задаём только seed и
 // стартовую звезду игрока — её Npc исключает из посева.
+// Таблица компонентов и цены — те же файлы, что читает экран (js/planet-ui.js): без них вместимость
+// склада остаётся запасной (2 000 на здание), привезённое не влезает и колония голодает на ровном
+// месте. Проверка должна стоять в тех же условиях, что игра.
+const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/parts.json'), 'utf8')));
+ctx.Colony.setHoldUnit(ctx.partParam(tbl, 'cargo', 'capSolid', 1) + ctx.partParam(tbl, 'cargo', 'capGas', 1));
+ctx.Colony.setMasses(tbl);
+const pricesFile = path.join(ROOT, 'data/prices.json');
+if (fs.existsSync(pricesFile)) ctx.Colony.setPrices(JSON.parse(fs.readFileSync(pricesFile, 'utf8')));
+
 ctx.localStorage.setItem('ouro.v3', JSON.stringify({ seed: SEED }));
 const World = ctx.World;
 const gal = World.galaxy();
@@ -76,7 +85,7 @@ console.log(pad('сутки', 8) + padl('живых', 8) + padl('погибло'
 let diedAll = 0, bornAll = 0;
 for (let d = 1; d <= DAYS; d++) {
   now += DAY * TICK;
-  const r = ctx.Npc.beat({}, surfaceOf, now);
+  const r = ctx.Npc.beat(tbl, surfaceOf, now);
   diedAll += r.died; bornAll += r.born;
   const list = npcList();
   const pop = list.reduce((a, e) => a + e.col.pop, 0);

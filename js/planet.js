@@ -8,7 +8,13 @@
   const qs = new URLSearchParams(location.search);
   const gstar = World.currentStar();
   const sys = generateSystem(gstar);
-  const planet = sys.planets[Math.min(sys.planets.length - 1, Math.max(0, parseInt(qs.get('p'), 10) || 0))];
+  // Номер планеты берём из адреса (World.planetUrl всегда его ставит), а если адрес пустой —
+  // ОТТУДА, ГДЕ КОРАБЛЬ (World.ship), и только потом ноль. Иначе открытая без ?p= страница
+  // переставляла корабль на планету 0: ниже стоит World.setShip(planet.index, true).
+  const fromUrl = parseInt(qs.get('p'), 10);
+  const saved = World.ship();
+  const pi = Number.isFinite(fromUrl) ? fromUrl : (saved && saved.planet != null ? saved.planet : 0);
+  const planet = sys.planets[Math.min(sys.planets.length - 1, Math.max(0, pi || 0))];
   const surf = generateSurface(planet, gstar);
   if (!surf) { location.href = World.systemUrl(gstar.id); return; } // поверхности нет вовсе
   // У газового гиганта твёрдой поверхности нет: корабль висит на НИЗКОЙ ОРБИТЕ и черпает газ
@@ -147,6 +153,38 @@
     return rows.map(r => `<div class="rr${layer === r.key ? ' hl' : ''}"><span class="rn">${r.name}${deposits && deposits.includes(r.key) ? ' ◆' : ''}</span>` +
       `<span class="rb"><i style="width:${res[r.key] / mx * 100}%"></i></span><span class="rv">${f2(res[r.key])}</span></div>`).join('');
   }
+  // ЗДАНИЯ НА ГЕКСЕ (решение пользователя 2026-12-09: «щелчок по гексу не отражает, какие здания на
+  // нём стоят… что это и сколько добывает в такт и в сутки, сколько просит содержания и потребляет
+  // энергии, работает или нет; с куполами показывать, сколько из скольких заселено»).
+  // Числа берутся у Colony.hexInfo — тем же кодом, что считает такт колонии; здесь только показ.
+  function bldRows(h) {
+    const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
+    if (!col || typeof Colony === 'undefined' || !Colony.hexInfo) return '';
+    const list = Colony.hexInfo(col, surf, h.q, h.r);
+    if (!list.length) return '';
+    const n = x => x >= 100 ? Math.round(x).toLocaleString('ru-RU')
+      : x >= 10 ? (Math.round(x * 10) / 10).toLocaleString('ru-RU')
+      : (Math.round(x * 100) / 100).toLocaleString('ru-RU');
+    return '<div class="bld">' + list.map(b => {
+      const mine = RESOURCES.filter(r => b.mine[r.key] > 0)
+        .map(r => `<div class="rr"><span class="rn">${r.name}</span>` +
+          `<span class="rv">${n(b.mine[r.key])}</span><span class="rv">${n(b.mine[r.key] * b.dayK)}</span></div>`).join('');
+      const up = b.upkeep.filter(u => u.day > 0)
+        .map(u => `<span>${u.name} ${n(u.day)}</span>`).join(', ');
+      return `<div class="bli">` +
+        `<div class="blh"><b>${b.name}${b.lvl > 1 ? ' · ур. ' + b.lvl : ''}</b>` +
+        `<i class="${b.working ? 'ok' : 'no'}">${b.working ? 'работает' : b.why}</i></div>` +
+        (b.dome ? `<div class="blf">Заселено ${b.dome.n} из ${b.dome.cap}</div>` : '') +
+        (mine ? `<div class="blf">Добыча — за такт и за сутки:</div>${mine}` : '') +
+        // Добывающее здание без добычи — не молчим: игрок должен видеть, что оно стоит впустую.
+        (b.miner && !mine ? `<div class="blf">Добыча: ${b.working ? 'на этом гексе брать нечего' : 'нет — здание стоит'}</div>` : '') +
+        `<div class="blf">Энергия ${n(b.en)} за такт` + (b.h2 > 0 ? `, водород ${n(b.h2)} за такт` : '') + '</div>' +
+        (up ? `<div class="blf">Содержание за сутки: ${up}</div>` : '') +
+        (b.desc ? `<div class="note">${b.desc}</div>` : '') +
+        '</div>';
+    }).join('') + '</div>';
+  }
+
   function renderCard() {
     $('c-close').hidden = !selected;
     if (selected) {
@@ -154,7 +192,7 @@
       $('c-swatch').style.background = ST.color;
       $('c-name').textContent = ST.name;
       $('c-type').textContent = `Гекс ${h.q}, ${h.r}` + (h.crater ? ' · кратеры' : '') + (h.fresh ? ' · пресная вода' : '') + (h.deposits ? ' · месторождение' : '');
-      $('c-body').innerHTML = resRows(h.res, h.deposits) +
+      $('c-body').innerHTML = bldRows(h) + resRows(h.res, h.deposits) +
         `<div class="rr"><span class="rn">${planet.type === 'gas' ? 'Примеси' : 'Пустая порода'}</span><span></span><span class="rv">${h.waste}</span></div>` +
         '<div class="note">Гекс вмещает 100: сырьё и пустая порода. Добыча за такт (10 минут) — столько, сколько лежит на гексе. ◆ — месторождение.</div>';
     } else {

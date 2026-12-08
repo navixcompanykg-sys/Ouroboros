@@ -1202,12 +1202,19 @@
       ctx.moveTo(-L * 0.6, -L * 0.25); ctx.lineTo(-L * (1.2 + Math.random() * 0.5), 0); ctx.lineTo(-L * 0.6, L * 0.25);
       ctx.fill();
     }
-    ctx.fillStyle = '#e8f0ff';
-    ctx.strokeStyle = '#4c8dff';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(L, 0); ctx.lineTo(-L * 0.7, -L * 0.6); ctx.lineTo(-L * 0.4, 0); ctx.lineTo(-L * 0.7, L * 0.6);
-    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // КОРПУС — ПО ПАЛУБАМ ИЗ КОНСТРУКТОРА (viewport.js drawShipBody): форма не выдумана, это те же
+    // клетки сетки 5 × 7, что игрок занял в конструкторе. Треугольник остаётся запасным вариантом,
+    // если дизайн почему-то не нашёлся.
+    const design = typeof findDesign === 'function' ? findDesign(World.design()) : null;
+    if (design && typeof drawShipBody === 'function') drawShipBody(ctx, design, L);
+    else {
+      ctx.fillStyle = '#e8f0ff';
+      ctx.strokeStyle = '#4c8dff';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(L, 0); ctx.lineTo(-L * 0.7, -L * 0.6); ctx.lineTo(-L * 0.4, 0); ctx.lineTo(-L * 0.7, L * 0.6);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
     ctx.restore();
   }
 

@@ -357,6 +357,17 @@ const PlanetUI = (() => {
         (lowOrbit ? '<div class="note">Газовый гигант: поверхности нет, высаживать некуда. Здесь строят только орбитальную станцию.</div>'
           : here ? '' : '<div class="note">Корабль должен сесть на эту планету.</div>');
     }
+    // КОЛОНИСТЫ ЖИВУТ В ТРЮМЕ, ПОКА НЕТ ЖИЛЬЯ (решение пользователя 2026-12-09). Пока на борту есть
+    // люди, показываем высадку: Colony.landPax пустит ровно столько, сколько влезает в купола.
+    const pax = ship.pax || 0;
+    const freeBeds = Math.max(0, Colony.domeCap(col) - (col.pop || 0));
+    const landBox = pax > 0 ? '<div class="sect"><div class="rg-h">Колонисты на борту: ' + pax + '</div>' +
+      '<div class="actions"><button data-act="land" class="primary" ' +
+      (here && freeBeds > 0 ? '' : 'disabled') + '>Высадить ' + Math.min(pax, freeBeds || pax) + '</button></div>' +
+      '<div class="note">' + (!here ? 'Корабль должен сесть на эту планету.'
+        : freeBeds > 0 ? 'Свободных мест: ' + freeBeds + '. Пока люди в трюме, они едят корабельную пищу.'
+        : 'Жилья нет — постройте купол. На планете без купола жители гибнут, поэтому держим их на борту.') +
+      '</div></div>' : '';
     const s = Colony.summary(col, ctxRef.surf);
     const rateSum = Object.values(s.rate).reduce((a, v) => a + v, 0);
     const stats = kv('Население', s.pop + ' / ' + (s.popCap || 0)
@@ -376,7 +387,7 @@ const PlanetUI = (() => {
       (sel && !lowOrbit ? kv('Гекс ' + sel.q + ', ' + sel.r, 'занято ' + Colony.hexCells(col, sel) + ' из ' + HEX_CELLS + ' секций') : '') +
       ecoBlock();
     const rows = COL_BUILDINGS.filter(B => !!B.orbital === lowOrbit).map(B => {
-      const err = Colony.canBuild(col, B.key, sel, lowOrbit, here ? ship : null);
+      const err = Colony.canBuild(col, B.key, sel, lowOrbit, here ? ship : null, ctxRef.surf);
       const n = Colony.live(col).filter(b => b.kind === B.key).length;
       return '<button class="bl" data-open="' + B.key + '"><span>' + B.name + (n ? ' ×' + n : '') + ' · ' + B.cells + '/' + HEX_CELLS +
         '<i>' + (err || B.desc) + '</i></span><b>' + (err ? '—' : 'можно') + '</b></button>';
@@ -413,6 +424,7 @@ const PlanetUI = (() => {
         '<div class="note">Отключённое здание не тратит энергию и освобождает рабочего, но ' +
         'содержание платит по-прежнему — это пауза, а не снос.</div></div>' : '') +
       (ups ? '<div class="sect"><div class="rg-h">Улучшения</div>' + ups + '</div>' : '') +
+      landBox +
       '<div class="sect"><div class="rg-h">Постройки' + (sel ? ' · гекс ' + sel.q + ', ' + sel.r : ' · выберите гекс') +
       '</div>' + rows + '</div>';
   }
@@ -421,7 +433,7 @@ const PlanetUI = (() => {
   function renderModal(sel) {
     const B = COL_BUILDING[modal];
     const here = World.active().star === ctxRef.gstar.id && World.active().planet === ctxRef.planet.index && World.active().landed;
-    const err = col ? Colony.canBuild(col, modal, sel, lowOrbit, here ? World.active() : null) : 'колонии нет';
+    const err = col ? Colony.canBuild(col, modal, sel, lowOrbit, here ? World.active() : null, ctxRef.surf) : 'колонии нет';
     const cost = [B.cost.s ? n0(B.cost.s) + ' структурного сырья' : '', B.cost.c ? n0(B.cost.c) + ' вычислительного сырья' : '',
       B.cost.b ? n0(B.cost.b) + ' биомассы' : '']
       .concat(Object.keys(B.comp || {}).map(m => n0(B.comp[m]) + ' × ' + Colony.compName(m, B.compTier || 1).toLowerCase()))
@@ -541,9 +553,10 @@ const PlanetUI = (() => {
     if (a === 'holdfood') Ship.rechargeFromHold(tbl, ship);
     if (a === 'refuel') { const r = Ship.refuel(ship, col); if (!(r.got > 0)) alert('Нечем заправить: нет ' + FUEL[Ship.tankOf(ship).key].name.toLowerCase() + ' ни в трюме, ни на складе'); }
     if (a === 'found') found(ship);
+    if (a === 'land' && col) { const r = Colony.landPax(col, ship); if (r.err) alert(r.err); }
     if (a === 'dobuild' && modal) {
       const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
-      const err = Colony.build(col, modal, sel, lowOrbit, here ? ship : null);
+      const err = Colony.build(col, modal, sel, lowOrbit, here ? ship : null, ctxRef.surf);
       if (err) alert(err); else modal = null;
     }
     if (a === 'closemodal') modal = null;

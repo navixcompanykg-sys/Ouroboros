@@ -218,3 +218,78 @@ function hexA(hex, a) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
 }
+
+// ---------- СИЛУЭТ КОРАБЛЯ ПО ЕГО ПАЛУБАМ (решение пользователя 2026-12-09) ----------
+// «Сначала сам сгенерируй формы кораблей по очертаниям блок-схем в конструкторе, чтоб уже не
+// треугольник просто летал, а корабль, пускай пока примитивный».
+//
+// Форма НЕ ВЫДУМЫВАЕТСЯ: это ровно те клетки сетки 5 × 7, которые игрок занял палубами в
+// конструкторе (design.decks = [[строка, столбец, модули], …]). Столбец — вдоль корпуса: больше
+// столбец — ближе к носу; строка — поперёк. Нос корабля смотрит в +X, как и раньше у треугольника,
+// поэтому все экраны поворачивают его тем же heading.
+//
+// Рисуем примитивно и честно: каждая палуба — скруглённый прямоугольник, передние палубы получают
+// нос-клин, задние — срез под двигатели. Перекрывающиеся палубы сливаются в один корпус.
+//   c — контекст; design — дизайн корабля; L — та же «длина», что была у треугольника.
+const SHIP_ART = { gap: 0.06, nose: 0.85, tail: 0.35 };   // доли клетки: зазор, вынос носа, срез кормы
+
+// Клетки корпуса в единицах сетки, центр — в середине габарита, +X к носу.
+function shipCells(design) {
+  const d = design && design.decks && design.decks.length ? design : null;
+  if (!d) return [{ x: 0, y: 0, nose: true, tail: true }];
+  let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
+  for (const [r, c] of d.decks) {
+    if (c < minC) minC = c; if (c > maxC) maxC = c;
+    if (r < minR) minR = r; if (r > maxR) maxR = r;
+  }
+  const cx = (minC + maxC) / 2, cy = (minR + maxR) / 2;
+  return d.decks.map(([r, c]) => ({
+    x: c - cx, y: r - cy,
+    nose: c === maxC,                       // передняя палуба — с клином
+    tail: c === minC,                       // задняя — срез под двигатели
+  }));
+}
+
+// Габарит силуэта в клетках: сколько клеток вдоль и поперёк.
+function shipSpan(design) {
+  const cells = shipCells(design);
+  const xs = cells.map(p => p.x), ys = cells.map(p => p.y);
+  return { w: Math.max(...xs) - Math.min(...xs) + 1, h: Math.max(...ys) - Math.min(...ys) + 1 };
+}
+
+// Нарисовать корпус. Контекст уже повёрнут по курсу и смещён в точку корабля.
+function drawShipBody(c, design, L, style) {
+  const st = style || {};
+  const cells = shipCells(design);
+  const span = shipSpan(design);
+  // Длина силуэта — та же, что была у треугольника (от −0,7L до L), чтобы масштабы экранов не поехали.
+  const unit = (L * 1.7) / Math.max(1, span.w);
+  const half = unit * (0.5 - SHIP_ART.gap);
+  c.beginPath();
+  for (const p of cells) {
+    const x = p.x * unit, y = p.y * unit;
+    const front = x + half + (p.nose ? unit * SHIP_ART.nose : 0);
+    const back = x - half - (p.tail ? unit * SHIP_ART.tail : 0);
+    if (p.nose) {                              // нос-клин: от бортов к острию
+      c.moveTo(back, y - half);
+      c.lineTo(x + half, y - half);
+      c.lineTo(front, y);
+      c.lineTo(x + half, y + half);
+      c.lineTo(back, y + half);
+      c.closePath();
+    } else if (p.tail) {                       // корма: срез наружу под двигатели
+      c.moveTo(back, y - half * 0.6);
+      c.lineTo(x + half, y - half);
+      c.lineTo(x + half, y + half);
+      c.lineTo(back, y + half * 0.6);
+      c.closePath();
+    } else {
+      c.rect(x - half, y - half, half * 2, half * 2);
+    }
+  }
+  c.fillStyle = st.fill || '#e8f0ff';
+  c.fill();
+  c.strokeStyle = st.stroke || '#4c8dff';
+  c.lineWidth = st.line || 1.2;
+  c.stroke();
+}
