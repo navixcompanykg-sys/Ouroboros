@@ -1,0 +1,82 @@
+ПРОДОЛЖЕНИЕ ИЗ СНИМКА tools/.colonies-alive-54d.json (2026-12-08T05:49): 15 живых колоний, такт 7776 (54.0 сут) + 2880 тактов (20.0 сут)
+планета                 насел  раб/мест  крипта   доход  план.ед  добыча  кораблей  итог
+Ярзехо d                   40     32/32   434300     100        0    1189         0  ЖИВА
+    здания: dome×4 gen×2 farm mine_s mine_b×13 prod mine_e×13 mfarm
+    сырьё: regolith 10989, water 2641413, biomass 93849, hydrogen 245552, cryo 393, osmirid 976
+    компоненты: equip1 144, energy1 40, compute1 106, struct1 133, food3 162, struct2 40, energy2 51534 · энергия 1465
+Уляр d                     30     27/27   464300     100        0     983         0  ЖИВА
+    здания: dome×3 gen×2 farm mine_s mine_b×12 prod mine_e×8 mfarm eco
+    сырьё: regolith 48188, water 1475237, biomass 318038, hydrogen 218638, cryo 8996, osmirid 2911
+    компоненты: equip1 145, energy1 55, energy2 236, compute1 97, struct1 192, food3 159, struct2 6 · энергия 1545
+    такт 10651  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+    такт 10650  Снабжение: привезено с Данолхо-747 f 1 400 т
+    такт 10649  Рейс снабжения: Баржа Стартовая #1 → Данолхо-747 f (подвоз и вывоз)
+Нунуас c                   20     11/11   443900     100        0     268         0  ЖИВА
+    здания: dome×2 gen farm mine_s mine_b×3 prod mine_e×2 mfarm eco
+    сырьё: regolith 8255, water 1880585, biomass 7515, hydrogen 3095, cryo 691, osmirid 2732
+    компоненты: equip1 171, energy1 128, energy2 126, compute1 132, struct1 166, food3 156, struct2 712 · энергия 730
+    такт 10654  Рейс снабжения: Баржа Стартовая #1 → Тами e (подвоз и вывоз)
+    такт 10651  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+    такт 10648  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+Бешар c                    20     19/19   502800     100        0     526         0  ЖИВА
+    здания: dome×2 gen×2 farm mine_s mine_b×10 prod mine_e×2 mfarm eco
+    сырьё: regolith 300317, water 2417533, biomass 551016, hydrogen 109270, cryo 3532, osmirid 3051
+    компоненты: equip1 144, energy1 216, energy2 317, compute1 113, struct1 193, food3 156, struct2 714 · энергия 1660
+    такт 10654  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+    такт 10654  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+    такт 10647  Снабжение: привезено с Кианну-331 d 1 400 т
+    такт 10646  Рейс снабжения: Баржа Стартовая #1 → Кианну-331 d (подвоз и вывоз)
+Празе c                    20     18/18   227500      40        0     498         0  ЖИВА
+    здания: dome×2 gen×3 farm mine_s×4 mine_b×4 prod mfarm mine_e×2 eco port
+    сырьё: regolith 439557, water 2286715, biomass 204572, hydrogen 42679, cryo 11869, osmirid 314701, rhodium 85360
+    компоненты: equip1 163, energy1 997, compute1 111, struct1 191, food3 156, equip2 28, struct2 450, compute2 19 · энергия 60
+    такт 10654  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+    такт 10650  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+Юмтата-35 c                20     13/13   503600      95        0     136         0  ЖИВА
+    здания: dome×2 gen×3 farm mine_s mine_b×3 prod mine_e mfarm eco port
+    сырьё: regolith 8472, water 677715, biomass 1503, hydrogen 42995, cryo 11846, osmirid 13404, rhodium 296
+    компоненты: equip1 164, energy1 998, compute1 132, struct1 197, food3 156, equip2 24, struct2 440, compute2 18 · энергия 40
+    такт 10655  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+    такт 10654  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+Зеюм-517 d                 10     10/10   351300      60        0     143         0  ЖИВА
+    здания: dome gen×2 farm mine_s mine_b×3 prod mine_e mfarm
+    сырьё: regolith 257406, water 281597, biomass 62599, hydrogen 210991, cryo 2328, osmirid 13140, rhodium 416
+    компоненты: equip1 165, energy1 998, compute1 109, struct1 116, food3 153 · энергия 25
+    такт 10652  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+    такт 10650  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+Ильварск b                 20     13/13   144500      25        0     356         0  ЖИВА
+    здания: dome×2 gen×2 farm mine_s×4 mine_b×3 prod mfarm mine_e
+    сырьё: regolith 622854, water 952976, biomass 514931, hydrogen 89417, cryo 357796, osmirid 371900
+    компоненты: equip1 144, energy1 399, compute1 125, struct1 135, food3 156, struct2 714, energy2 600 · энергия 50
+    такт 10654  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+    такт 10654  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+Вела-275 c                 20     11/11    45500       5        0     218         0  ЖИВА
+    здания: dome×2 gen×2 farm mine_s mine_b×3 prod mfarm mine_e port
+    сырьё: regolith 363747, water 592407, biomass 1490, hydrogen 326876, cryo 11614, osmirid 13322, rhodium 337
+    компоненты: equip1 163, energy1 998, compute1 128, struct1 148, food3 156, equip2 28, struct2 430, compute2 19 · энергия 85
+    такт 10653  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+    такт 10651  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+Ярюмшар c                  20     13/13   240200      25        0     268         0  ЖИВА
+    здания: dome×2 gen×2 farm mine_s mine_b×6 prod mine_e mfarm
+    сырьё: regolith 10205, water 676195, biomass 290955, hydrogen 14550, cryo 3342, osmirid 2713
+    компоненты: equip1 165, energy1 220, compute1 133, struct1 129, food3 156, struct2 706, energy2 778 · энергия 50
+    такт 10652  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+    такт 10650  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+Ярпраск d                  20     11/11   283400      45        0     141         0  ЖИВА
+    здания: dome×2 gen×2 farm mine_s×2 mine_b×3 prod mfarm mine_e
+    сырьё: regolith 9128, water 112048, biomass 193286, hydrogen 11872, cryo 51164, osmirid 3149
+    компоненты: equip1 165, energy1 331, compute1 103, struct1 124, food3 156, struct2 714, energy2 667 · энергия 75
+    такт 10654  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+    такт 10653  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+Веас-92 b                  20     14/14   138100      15        0     269         0  ЖИВА
+    здания: dome×2 gen×2 farm mine_s×3 mine_b×4 prod mine_e mfarm eco
+    сырьё: regolith 402093, water 611739, biomass 33682, hydrogen 6497, cryo 177500, osmirid 66134
+    компоненты: equip1 164, energy1 378, compute1 113, struct1 183, food3 156, struct2 714, energy2 620 · энергия 25
+    такт 10655  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст
+    такт 10655  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+Веор-774 d                 20     10/10   300500      50        0     157         0  ЖИВА
+    здания: dome×2 gen×2 farm mine_s mine_b×2 prod mine_e×2 mfarm
+    сырьё: regolith 7639, water 866388, biomass 174897, hydrogen 30597, cryo 2320, osmirid 12712
+    компоненты: equip1 164, energy1 341, compute1 125, struct1 115, food3 156, struct2 714, energy2 657 · энергия 70
+    такт 10652  Баржа Стартовая #1 ждёт у колонии: путевой лист пуст
+    такт 10650  Шаттл Снабжения #2 ждёт у колонии: путевой лист пуст

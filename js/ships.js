@@ -549,6 +549,47 @@ const SHIP_LIBRARY = [
   // подвоза ресурсов внутри системы»). Одна палуба-цитадель на 6 слотов: жизнеобеспечение, радар,
   // двигатель, генератор, шахтёр, трюм. role: 'sys' — в межзвёздные рейсы его не посылаем.
   { name: "Шаттл Снабжения", role: 'sys', decks: [[2, 3, ["life_support","radar","engine","generator","miner","cargo"]]] },
+  // КОРАБЛИ ПОД ЦЕЛИ (решение пользователя 2026-12-08: «научить колонии собирать корабли под цели»).
+  // Колония заказывает их сама (Colony.fleetPlan). role — цель; гражданские — 'miner' (шахтёрский) и
+  // 'colonial' (колониальный). Всё оборудование 1 УРОВНЯ: генератор 2 ур. просит компоненты 2 ур. из
+  // родия, которого у большинства колоний нет. Замер (shipTotals, 1 ур., дейтерий) — в комментарии.
+  //   Охрана — «быстрые, хорошо вооружённые»: 7 орудий, 2 двигателя на 5 генераторах (энергии 100 %
+  //     тяги): a₀ 16,3, урон 18, прочность 70, 378 компонентов.
+  { name: "Клипер Охраны", role: 'guard', decks: [
+    [2, 2, ["engine", "engine", "generator", "generator"]],
+    [3, 3, ["gun_kinetic", "gun_kinetic", "gun_missile", "gun_missile"]],
+    [1, 3, ["gun_kinetic", "gun_kinetic", "gun_energy", "generator"]],
+    [2, 3, ["life_support", "radar", "generator", "generator", "battery", "gun_missile"]]] },
+  //   Оборона — «медленные, хорошо бронированные, средне вооружённые»: 9 брони, щит, 2 орудия, один
+  //     двигатель: a₀ 5,0, прочность 91, урон 5, 591 компонент.
+  { name: "Эсминец Обороны", role: 'defense', decks: [
+    [2, 4, ["armor", "armor", "armor", "armor"]],
+    [3, 3, ["armor", "armor", "armor", "gun_kinetic"]],
+    [1, 3, ["armor", "armor", "shield", "gun_missile"]],
+    [2, 3, ["life_support", "radar", "engine", "generator", "generator", "generator"]]] },
+  //   Дальний полёт — «через несколько звёзд, слабо вооружены»: АТОМНЫЙ РЕАКТОР кормит оба двигателя,
+  //     топливо на тягу не тратится (Δv ∞, warpEstimate.free) — полёт в очень отдалённые системы;
+  //     3 жизнеобеспечения, трюм 14 000, одно орудие, ШАХТЁР вместо РЭБ (2026-12-08: дальний корабль
+  //     возит сырьё, которого нет у соседей, — постоянный маршрут к далёкой звезде, Routes.lineJob).
+  { name: "Клипер Дальний", role: 'explorer', decks: [
+    [2, 2, ["engine", "engine", "reactor_atomic", "generator"]],
+    [3, 3, ["cargo", "cargo", "cargo", "cargo"]],
+    [1, 3, ["life_support", "life_support", "battery", "gun_kinetic"]],
+    [2, 3, ["life_support", "radar", "radar", "miner", "cargo", "cargo"]]] },
+  //   Добыча и логистика (шахтёрский подкласс) — «слабовооружены, медленные, дешёвые, больше шахтного»:
+  //     4 шахтёра (4 съёма за такт), трюм 20 000, без орудий: a₀ 7,0, 386 компонентов (стартовая баржа — 582).
+  { name: "Баржа Шахтёрская", role: 'miner', decks: [
+    [2, 2, ["engine", "engine", "generator", "generator"]],
+    [3, 3, ["cargo", "cargo", "cargo", "cargo"]],
+    [1, 3, ["cargo", "cargo", "cargo", "cargo"]],
+    [2, 3, ["life_support", "radar", "miner", "miner", "miner", "miner"]]] },
+  //   Колониальный подкласс: 4 колониальных модуля (40 пассажиров), 3 жизнеобеспечения, трюм 10 000
+  //     под стартовый набор, шахтёр: a₀ 6,4, 397 компонентов.
+  { name: "Клипер Колониальный", role: 'colonial', decks: [
+    [2, 2, ["engine", "engine", "generator", "generator"]],
+    [3, 3, ["colonist", "colonist", "colonist", "colonist"]],
+    [1, 3, ["cargo", "cargo", "cargo", "cargo"]],
+    [2, 3, ["life_support", "radar", "life_support", "life_support", "miner", "gun_kinetic"]]] },
   { name: "Фрегат 2", decks: [[2, 4, []], [2, 3, ["life_support","radar"]]] },
   { name: "Челнок 2", decks: [[2, 2, []], [2, 3, ["life_support","radar"]]] },
   { name: "Дредноут 3", decks: [[1, 5, []], [1, 6, []], [2, 4, []], [2, 5, []], [2, 6, []], [3, 5, []], [3, 6, []], [3, 3, []], [3, 4, []], [4, 3, []], [4, 4, []], [3, 2, []], [4, 2, []], [1, 1, []], [3, 1, []], [0, 2, []], [1, 2, []], [0, 3, []], [0, 4, []], [1, 3, []], [1, 4, []], [2, 3, ["life_support","radar"]]] },
@@ -592,7 +633,8 @@ function loadDesigns() {
       // Стартовый корабль — единственный укомплектованный; если его в сохранённом списке нет
       // (сохранялись до смены перечня), ДОБАВЛЯЕМ, не трогая остальное: иначе игроку не на чем
       // лететь. Правки пользователя при этом остаются его правками.
-      for (const nm of [START_DESIGN, SUPPLY_DESIGN]) if (!s.some(d => d.name === nm)) {
+      // Так же — корабли под цели (ROLE_DESIGNS): их заказывает колония, без них автоматике нечего строить.
+      for (const nm of [START_DESIGN, SUPPLY_DESIGN].concat(ROLE_DESIGNS)) if (!s.some(d => d.name === nm)) {
         const st = SHIP_LIBRARY.find(d => d.name === nm);
         if (st) s.push(JSON.parse(JSON.stringify(st)));
       }
@@ -612,6 +654,15 @@ function saveDesigns(list) { try { localStorage.setItem(SHIPS_KEY, JSON.stringif
 // не выбрал другой в конструкторе.
 const START_DESIGN = 'Баржа Стартовая';   // до 2026-12-07 — «Фрегат Стартовый» (остался в библиотеке)
 const SUPPLY_DESIGN = 'Шаттл Снабжения';   // второй корабль стартовой колонии — подвоз внутри системы
+// Корабли под цели (2026-12-08): дизайн по роли. Гражданские — шахтёрский, колониальный, снабжения и
+// стартовые без роли; военные — охрана и оборона; дальний — разведка через несколько звёзд.
+const ROLE_DESIGN = { guard: 'Клипер Охраны', defense: 'Эсминец Обороны', explorer: 'Клипер Дальний',
+  miner: 'Баржа Шахтёрская', colonial: 'Клипер Колониальный' };
+const ROLE_DESIGNS = Object.values(ROLE_DESIGN);
+const ROLE_NAME = { guard: 'охрана', defense: 'оборона', explorer: 'дальний полёт', miner: 'добыча и логистика',
+  colonial: 'колониальный', sys: 'снабжение системы' };
+const shipRole = ship => (findDesign(ship.design) || {}).role || null;
+const militaryRole = r => r === 'guard' || r === 'defense';
 // Корабль только для своей системы (роль сборки 'sys'): в межзвёздные задания не идёт.
 const sysOnlyShip = ship => (findDesign(ship.design) || {}).role === 'sys';
 function findDesign(name) { const L = loadDesigns(); return L.find(d => d.name === name) || L.find(d => d.name === START_DESIGN) || L[0]; }

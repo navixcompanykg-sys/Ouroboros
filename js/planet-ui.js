@@ -268,6 +268,18 @@ const PlanetUI = (() => {
     let head = '<h4>Авторейсы</h4><div class="sub">Колония сама гоняет корабль: долетел → копает гекс, пока не забит трюм → ' +
       'везёт домой → выгружает и выбирает следующую цель. Сканер смотрит свою систему и ' + Routes.ROUTE.STARS +
       ' ближайших звёзд (до ' + Routes.ROUTE.KPC + ' кпк).</div>';
+    if (ship.route && (ship.route.target === 'line' || ship.route.sup)) {
+      // Постоянный маршрут (ТЗ §8.32) и рейс снабжения (§8.31) — своя сводка: у них нет цели сканера.
+      const r = ship.route, L = r.line, book = L && col && (col.lines || {})[ship.id];
+      const nm = k => ((RAW_ALL.find(x => x.key === k) || { name: k }).name).toLowerCase();
+      const rate = book ? Object.keys(book.measured ? book.rate : book.est || {}).map(k => nm(k) + ' ' + n0((book.measured ? book.rate : book.est)[k])).join(', ') : '';
+      return head + kv('Задание', L ? 'постоянный маршрут' : 'снабжение: ' + r.dest.name) + kv('Сейчас', Routes.status(ship, Date.now()) || '—') +
+        (L ? kv('Кольцо', L.stops.map(s => s.name + ' (' + s.keys.map(nm).join(', ') + ', ' + s.n + ' съёмов)').join(' → ') + ' → домой') +
+          kv('Кругов', L.loops) + (rate ? kv(book.measured ? 'Подвоз в сутки' : 'Прикидка в сутки', rate) : '') : '') +
+        (r.last && r.last.goods ? kv('Последний круг', Object.keys(r.last.goods).filter(k => r.last.goods[k] >= 1).map(k => nm(k) + ' ' + n0(r.last.goods[k])).join(', ')) : '') +
+        '<div class="actions"><button data-act="routestop" ' + (r.stop ? 'disabled' : '') + '>' +
+        (r.stop ? 'Возвращается — будет снят' : 'Вернуть и снять') + '</button></div>';
+    }
     if (ship.route) {
       const r = ship.route;
       return head + kv('Цель', T[r.target].name) + kv('Сейчас', Routes.status(ship, Date.now())) +
