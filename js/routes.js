@@ -963,12 +963,21 @@ const Routes = (() => {
     // на остановке не хватает провизии на сутки. Иначе корабль стоит дома и топлива не жжёт.
     const day = col.lineDay || {}, keys = [].concat(...L.stops.map(s => s.keys));
     const stocked = keys.every(k => day[k] > 0 && (col.stock[k] || 0) >= day[k] * LINE.STOCK_DAYS);
-    // Вахта «голодна», только если колония ей ЕСТЬ что дать: иначе баржа летала порожняком (Бешар).
-    const hungry = L.stops.some(s => { const v = env.colony(s.star, s.planet); return v && v.role === 'supply' && Object.keys(Colony.subAsk(v, 1)).length > 0 && Object.keys(Colony.subGrant(col, v, null, 1)).length > 0; });
-    if (stocked && !hungry) return lineWait(ship, T, col, 'склад полон — подвоза хватает');
-    L.mineOn = !stocked;            // склад полон — круг только к вахте: без съёма, буры не тратим
     const legs0 = lineLegs(tbl, ship, env, r, 0);
     if (legs0.some(l => !isFinite(l.sec))) return lineWait(ship, T, col, 'маршрут не проложен');
+    // Вахта «голодна», только если колония ей ЕСТЬ что дать: иначе баржа летала порожняком (Бешар).
+    // Запас меряем НА ВЕСЬ КРУГ ВПЕРЁД (2026-12-08): прежде вылет был, когда у вахты оставалось меньше
+    // суток провизии, а круг с остановками идёт дольше — житель умирал до прилёта. Опустевшей вахте
+    // (житель умер) нужен новый рабочий — это тоже повод лететь, если у колонии есть свободные жители.
+    const loopDays = (legs0.reduce((a, l) => a + l.sec, 0) + L.stops.reduce((a, s) => a + s.n, 0) * TICK / 1000) / 86400;
+    const homeSurf0 = env.surface(col.star, col.planet);
+    const hungry = L.stops.some(s => {
+      const v = env.colony(s.star, s.planet); if (!v || v.role !== 'supply') return false;
+      if (Colony.subCrew(v) > 0 && homeSurf0 && Colony.freePop(col, homeSurf0) > 0 && !(v.crewT != null && v.t - v.crewT < COL.DAY_TICKS)) return true;
+      return Object.keys(Colony.subAsk(v, 1 + loopDays)).length > 0 && Object.keys(Colony.subGrant(col, v, null, 1 + loopDays)).length > 0;
+    });
+    if (stocked && !hungry) return lineWait(ship, T, col, 'склад полон — подвоза хватает');
+    L.mineOn = !stocked;            // склад полон — круг только к вахте: без съёма, буры не тратим
     L.est = lineEstimate(tbl, ship, env, r, legs0);
     lineBook(col, ship, r);
     // Топливо — дешёвое первым (своя система) или дорогое (есть остановка у другой звезды), первое,
@@ -998,7 +1007,7 @@ const Routes = (() => {
     if (err) return lineWait(ship, T, col, err);
     // Груз вахтам на остановках и наборы под новые вахты.
     const homeSurf = env.surface(col.star, col.planet), st = Ship.stats(tbl, ship);
-    L.gave = []; L.found = [];
+    L.gave = []; L.found = []; L.crew = [];
     L.stops.forEach((s, i) => {
       const there = env.colony(s.star, s.planet);
       if (there && there.role === 'supply') {
@@ -1006,6 +1015,13 @@ const Routes = (() => {
         const want = Colony.subGrant(col, there, Ship.cargoFree(tbl, ship, st), LINE.STOCK_DAYS), gave = {};   // провизия на столько же суток, сколько круг может не ходить
         for (const k of Object.keys(want)) { const q = Ship.load(tbl, ship, col, k, want[k]); if (q > 0) gave[k] = q; }
         L.gave[i] = gave;
+        // НОВЫЙ РАБОЧИЙ опустевшей вахте — из свободных жителей колонии, летит пассажиром.
+        // Не чаще раза в сутки на вахту (проба 2026-12-08: рабочий за рабочим уходил на вахту, где они
+        // гибли, — база осталась без жителей) и только при провизии на него в этом же грузе или на вахте.
+        const fed = ['food1', 'food2', 'food3'].reduce((a, k) => a + (gave[k] || 0) + ((there.comp || {})[k] || 0), 0) >= COL.DAY_TICKS;
+        const recent = there.crewT != null && there.t - there.crewT < COL.DAY_TICKS;
+        const n = fed && !recent ? Math.min(Colony.subCrew(there), homeSurf ? Colony.freePop(col, homeSurf) : 0) : 0;
+        if (n > 0) { col.pop -= n; ship.pax = (ship.pax || 0) + n; (L.crew = L.crew || [])[i] = n; there.crewT = there.t; }
         return;
       }
       if (there || !homeSurf) return;
@@ -1084,14 +1100,28 @@ const Routes = (() => {
         }
       } else if (there && there.role === 'supply') {
         env.advanceColony(there, s.star, s.planet, T);
+        const crew = (L.crew || [])[L.i] || 0;
+        if (crew > 0) {
+          there.pop = (there.pop || 0) + crew; ship.pax = Math.max(0, (ship.pax || 0) - crew); L.crew[L.i] = 0;
+          Colony.note(col, 'Маршрут ' + shipLabel(ship) + ': новый рабочий на вахту ' + s.name);
+          Colony.note(there, 'Прибыл рабочий с базы: жителей ' + there.pop);
+        }
         for (const k in goods) {
           if (RAW_ALL.some(x => x.key === k)) Colony.store(there, k, goods[k]);
           else { there.comp = there.comp || {}; there.comp[k] = (there.comp[k] || 0) + goods[k]; }
         }
         Colony.subBuild(there);
         // Забираем её добычу: ресурсы маршрута первыми, потом по ценности.
-        const give = Colony.subGive(there), st = Ship.stats(tbl, ship);
-        for (const k of Object.keys(give).sort((a, b) => (s.keys.includes(b) - s.keys.includes(a)) || (RESOURCE_VALUE[b] || 0) - (RESOURCE_VALUE[a] || 0))) {
+        // ЗАБИРАЕМ ТОЛЬКО НУЖНОЕ (решение пользователя 2026-12-08: «вахты должны вырастать в настоящие
+        // колонии за счёт накопления ресурсов, так как корабли основной колонии забирают то, что нужно, а
+        // не всё подряд»): только ресурсы маршрута и не больше, чем колонии не хватает до LINE.STOCK_DAYS
+        // суток содержания (col.lineDay). Остальное остаётся вахте — на её стройку (Colony.autoStep).
+        const give = Colony.subGive(there), st = Ship.stats(tbl, ship), dayN = col.lineDay || {};
+        for (const k of Object.keys(give)) {
+          if (!s.keys.includes(k)) { delete give[k]; continue; }
+          if (dayN[k] > 0) give[k] = Math.min(give[k], Math.max(0, dayN[k] * LINE.STOCK_DAYS - (col.stock[k] || 0) - ((ship.cargo || {})[k] || 0)));
+        }
+        for (const k of Object.keys(give).sort((a, b) => (RESOURCE_VALUE[b] || 0) - (RESOURCE_VALUE[a] || 0))) {
           const q = Math.min(give[k], Ship.cargoFree(tbl, ship, st) / Math.max(1e-9, Colony.volOf(k)));
           if (q <= 0) continue;
           there.stock[k] -= q; Colony.add(ship.cargo = ship.cargo || {}, k, q);

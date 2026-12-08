@@ -320,7 +320,7 @@ function simulate(world, ticks, opts = {}) {
     if (ship.route && ship.route.trips > routeTrips) {
       routeTrips = ship.route.trips;
       if (routeTrips <= 3 || routeTrips % 10 === 0) events.push([t, 'авторейс #' + routeTrips + ' с ' + ship.route.last.from + ': '
-        + Math.round(ship.route.last.brought) + ' (' + G.ROUTE_TARGETS[ship.route.target].unit + ')']);
+        + Math.round(ship.route.last.brought || 0) + ' (' + ((G.ROUTE_TARGETS[ship.route.target] || {}).unit || ship.route.target) + ')']);
     }
     const uniqWas = col.uniq, deadWas = col.buildings.filter(b => b.dead).length;
     const foodWas = col.food, cryptoWas = col.crypto;
@@ -497,14 +497,14 @@ if (argv.includes('--load') || argv.some(x => x.startsWith('--load='))) {
         const L = r.col.lines[id];
         console.log('    маршрут #' + id + ': ' + L.stops.join(' → ') + ' · кругов ' + L.loops + ' · подвоз/сут ' + (L.measured ? Object.keys(L.rate).map(k => k + ' ' + Math.round(L.rate[k])).join(', ') : 'нет, прикидка ' + Object.keys(L.est || {}).map(k => k + ' ' + Math.round(L.est[k])).join(', ')));
       }
-      for (const k in r.subs || {}) { const c2 = r.subs[k]; console.log('    вахта ' + k + ': насел ' + c2.pop + ', здания ' + Colony.live(c2).map(b => b.kind).join(' ') + ', склад ' + Object.keys(c2.stock).filter(x => c2.stock[x] > 0.5).map(x => x + ' ' + Math.round(c2.stock[x])).join(', ')); }
+      for (const k in r.subs || {}) { const c2 = r.subs[k]; console.log('    вахта ' + k + ': насел ' + c2.pop + ', здания ' + Colony.live(c2).map(b => b.kind).join(' ') + ', склад ' + Object.keys(c2.stock).filter(x => c2.stock[x] > 0.5).map(x => x + ' ' + Math.round(c2.stock[x])).join(', ') + (c2.grown ? ' · КОЛОНИЯ с такта ' + c2.grown : c2.growWhy ? ' · ' + c2.growWhy : '') + (c2.buildGoal ? ' · цель ' + c2.buildGoal : '') + ((c2.log || [])[0] ? ' · ' + c2.log[0].text : '')); }
       const seen = new Set();
       const notes = (r.col.log || []).filter(l => !/Авторейс #|выгрузил|Заправка|Нет жилья|Авторейс: /.test(l.text))
         .filter(l => { const k = l.text.replace(/[0-9]+/g, '#'); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 6);
       for (const l of notes) console.log('    такт ' + l.t + '  ' + l.text);
       // --notes=ШАБЛОН — все записи журнала колонии по шаблону (разбор, например --notes=Маршрут)
       const NRE = (argv.find(x => x.startsWith('--notes=')) || '').slice(8);
-      if (NRE) for (const l of G.__log.filter(l => !l.sup && new RegExp(NRE).test(l.text))) console.log('      · такт ' + l.t + '  ' + l.text);
+      if (NRE) for (const l of G.__log.filter(l => new RegExp(NRE).test(l.text))) console.log('      · такт ' + l.t + (l.sup ? '  [вахта] ' : '  ') + l.text);
     }
     out.ticks = Math.max(out.ticks, r.col.t);
     if (SNAP_ALIVE && !v.ok) continue;            // погибшая выпадает из снимка выживших
