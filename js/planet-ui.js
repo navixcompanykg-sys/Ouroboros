@@ -146,7 +146,7 @@ const PlanetUI = (() => {
     const K = Math.round(s.env.tempK), t = H.tempTone(K, s.k.temp);
     const gs = p.gSurf || 0;
     return row('Температура', paint(t, K + ' K · ' + H.tempName[t] + mul(s.k.temp))) +
-      row('Гравитация', paint(H.gravTone(gs), f(gs / 9.81) + ' g · ' + gs.toFixed(1).replace('.', ',') + ' м/с²')) +
+      row('Гравитация', paint(H.tone(s.k.grav), f(gs / 9.81) + ' g' + mul(s.k.grav))) +
       row('Атмосфера', paint(H.tone(s.k.press),
         (s.env.pressure > 0 ? 'есть · ' + s.env.pressure + ' / 100' : 'нет') + mul(s.k.press)));
   }

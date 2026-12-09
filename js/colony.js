@@ -414,7 +414,10 @@ function raceNormK(n, x) {
   if (x == null || !n) return 1;
   if (n.lethal && (x < n.lethal[0] || x > n.lethal[1])) return 0;               // смертельно
   if (n.kind === 'less') return x >= 100 ? 0 : Math.min(n.max || Infinity, (100 - x) / (100 - n.value));
-  return Math.max(n.min || 0, Math.exp(-Math.pow((x - n.value) / (n.spread || 1), 2)));
+  // spreadLow — допуск НИЖЕ нормы, если он другой (гравитация: сверху давит, снизу лечится
+  // центрифугой). Не задан — допуск симметричный, как было у температуры и давления.
+  const sp = (x < n.value && n.spreadLow) || n.spread || 1;
+  return Math.max(n.min || 0, Math.exp(-Math.pow((x - n.value) / sp, 2)));
 }
 // Пища: share — доля съеденного (нехватка), surplus — мощность ферм / нужда (избыток).
 function raceFoodK(race, share, surplus) {
@@ -428,9 +431,12 @@ function raceFactors(env, tox, raceKey) {
     tox: raceNormK(N.toxicity, tox != null ? tox : env.toxicity),
     rad: raceNormK(N.radiation, env.radiation),
     temp: raceNormK(N.tempK, env.tempK),
-    press: raceNormK(N.pressure, env.pressure != null ? env.pressure : (env.atmo ? N.pressure.value : 0)) };
-  k.all = k.tox * k.rad * k.temp * k.press;
-  k.critical = ['tox', 'rad', 'temp', 'press'].filter(x => k[x] <= 0);
+    press: raceNormK(N.pressure, env.pressure != null ? env.pressure : (env.atmo ? N.pressure.value : 0)),
+    // Гравитация тела — не бросок, а следствие его массы и радиуса (planetPhysics в gen.js),
+    // поэтому приходит прямо из env. Нет её в env (старый снимок) — фактор не считаем.
+    grav: raceNormK(N.grav, env.gSurf) };
+  k.all = k.tox * k.rad * k.temp * k.press * k.grav;
+  k.critical = ['tox', 'rad', 'temp', 'press', 'grav'].filter(x => k[x] <= 0);
   return k;
 }
 
@@ -4020,16 +4026,9 @@ const Habitat = (() => {
       row('Токсичность', (tox != null ? tox : s.env.toxicity) + ' / 100', s.k.tox) +
       row('Радиация', s.env.radiation + ' / 100', s.k.rad) +
       tempRow(Math.round(s.env.tempK), s.k.temp) +
-      row('Давление', s.env.pressure + ' / 100', s.k.press);
+      row('Давление', s.env.pressure + ' / 100', s.k.press) +
+      // Тяжесть — такое же условие заселения, как прочие (RACES.human.norm.grav, 2026-12-09).
+      row('Тяжесть', f((s.env.gSurf || 0) / 9.81) + ' g', s.k.grav);
   }
-  // ГРАВИТАЦИЯ — ТОЛЬКО ПОКАЗ, В РАСЧЁТ НЕ ВХОДИТ. В модели расы (raceFactors) её нет: пользователь
-  // задал четыре условия — токсичность, радиация, температура, давление, — и гравитации среди них
-  // не было. Пороги ниже — ДОПУЩЕНИЕ ради цвета в карточке (доля отклонения от земной 9,81 м/с²);
-  // на рост колонии и на k.all они НЕ влияют. Появится норма пользователя — считать отсюда.
-  const GRAV_GOOD = 0.2, GRAV_MID = 0.6;
-  function gravTone(gSurf) {
-    const d = Math.abs((gSurf || 0) / 9.81 - 1);
-    return d <= GRAV_GOOD ? 'good' : d <= GRAV_MID ? 'mid' : 'bad';
-  }
-  return { status, html, average, tone, classOf, COLORS, tempTone, tempName, gravTone };
+  return { status, html, average, tone, classOf, COLORS, tempTone, tempName };
 })();

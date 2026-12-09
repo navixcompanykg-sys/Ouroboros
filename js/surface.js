@@ -141,7 +141,10 @@ function planetConditions(p, gstar, env) {
   const radiation = Math.round(clamp(100 * Math.pow(d0 / d, 2) * (1 - shield) + Math.sqrt(iso * 100) * 0.5));
   const base = { core: 5, hot: 40, rocky: 10, cold: 15, gas: 60, asteroid: 5 }[p.type] || 10;
   const toxicity = Math.round(clamp(base + volc * 0.4 + radiation * 0.2 + pressure * 0.1));
-  return { volcanic: Math.round(volc), pressure: Math.round(pressure), radiation, toxicity, tempK: p.tempK };
+  // gSurf — тяжесть на поверхности, следствие массы и радиуса тела (planetPhysics в gen.js), не
+  // бросок. Условие заселения наравне с прочими (RACES.human.norm.grav), поэтому идёт в env.
+  return { volcanic: Math.round(volc), pressure: Math.round(pressure), radiation, toxicity,
+    tempK: p.tempK, gSurf: p.gSurf };
 }
 
 

@@ -227,7 +227,7 @@ function generateMoons(gstar, star, p) {
       name: p.name + ' ' + ['I', 'II', 'III', 'IV', 'V', 'VI'][k],
       // Поверхность ЛЮБОЙ луны — 12 ячеек (самый малый шар Голдберга), независимо от размера (слово
       // пользователя: «луны у нас 12 гексов»); крупная луна отличается радиусом, массой и метаном.
-      type, diameter: km / 12742, hexRadius: 1,
+      type, diameter: km * 2 / 12742, hexRadius: 1,   // km — РАДИУС (как radiusKm ниже), 12742 — диаметр Земли
       // Для расчётов «по системе» луна стоит там же, где планета: a, d, температура — планеты.
       a: p.a, d: p.d, phase: p.phase, omega: p.omega, period: p.period, tempK: p.tempK,
       ma, mphase: rand(0, Math.PI * 2), momega: (retro ? -1 : 1) * 2 * Math.PI / period,
