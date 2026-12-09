@@ -2768,6 +2768,82 @@ const Colony = (() => {
     return { n, left: ship.pax };
   }
 
+  // ---------- СВОДКА КОЛОНИИ ДЛЯ ПАНЕЛИ (эскиз пользователя 2026-12-09) ----------
+  // Всё, что просил пользователь показать справа вверху: фракция, население, производственная
+  // мощность и содержание В УСЛОВНЫХ ДЕНЬГАХ, прибыльность, прирост, купола и их заполненность,
+  // срок жизни колонии. Считается теми же функциями, что и такт, — своих чисел здесь нет.
+  //   Единые деньги — valueOfRaw (RESOURCE_VALUE): иначе шахту с фермой не сравнить, у них разные
+  //   «валюты». Это тот же эталон, которым меряются цены зданий и кораблей.
+  function dashboard(col, surf) {
+    const s = summary(col, surf);
+    const L = live(col);
+    // Производственная мощность: что колония ДОБЫВАЕТ за такт, в деньгах.
+    const prod = valueOfRaw(s.rate || {});
+    // Содержание: сырьё за сутки → за такт, плюс компонентное содержание, тоже в деньгах.
+    let upRaw = 0, upComp = 0;
+    for (const b of L) {
+      const B = COL_BUILDING[b.kind], U = upkeepOf(B, b);
+      upRaw += valueOfRaw(U.raw) / COL.DAY_TICKS;
+      const cu = compUpkeep(B, b, col);
+      if (cu && cu.comp) for (const m in cu.comp) upComp += valueOfComp(m, cu.tier) * cu.comp[m] / 6;   // час → такт
+      if (cu && cu.multi) for (const k in cu.multi) {
+        const [m, t] = k.split('@');
+        upComp += valueOfComp(m, +t) * cu.multi[k] / 6;
+      }
+    }
+    const up = upRaw + upComp;
+    const domes = L.filter(b => b.kind === 'dome');
+    const load = domeLoad(col);
+    const env = birthEnv(col, surf);
+    return {
+      npc: !!col.npc,
+      pop: col.pop || 0,
+      prod, upkeep: up, profit: prod - up,
+      grow: Math.max(-1, Math.min(1, 2 * env.all - 1)),   // прирост сытого купола за такт
+      domes: domes.length,
+      cap: domeCap(col),
+      // «вместимость исходя из экологии»: сколько мест колония реально удержит при нынешних условиях.
+      capEco: Math.round(domeCap(col) * Math.max(0, Math.min(1, env.all))),
+      lived: load.filter(d => d.n > 0).length,
+      age: Math.max(0, (col.t || 0) - (col.born != null ? col.born : (col.t || 0))),
+      stock: col.stock, comp: col.comp || {},
+    };
+  }
+
+  // Сколько сырья и компонентов НЕ ХВАТАЕТ на содержание (эскиз: «напротив каждого сырья и
+  // компонента сколько не хватает на покрытие содержания»). Считаем суточную потребность всех
+  // живых зданий и вычитаем то, что лежит на складе.
+  function upkeepGap(col) {
+    const raw = {}, comp = {};
+    for (const b of live(col)) {
+      const B = COL_BUILDING[b.kind], U = upkeepOf(B, b);
+      for (const k in U.raw) raw[k] = (raw[k] || 0) + U.raw[k];
+      const cu = compUpkeep(B, b, col);
+      if (cu && cu.comp) for (const m in cu.comp) {
+        const key = m + (cu.tier || 1);
+        comp[key] = (comp[key] || 0) + cu.comp[m] * 24;        // час → сутки
+      }
+      if (cu && cu.multi) for (const k in cu.multi) {
+        const [m, t] = k.split('@');
+        comp[m + t] = (comp[m + t] || 0) + cu.multi[k] * 24;
+      }
+    }
+    const gapRaw = {}, gapComp = {};
+    for (const k in raw) gapRaw[k] = Math.max(0, raw[k] - (col.stock[k] || 0));
+    for (const k in comp) gapComp[k] = Math.max(0, comp[k] - ((col.comp || {})[k] || 0));
+    return { needRaw: raw, needComp: comp, gapRaw, gapComp };
+  }
+
+  // Снос здания игроком (эскиз: «остановить здание, разобрать его»). Возврата материалов НЕТ —
+  // правила возврата пользователь не задавал; здание просто перестаёт существовать и больше не
+  // требует содержания. Выключение — это setShut, оно обратимо, а снос нет.
+  function demolish(col, b) {
+    if (!col || !b || b.dead) return 'здание уже разобрано';
+    b.dead = true;
+    note(col, 'Разобрано: ' + COL_BUILDING[b.kind].name + ' (' + b.q + ', ' + b.r + ')');
+    return null;
+  }
+
   function hexInfo(col, surf, q, r) {
     if (!col) return [];
     const here = live(col).filter(b => b.q === q && b.r === r);
@@ -2843,7 +2919,7 @@ const Colony = (() => {
       meal: { 1: (col.comp || {}).food1 || 0, 2: (col.comp || {}).food2 || 0, 3: (col.comp || {}).food3 || 0 } };
   }
 
-  return { blank, advance, step, build, canBuild, summary, hexInfo, landPax, live, has,
+  return { blank, advance, step, build, canBuild, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     startStock: () => Object.assign({}, START_KIT_STOCK), inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,

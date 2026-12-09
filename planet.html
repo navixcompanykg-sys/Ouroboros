@@ -16,42 +16,33 @@
        низ    — вкладки разделов и главные действия. -->
 <body class="planet">
 
+<!-- РАСКЛАДКА ПО ЭСКИЗУ ПОЛЬЗОВАТЕЛЯ (2026-12-09): планета в центре, по углам четыре панели.
+     Слева вверху — планета и переходы, слева внизу — корабли на ней, справа вверху — колония,
+     справа внизу — склад. Внизу по центру — кнопки разделов. Щелчок по гексу открывает окно гекса. -->
 <div id="scr">
-  <div id="topbar">
-    <div class="tb-name"><span id="h-dot"></span><span id="h-name"></span><span class="s" id="h-type"></span></div>
-    <div class="s tb-env" id="h-env"></div>
-    <div class="s bhline" id="h-bh" hidden></div>
-    <div id="tb-stats"></div>
-  </div>
-
-  <button id="tg-l" class="rail-tg" title="Свернуть слои">‹</button>
-  <aside id="rail-l">
-    <div class="rg-h">Слои карты</div>
-    <div id="layers"></div>
-    <div id="card">
-      <div class="c-head">
-        <div id="c-swatch"></div>
-        <div><div id="c-name"></div><div id="c-type"></div></div>
-        <button id="c-close" aria-label="Закрыть" hidden>✕</button>
-      </div>
-      <div id="c-body"></div>
-    </div>
-  </aside>
-
   <main id="maparea"><canvas id="view"></canvas></main>
 
-  <aside id="rail-r">
-    <button class="rail-x" id="rail-r-x" aria-label="Закрыть">✕</button>
-    <div id="colony"></div>
-  </aside>
-  <button id="tg-r" class="rail-tg" title="Свернуть панель колонии">›</button>
+  <aside id="p-lt" class="pnl"></aside>
+  <aside id="p-lb" class="pnl"></aside>
+  <aside id="p-rt" class="pnl"></aside>
+  <aside id="p-rb" class="pnl"></aside>
 
-  <div id="botbar">
-    <div id="vtabs"></div>
-    <div class="bb-acts">
-      <button id="b-system" title="Карта звёздной системы">Система</button>
-      <button id="b-takeoff" class="primary" title="Вернуться на орбиту">Взлёт</button>
-    </div>
+  <div id="botbar"><div id="vtabs"></div></div>
+</div>
+
+<!-- Раздел (строительство, производство, рейсы, верфь, управление, биржа) — поверх карты. -->
+<div id="sect-wrap" hidden>
+  <div id="sect" class="glass">
+    <button id="sect-x" class="rail-x" aria-label="Закрыть">✕</button>
+    <div id="sect-body"></div>
+  </div>
+</div>
+
+<!-- Окно гекса: что на нём лежит, что стоит, и что с этим можно сделать. -->
+<div id="hex-wrap" hidden>
+  <div id="hexpop" class="glass">
+    <button id="hex-x" class="rail-x" aria-label="Закрыть">✕</button>
+    <div id="hex-body"></div>
   </div>
 </div>
 
@@ -65,6 +56,8 @@
 <script src="js/galaxy-gen.js"></script>
 <script src="js/surface.js"></script>
 <script src="js/viewport.js"></script>
+<script src="js/hexsphere.js"></script>
+<script src="js/globe.js"></script>
 <script src="js/ships.js"></script>
 <script src="js/store.js"></script>
 <script src="js/components.js"></script>

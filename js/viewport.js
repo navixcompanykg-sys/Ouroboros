@@ -105,9 +105,14 @@ function createViewport(cvs, opts) {
         if (opts.onPanStart) opts.onPanStart();
       }
       if (drag.moved) {
-        vp.x -= (px(e) - prev.x) / vp.zoom;
-        vp.y -= (py(e) - prev.y) / vp.zoom;
-        vp.clampPan();
+        const dx = px(e) - prev.x, dy = py(e) - prev.y;
+        // Экран может взять перетаскивание на себя (глобус планеты ВРАЩАЕТСЯ, а не ездит):
+        // opts.onDrag вернул true — камеру не двигаем.
+        if (!(opts.onDrag && opts.onDrag(dx, dy))) {
+          vp.x -= dx / vp.zoom;
+          vp.y -= dy / vp.zoom;
+          vp.clampPan();
+        }
       }
     }
   });

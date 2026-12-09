@@ -1,0 +1,182 @@
+// ГЛОБУС ПЛАНЕТЫ: поверхность показана настоящим шаром из шестиугольников (решение пользователя
+// 2026-12-09, присланная картинка — шар, выложенный шестиугольными плитами).
+//
+// ГЕОМЕТРИЯ НЕ САМОДЕЛЬНАЯ: это полиэдр Голдберга (js/hexsphere.js) — стандартное решение задачи
+// «шар из шестиугольников», то же, что в hexasphere.js и Goldberg в Babylon.js. 12 пятиугольников
+// есть всегда, без них сферу шестиугольниками не замостить; число ячеек 10·T² + 2 — 12, 42, 92, 162.
+//
+// ПЕРЕХОДНЫЙ ШАГ: данные поверхности пока прежние (гексы плоской карты, 7…61), поэтому каждая ячейка
+// шара красится по БЛИЖАЙШЕМУ гексу — широта гекса это его строка, долгота — место в строке.
+// Когда генерация поверхности перейдёт на такие же ячейки (12 — луны и астероиды, 42 / 92 / 162 —
+// планеты, решение пользователя), сопоставление уйдёт: ячейка станет гексом напрямую.
+//
+// Проекция ортографическая, как глобус в руках: точка шара поворачивается на yaw (вокруг оси планеты)
+// и pitch (наклон к зрителю), видно то, что смотрит на зрителя.
+const Globe = (() => {
+  const TILT_MAX = Math.PI / 2 * 0.98;
+  const PLATE = 0.93;            // доля плиты от ячейки: остаток — светящийся шов между плитами
+
+  // ---------- широта и долгота ГЕКСА плоской карты (для сопоставления) ----------
+  function bands(hexes, R) {
+    const by = new Map();
+    for (const h of hexes) {
+      if (!by.has(h.r)) by.set(h.r, []);
+      by.get(h.r).push(h);
+    }
+    const rows = [...by.keys()].sort((a, b) => a - b);
+    for (const r of rows) by.get(r).sort((a, b) => a.q - b.q);
+    return { rows, by, R };
+  }
+  const latOf = (r, R, edge) => Math.PI / 2 - Math.PI * ((r + R + edge) / (2 * R + 1));
+  const lonOf = (i, n, edge) => 2 * Math.PI * ((i + edge) / n);
+
+  // ---------- поворот и проекция ----------
+  function spin(v, yaw, pitch) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const x1 = v[0] * cy - v[2] * sy, z1 = v[0] * sy + v[2] * cy;
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    return { x: x1, y: v[1] * cp - z1 * sp, z: v[1] * sp + z1 * cp };
+  }
+  const toScreen = (p, view) => ({ x: view.cx + p.x * view.rad, y: view.cy - p.y * view.rad });
+
+  // ---------- связка «ячейка шара → гекс карты» ----------
+  // Дробление подбирается по числу гексов, чтобы плиты были соразмерны прежним клеткам.
+  const SIZE_FOR = n => n <= 12 ? 1 : n <= 25 ? 2 : n <= 45 ? 3 : 4;
+  const linked = new WeakMap();
+  function sphereOf(hexes, R) {
+    let L = linked.get(hexes);
+    if (L) return L;
+    const g = bands(hexes, R);
+    const S = HexSphere.build(SIZE_FOR(hexes.length));
+    const pts = hexes.map(h => {
+      const row = g.by.get(h.r), n = row.length, i = row.indexOf(h);
+      const lat = (latOf(h.r, R, 0) + latOf(h.r, R, 1)) / 2, lon = lonOf(i, n, 0.5);
+      const cl = Math.cos(lat);
+      return { h, v: [cl * Math.cos(lon), Math.sin(lat), cl * Math.sin(lon)] };
+    });
+    const owner = S.cells.map(c => {
+      let best = null, bd = -2;
+      for (const p of pts) {
+        const d = c.p[0] * p.v[0] + c.p[1] * p.v[1] + c.p[2] * p.v[2];
+        if (d > bd) { bd = d; best = p.h; }
+      }
+      return best;
+    });
+    const first = new Map();                      // гекс → первая его ячейка (для построек)
+    owner.forEach((h, i) => { if (h && !first.has(h)) first.set(h, S.cells[i]); });
+    L = { g, S, owner, first };
+    linked.set(hexes, L);
+    return L;
+  }
+
+  // Плита ячейки: её вершины, стянутые к центру на долю PLATE, — между плитами остаётся шов.
+  function plate(cell, view) {
+    const pts = [];
+    let front = 0;
+    for (const v of cell.poly) {
+      const m = [cell.p[0] + (v[0] - cell.p[0]) * PLATE,
+                 cell.p[1] + (v[1] - cell.p[1]) * PLATE,
+                 cell.p[2] + (v[2] - cell.p[2]) * PLATE];
+      const L = Math.hypot(m[0], m[1], m[2]) || 1;
+      const p = spin([m[0] / L, m[1] / L, m[2] / L], view.yaw, view.pitch);
+      pts.push(p);
+      if (p.z > 0) front++;
+    }
+    return front > 0 ? pts : null;
+  }
+
+  // Щелчок: от экрана к ближайшей ячейке шара, от неё — к гексу карты.
+  function hexAt(sx, sy, hexes, R, view) {
+    const X = (sx - view.cx) / view.rad, Y = (view.cy - sy) / view.rad;
+    const d2 = X * X + Y * Y;
+    if (d2 > 1) return null;
+    const Z = Math.sqrt(1 - d2);
+    const cp = Math.cos(-view.pitch), sp = Math.sin(-view.pitch);   // обратный наклон
+    const y0 = Y * cp - Z * sp, z1 = Y * sp + Z * cp;
+    const cy = Math.cos(-view.yaw), sy2 = Math.sin(-view.yaw);      // обратный поворот вокруг оси
+    const dir = [X * cy - z1 * sy2, y0, X * sy2 + z1 * cy];
+    const L = sphereOf(hexes, R);
+    let bi = -1, bd = -2;
+    L.S.cells.forEach((c, i) => {
+      const d = c.p[0] * dir[0] + c.p[1] * dir[1] + c.p[2] * dir[2];
+      if (d > bd) { bd = d; bi = i; }
+    });
+    return bi < 0 ? null : L.owner[bi];
+  }
+
+  // ---------- рисование ----------
+  // opts.paint(h) → цвет плиты; opts.marks — постройки; opts.sel — выделенный гекс.
+  function draw(c, hexes, R, view, opts) {
+    const L = sphereOf(hexes, R), o = opts || {};
+    c.save();
+    // Подложка: ореол, светящаяся кромка и тёмное нутро — её и видно в швах между плитами.
+    const halo = c.createRadialGradient(view.cx, view.cy, view.rad * 0.7, view.cx, view.cy, view.rad * 1.14);
+    halo.addColorStop(0, 'rgba(60,170,230,0)');
+    halo.addColorStop(0.85, 'rgba(70,190,245,0.26)');
+    halo.addColorStop(1, 'rgba(70,190,245,0)');
+    c.beginPath(); c.arc(view.cx, view.cy, view.rad * 1.14, 0, Math.PI * 2);
+    c.fillStyle = halo; c.fill();
+    c.beginPath(); c.arc(view.cx, view.cy, view.rad, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(70,190,245,0.45)'; c.fill();
+    c.beginPath(); c.arc(view.cx, view.cy, view.rad * 0.985, 0, Math.PI * 2);
+    c.fillStyle = '#06101a'; c.fill();
+
+    L.S.cells.forEach((cell, i) => {
+      const pts = plate(cell, view);
+      if (!pts) return;
+      const h = L.owner[i];
+      c.beginPath();
+      pts.forEach((p, k) => { const s = toScreen(p, view); k ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); });
+      c.closePath();
+      c.fillStyle = h && o.paint ? o.paint(h) : '#223246';
+      c.fill();
+      // Притенение к краю диска: объём без расчёта освещения по нормали.
+      const cen = spin(cell.p, view.yaw, view.pitch);
+      const shade = Math.max(0, 1 - cen.z);
+      if (shade > 0.01) { c.fillStyle = 'rgba(0,0,0,' + (shade * 0.6).toFixed(3) + ')'; c.fill(); }
+      c.strokeStyle = 'rgba(130,230,255,' + (0.12 + 0.28 * Math.max(0, cen.z)).toFixed(3) + ')';
+      c.lineWidth = Math.max(1, view.rad * 0.005);
+      c.stroke();
+    });
+
+    // Постройки — коробки на стойках: основание на плите, верх приподнят по нормали.
+    for (const m of (o.marks || [])) {
+      const h = hexes.find(x => x.q === m.q && x.r === m.r); if (!h) continue;
+      const cell = L.first.get(h); if (!cell) continue;
+      const cen = spin(cell.p, view.yaw, view.pitch);
+      if (cen.z <= 0.02) continue;
+      const s = toScreen(cen, view);
+      const up = toScreen({ x: cen.x * 1.1, y: cen.y * 1.1, z: cen.z }, view);
+      const w = Math.max(2.5, view.rad * 0.03 * (0.5 + cen.z * 0.5));
+      c.beginPath(); c.moveTo(s.x, s.y); c.lineTo(up.x, up.y);
+      c.strokeStyle = 'rgba(8,16,30,0.85)'; c.lineWidth = Math.max(1.5, w * 0.5); c.stroke();
+      c.beginPath(); c.rect(up.x - w, up.y - w, w * 2, w * 2);
+      c.fillStyle = m.fill || 'rgba(14,22,40,0.92)'; c.fill();
+      c.strokeStyle = m.stroke || '#8fb4ff'; c.lineWidth = Math.max(1, w * 0.3); c.stroke();
+      if (m.text && w > 4) {
+        c.fillStyle = m.ink || '#dce7ff';
+        c.font = Math.round(w * 1.4) + 'px system-ui, sans-serif';
+        c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillText(m.text, up.x, up.y + w * 0.05);
+      }
+    }
+
+    if (o.sel) {                                   // выделение — белый контур всех плит этого гекса
+      L.S.cells.forEach((cell, i) => {
+        if (L.owner[i] !== o.sel) return;
+        const pts = plate(cell, view); if (!pts) return;
+        c.beginPath();
+        pts.forEach((p, k) => { const s = toScreen(p, view); k ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); });
+        c.closePath();
+        c.strokeStyle = '#ffffff'; c.lineWidth = 2.5; c.stroke();
+      });
+    }
+    c.restore();
+    return L;
+  }
+
+  // Ограничение наклона: за полюс не заваливаемся, иначе теряется «верх-низ».
+  const clampPitch = p => Math.max(-TILT_MAX, Math.min(TILT_MAX, p));
+
+  return { draw, hexAt, bands, sphereOf, toScreen, clampPitch, latOf, lonOf, SIZE_FOR };
+})();

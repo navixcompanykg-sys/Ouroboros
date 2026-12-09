@@ -28,9 +28,23 @@
   const S = 40; // размер гекса (мировые единицы)
   const center = h => ({ x: S * Math.sqrt(3) * (h.q + h.r / 2), y: S * 1.5 * h.r });
   let layer = 'terrain', selected = null;
+  // ГЛОБУС (ТЗ §8.21, решение пользователя 2026-12-09): та же карта на шаре. Секторов ровно столько
+  // же — это ТЕ ЖЕ гексы: строка r — широтный пояс, место в строке — долгота. Генерация и раскладка
+  // сырья не меняются вовсе, меняется только проекция (js/globe.js).
+  const VIEW_KEY = 'ouro.v3.planetView';
+  let mode = (() => { try { return localStorage.getItem(VIEW_KEY) === 'globe' ? 'globe' : 'map'; } catch (_) { return 'map'; } })();
+  const spin = { yaw: 0, pitch: 0.35 };          // поворот вокруг оси и наклон к зрителю
 
   const cam = createViewport(cvs, {
     onTap: handleTap,
+    // В режиме глобуса перетаскивание ВРАЩАЕТ планету: по горизонтали вокруг оси, по вертикали
+    // наклоняет — «как вверх, так и вниз» (слова пользователя). Камера при этом стоит.
+    onDrag: (dx, dy) => {
+      if (mode !== 'globe') return false;
+      spin.yaw -= dx / Math.max(60, globeView().rad);
+      spin.pitch = Globe.clampPitch(spin.pitch + dy / Math.max(60, globeView().rad));
+      return true;
+    },
     minZoom: () => fitZoom(), // дальше «всё в экран» не отдаляем
     maxZoom: () => fitZoom() * 6,
     panLimit: () => S * 1.5 * (surf.radius + 1), // центр обзора — над картой
@@ -38,6 +52,14 @@
   const fitZoom = () => Math.min(cam.W, cam.H) * 0.36 / (S * 1.5 * (surf.radius + 0.8));
   cam.zoom = fitZoom();
   cam.y = -S * 0.8; // чуть ниже центра — сверху панели
+
+  // Шар на экране: центр и радиус. Масштаб берётся у той же камеры, что и у плоской карты,
+  // поэтому колесо и щипок работают привычно.
+  function globeView() {
+    const base = Math.min(cam.W, cam.H) * 0.40;
+    const k = Math.max(0.6, Math.min(3, cam.zoom / fitZoom()));
+    return { cx: cam.W / 2, cy: cam.H / 2, rad: base * k, yaw: spin.yaw, pitch: spin.pitch };
+  }
 
   // ---------- Слой ресурса: максимум по гексам — для шкалы цвета ----------
   const maxOf = key => Math.max(1, ...surf.hexes.map(h => h.res[key] || 0));
@@ -61,7 +83,25 @@
     }
     ctx.closePath();
   }
+  // Цвет сектора — тот же, что у плоской карты: местность или шкала ресурса.
+  function hexColor(h, mx) {
+    return layer === 'terrain' ? SURFACE_TYPES[h.type].color : heat((h.res[layer] || 0) / mx);
+  }
+  function drawGlobe() {
+    ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
+    drawBackdrop(ctx, cam, bgStars);
+    const mx = layer === 'terrain' ? 0 : maxOf(layer);
+    const marks = (typeof PlanetUI !== 'undefined' ? PlanetUI.marks() : []).map(m => ({
+      q: m.q, r: m.r, text: m.text,
+      fill: m.kind === 'ship' ? 'rgba(255,205,120,0.92)' : m.kind === 'site' ? 'rgba(130,160,210,0.75)' : 'rgba(14,22,40,0.88)',
+      stroke: m.kind === 'ship' ? '#ffd48a' : '#8fb4ff',
+      ink: m.kind === 'ship' ? '#2a1c04' : '#dce7ff',
+    }));
+    Globe.draw(ctx, surf.hexes, surf.radius, globeView(),
+      { paint: h => hexColor(h, mx), marks, sel: selected });
+  }
   function draw() {
+    if (mode === 'globe') return drawGlobe();
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
     drawBackdrop(ctx, cam, bgStars);
     const sz = S * cam.zoom, mx = layer === 'terrain' ? 0 : maxOf(layer);
@@ -109,6 +149,12 @@
 
   // ---------- Ввод ----------
   function handleTap(sx, sy) {
+    if (mode === 'globe') {                   // с шара — обратной проекцией (js/globe.js)
+      selected = Globe.hexAt(sx, sy, surf.hexes, surf.radius, globeView());
+      renderCard();
+      if (typeof PlanetUI !== 'undefined') PlanetUI.render();
+      return;
+    }
     const w = cam.toWorld(sx, sy);
     // Перевод пикселей в осевые координаты с округлением кубических (pointy-top).
     const q = (Math.sqrt(3) / 3 * w.x - w.y / 3) / S, r = (2 / 3 * w.y) / S;
@@ -125,6 +171,9 @@
   // На гексе — число сырья (1…90 из 100); добыча за такт равна ему (ТЗ §5.2).
   const f2 = v => Math.round(v).toLocaleString('ru');
   function renderHud() {
+    // Верхней полосы больше нет: всё, что в ней было, переехало в панель планеты (planet-ui).
+    // Функция осталась пустой — её зовут из нескольких мест, и выбрасывать её сейчас лишний риск.
+    if (!$('h-name')) return;
     const T = PLANET_TYPES[planet.type], e = surf.env;
     $('h-name').textContent = planet.name;
     $('h-dot').style.background = T.colors[1];
@@ -138,11 +187,23 @@
   }
   function renderLayers() {
     const present = RESOURCES.filter(r => surf.hexes.some(h => h.res[r.key]));
-    $('layers').innerHTML = `<button class="chip${layer === 'terrain' ? ' on' : ''}" data-l="terrain">Местность</button>` +
+    // Кнопки слоёв живут ВНУТРИ панели планеты, а её рисует planet-ui — при первом вызове
+    // контейнера может ещё не быть.
+    const box = $('layers'); if (!box) return;
+    box.innerHTML =
+      `<button class="chip${mode === 'globe' ? ' on' : ''}" data-v="globe">${mode === 'globe' ? 'Глобус' : 'Плоская карта'}</button>` +
+      `<button class="chip${layer === 'terrain' ? ' on' : ''}" data-l="terrain">Местность</button>` +
       present.map(r => `<button class="chip${layer === r.key ? ' on' : ''}" data-l="${r.key}">${r.name}</button>`).join('');
   }
-  $('layers').addEventListener('click', e => {
+  // Слушаем на документе: контейнер слоёв пересоздаётся вместе с панелью планеты.
+  document.addEventListener('click', e => {
+    if (!e.target.closest || !e.target.closest('#layers')) return;
     const b = e.target.closest('.chip'); if (!b) return;
+    if (b.dataset.v) {                        // переключение «шар ↔ плоская карта»
+      mode = mode === 'globe' ? 'map' : 'globe';
+      try { localStorage.setItem(VIEW_KEY, mode); } catch (_) {}
+      renderLayers(); return;
+    }
     layer = b.dataset.l; renderLayers(); renderCard();
   });
 
@@ -185,65 +246,22 @@
     }).join('') + '</div>';
   }
 
+  // Карточки в рельсе больше нет: по эскизу пользователя (2026-12-09) щелчок по гексу открывает
+  // ОКНО ГЕКСА поверх карты — его рисует planet-ui (hexWindow), здесь только передаём выбранный гекс.
   function renderCard() {
-    $('c-close').hidden = !selected;
-    if (selected) {
-      const h = selected, ST = SURFACE_TYPES[h.type];
-      $('c-swatch').style.background = ST.color;
-      $('c-name').textContent = ST.name;
-      $('c-type').textContent = `Гекс ${h.q}, ${h.r}` + (h.crater ? ' · кратеры' : '') + (h.fresh ? ' · пресная вода' : '') + (h.deposits ? ' · месторождение' : '');
-      $('c-body').innerHTML = bldRows(h) + resRows(h.res, h.deposits) +
-        `<div class="rr"><span class="rn">${planet.type === 'gas' ? 'Примеси' : 'Пустая порода'}</span><span></span><span class="rv">${h.waste}</span></div>` +
-        '<div class="note">Гекс вмещает 100: сырьё и пустая порода. Добыча за такт (10 минут) — столько, сколько лежит на гексе. ◆ — месторождение.</div>';
-    } else {
-      const T = PLANET_TYPES[planet.type];
-      const total = {};
-      for (const h of surf.hexes) for (const k in h.res) total[k] = (total[k] || 0) + h.res[k];
-      $('c-swatch').style.background = `radial-gradient(circle at 35% 35%, ${T.colors[0]}, ${T.colors[1]} 60%, ${T.colors[2]})`;
-      $('c-name').textContent = 'Вся планета';
-      $('c-type').textContent = 'Сумма по всем гексам';
-      // Пригодность для заселения (Habitat, colony.js): с колонией — с её токсичностью.
-      const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
-      const tox = col && typeof Colony !== 'undefined' ? Colony.ecology(col, surf).tox : null;
-      const hab = typeof Habitat !== 'undefined' ? '<div class="habbox">' + Habitat.html(planet, gstar, World.galaxy(), tox) + '</div>' : '';
-      $('c-body').innerHTML = hab + resRows(total) + '<div class="note">Сумма по всем гексам планеты — столько дали бы за такт все гексы сразу. Выберите гекс — покажется его сырьё.</div>';
-    }
+    if (typeof PlanetUI !== 'undefined' && PlanetUI.openHex) PlanetUI.openHex(selected);
   }
-  $('c-close').onclick = () => { selected = null; renderCard(); };
-  $('b-system').onclick = () => { location.href = World.systemUrl(gstar.id); };
-  $('b-takeoff').onclick = () => { location.href = World.systemUrl(gstar.id) + '&takeoff=1'; };
-  if (lowOrbit) $('b-takeoff').textContent = 'Уйти с орбиты';
+  // Переходы «Система / Галактика / Взлёт» теперь в панели планеты (planet-ui, data-go).
 
-  // Рельсы сворачиваются шевроном (ПК/планшет) и выезжают снизу (телефон) — docs/Интерфейс.md.
-  // Состояние запоминается, чтобы экран не пересобирался при каждом заходе.
-  const RAIL_KEY = 'ouro.v3.rails';
-  const rails = (() => { try { return JSON.parse(localStorage.getItem(RAIL_KEY)) || {}; } catch (_) { return {}; } })();
-  const compact = () => window.matchMedia('(max-width: 860px), (max-height: 480px) and (orientation: landscape)').matches;
-  function applyRails() {
-    for (const side of ['l', 'r']) {
-      const el = $('rail-' + side), open = rails[side] !== false;
-      el.classList.toggle('off', !open && !compact());
-      el.classList.toggle('on', !!rails['m' + side] && compact());
-      $('tg-' + side).textContent = side === 'l' ? (open ? '‹' : '›') : (open ? '›' : '‹');
-    }
-  }
-  function toggleRail(side) {
-    if (compact()) rails['m' + side] = !rails['m' + side];
-    else rails[side] = rails[side] === false;
-    try { localStorage.setItem(RAIL_KEY, JSON.stringify(rails)); } catch (_) {}
-    applyRails();
-  }
-  $('tg-l').onclick = () => toggleRail('l');
-  $('tg-r').onclick = () => toggleRail('r');
-  $('rail-r-x').onclick = () => { rails.mr = false; applyRails(); };
-  window.addEventListener('resize', applyRails);
-  applyRails();
-  document.getElementById('vtabs').addEventListener('click', () => {
-    if (compact() && !rails.mr) { rails.mr = true; applyRails(); }
-  });
+  // Рельс и шевронов больше нет: по эскизу 2026-12-09 панели стоят по углам поверх карты.
+
+
   if (typeof PlanetUI !== 'undefined') PlanetUI.init({
     gstar, planet, surf, selected: () => selected, redraw: () => {},
   });
+
+  // planet-ui перерисовывает панель планеты и просит заново поставить кнопки слоёв.
+  if (typeof PlanetUI !== 'undefined') PlanetUI.renderLayersHook = renderLayers;
 
   window.__dbg = () => ({ planet, surf, cam, colony: () => PlanetUI.colony(), ship: () => World.active(),
     // Прокрутить время вперёд: такт колонии 10 реальных минут, живьём не посмотреть.

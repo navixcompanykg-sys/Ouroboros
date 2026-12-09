@@ -12,6 +12,8 @@ const PlanetUI = (() => {
   let tbl = null, col = null, ctxRef = null, view = 'ship', modal = null, lowOrbit = false;
   let rTarget = 'need', rScan = null;   // раздел «Рейсы»: цель и последний скан (кэш на 10 с)
 
+  // Раздел открыт поверх карты (sectOpen) и окно гекса (hexOpen) — состояние экрана планеты.
+  let sectOpen = false, hexOpen = null;
   const VIEWS = [['ship', 'Корабль'], ['wh', 'Склад'], ['build', 'Строительство'],
     ['prod', 'Производство'], ['route', 'Рейсы'], ['yard', 'Верфь'], ['fleet', 'Флот']];
 
@@ -89,22 +91,193 @@ const PlanetUI = (() => {
     const st = Ship.stats(tbl, ship);
     const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
     const sel = ctxRef.selected();
-    // Вкладки — в нижней ленте, счётчики — в верхней полосе, раздел — в правой рельсе
-    // (docs/Интерфейс.md §1: частое не прячем за кнопкой).
-    $('vtabs').innerHTML = VIEWS.map(v => '<button class="vt' + (view === v[0] ? ' on' : '') +
+    // Четыре угла (эскиз пользователя 2026-12-09) и кнопки разделов внизу по центру.
+    $('p-lt').innerHTML = panelPlanet();
+    $('p-lb').innerHTML = panelShips();
+    $('p-rt').innerHTML = panelColony();
+    $('p-rb').innerHTML = panelStock();
+    $('vtabs').innerHTML = SECTIONS.map(v => '<button class="vt' + (view === v[0] && sectOpen ? ' on' : '') +
       '" data-view="' + v[0] + '">' + v[1] + '</button>').join('');
-    $('tb-stats').innerHTML = topStats(ship, st);
-    const body = view === 'ship' ? shipView(ship, st, here, sel)
-      : view === 'wh' ? whView(ship, st, here)
-      : view === 'build' ? buildView(ship, here, sel)
-      : view === 'prod' ? prodView()
-      : view === 'route' ? routeView(ship, here)
-      : view === 'yard' ? yardView()
-      : fleetView(ship);
-    $('colony').innerHTML = body + logBlock();
+    if (PlanetUI.renderLayersHook) PlanetUI.renderLayersHook();   // кнопки слоёв живут в панели планеты
+    // Раздел — поверх карты, открывается кнопкой снизу.
+    $('sect-wrap').hidden = !sectOpen;
+    if (sectOpen) {
+      $('sect-body').innerHTML = (view === 'ship' ? shipView(ship, st, here, sel)
+        : view === 'wh' ? whView(ship, st, here)
+        : view === 'build' ? buildView(ship, here, sel)
+        : view === 'prod' ? prodView()
+        : view === 'route' ? routeView(ship, here)
+        : view === 'yard' ? yardView()
+        : fleetView(ship)) + logBlock();
+    }
+    // Окно гекса.
+    $('hex-wrap').hidden = !hexOpen;
+    if (hexOpen) $('hex-body').innerHTML = hexWindow(hexOpen);
     $('con-wrap').hidden = !modal;
     if (modal) renderModal(sel);
   }
+  // ---------- ЧЕТЫРЕ ПАНЕЛИ ПО УГЛАМ (эскиз пользователя 2026-12-09) ----------
+  // Слева вверху — планета и переходы, слева внизу — корабли на ней, справа вверху — колония,
+  // справа внизу — склад. Числа берутся у Colony (dashboard/upkeepGap) и Ship — своих расчётов тут нет.
+  const SECTIONS = [['build', 'Строительство'], ['prod', 'Производство'], ['route', 'Рейсы'],
+    ['yard', 'Верфь'], ['ship', 'Управление'], ['wh', 'Биржа']];
+
+  // Строка «название — значение» внутри одной сетки .kv (у planet-ui есть свой kv, он оборачивает
+  // каждую пару в свой блок — здесь это дало бы вложенные сетки).
+  const row = (k, v) => '<span>' + k + '</span><b>' + v + '</b>';
+  function panelPlanet() {
+    const p = ctxRef.planet, T = PLANET_TYPES[p.type];
+    const env = ctxRef.surf.env || {};
+    return '<div class="ph">Планета</div>' +
+      '<div style="font-weight:600;font-size:14px;margin-bottom:2px">' + p.name + '</div>' +
+      '<div class="kv">' +
+      row('Тип', T.name) +
+      row('Размер', ctxRef.surf.hexes.length + ' гексов') +
+      row('Температура', Math.round(env.tempK || 0) + ' K') +
+      row('Жизнь', LIFE_STATES[p.life].name) +
+      '</div>' +
+      // БАЛАНС ИГРОКА (просьба пользователя 2026-12-09). Кошелёк ОБЩИЙ на все колонии (ТЗ §8.31),
+      // поэтому стоит в панели игрока, а не в сводке конкретной колонии.
+      '<div class="kv" style="margin-top:6px;border-top:1px solid var(--line);padding-top:6px">' +
+      row('Баланс', n0(Math.round(World.crypto != null ? World.crypto : (col ? col.crypto : 0))) + ' крипты') +
+      '</div>' +
+      '<div class="acts">' +
+      '<button data-go="system">Система</button>' +
+      '<button data-go="galaxy">Галактика</button>' +
+      '<button data-go="takeoff" class="primary">Взлёт</button>' +
+      '</div>' +
+      '<div class="acts" id="layers"></div>';
+  }
+
+  // Корабли НА ЭТОЙ ПЛАНЕТЕ: метка принадлежности, класс, трюм, энергия, номер флота.
+  function panelShips() {
+    const here = World.fleet().filter(s => s.star === ctxRef.gstar.id
+      && s.planet === ctxRef.planet.index && s.landed);
+    if (!here.length) return '<div class="ph">Корабли на планете</div>' +
+      '<div class="note">Здесь нет ни одного корабля.</div>';
+    const act = World.activeId();
+    return '<div class="ph">Корабли на планете</div>' + here.map(s => {
+      const st = Ship.stats(tbl, s);
+      const cargo = st.capacity > 0 ? Math.min(1, Ship.cargoUsed(s) / st.capacity) : 0;
+      const fuel = typeof s.fuel === 'number' ? s.fuel : 1;
+      const cls = (findDesign(s.design) ? shipClass(findDesign(s.design).decks.length).name : '—');
+      return '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '">' +
+        '<span class="dot" style="background:' + (s.npc ? '#f0883e' : '#3fb950') + '" title="' +
+        (s.npc ? 'чужой' : 'ваш') + '"></span>' +
+        '<span class="nm">' + (s.design || 'корабль') + ' #' + s.id + '<i>' + cls + '</i></span>' +
+        '<span class="gg">' +
+        gauge(cargo, '#8fb4ff', 'трюм') + gauge(fuel, '#ffd48a', 'энергия') +
+        (s.fleet ? '<span class="fl">#' + s.fleet + '</span>' : '') +
+        '</span></button>';
+    }).join('');
+  }
+  const gauge = (v, color, title) => '<span title="' + title + '"><i style="width:' +
+    Math.round(Math.max(0, Math.min(1, v)) * 100) + '%;background:' + color + '"></i></span>';
+
+  function panelColony() {
+    if (!col) return '<div class="ph">Колония</div><div class="note">Колонии здесь нет.</div>';
+    const d = Colony.dashboard(col, ctxRef.surf);
+    const m = x => n0(Math.round(x)) + ' у.е.';
+    return '<div class="ph">Колония</div>' +
+      '<div class="kv">' +
+      row('Фракция', d.npc ? 'чужая' : 'ваша') +
+      row('Население', n0(d.pop)) +
+      row('Производство', m(d.prod) + ' / такт') +
+      row('Содержание', m(d.upkeep) + ' / такт') +
+      row('Прибыльность', '<b style="color:' + (d.profit >= 0 ? '#3fb950' : '#f85149') + '">' +
+        (d.profit >= 0 ? '+' : '−') + m(Math.abs(d.profit)) + '</b>') +
+      row('Прирост населения', (d.grow >= 0 ? '+' : '−') + Math.abs(d.grow).toFixed(2).replace('.', ',') + ' / такт') +
+      row('Купола', d.domes + ' · мест ' + d.cap + (d.capEco !== d.cap ? ' (по экологии ' + d.capEco + ')' : '')) +
+      row('Заселено', d.pop + ' из ' + d.cap) +
+      row('Срок жизни', hrs(d.age)) +
+      '</div>';
+  }
+
+  // Склад: сперва сырьё, потом компоненты по уровням A/B/C; рядом — сколько не хватает на содержание.
+  function panelStock() {
+    if (!col) return '<div class="ph">Склад</div><div class="note">Колонии здесь нет.</div>';
+    const G = Colony.upkeepGap(col);
+    let out = '<div class="ph">Склад</div><div class="wh">';
+    for (const r of RAW_ALL) {
+      const have = col.stock[r.key] || 0, gap = G.gapRaw[r.key] || 0;
+      if (!have && !gap && !G.needRaw[r.key]) continue;
+      out += '<span>' + r.name + '</span><span class="v">' + n0(Math.round(have)) + '</span>' +
+        '<span class="' + (gap > 0 ? 'need' : 'ok') + '">' + (gap > 0 ? '−' + n0(Math.ceil(gap)) : '·') + '</span>';
+    }
+    out += '</div><div class="ph" style="margin-top:8px">Компоненты (1/2/3 ур.)</div><div class="wh">';
+    for (const t of MAT_TYPES) {
+      const v = [1, 2, 3].map(l => Math.round((col.comp || {})[t.key + l] || 0));
+      const gaps = [1, 2, 3].map(l => Math.ceil(G.gapComp[t.key + l] || 0));
+      if (!v.some(x => x) && !gaps.some(x => x)) continue;
+      out += '<span>' + t.name + '</span><span class="v">' + v.join(' / ') + '</span>' +
+        '<span class="' + (gaps.some(x => x > 0) ? 'need' : 'ok') + '">' +
+        (gaps.some(x => x > 0) ? '−' + gaps.join('/') : '·') + '</span>';
+    }
+    return out + '</div>';
+  }
+
+  // ---------- ОКНО ГЕКСА (эскиз пользователя 2026-12-09) ----------
+  // «Щелчок по пустому гексу открывает всплывающее окно гекса, где видно ресурсы на нём и строения
+  // и можно сделать постройку, остановить здание, разобрать его».
+  // Что на гексе лежит и что на нём стоит — спрашиваем у Colony.hexInfo, своих расчётов нет.
+  function hexWindow(h) {
+    if (!h) return '';
+    const ST = SURFACE_TYPES[h.type];
+    const ship = World.active();
+    const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
+    let out = '<div style="font-weight:600;font-size:15px">' + ST.name + '</div>' +
+      '<div class="sub">Гекс ' + h.q + ', ' + h.r + (h.crater ? ' · кратеры' : '') +
+      (h.fresh ? ' · пресная вода' : '') + (h.deposits ? ' · месторождение' : '') + '</div>';
+
+    // 1. что лежит на гексе
+    const res = RESOURCES.filter(r => h.res[r.key] > 0);
+    out += '<div class="sect"><div class="rg-h">Сырьё на гексе</div>' +
+      (res.length ? '<div class="kv">' + res.map(r =>
+        '<span>' + r.name + (h.deposits && h.deposits.includes(r.key) ? ' ◆' : '') + '</span><b>' +
+        n0(h.res[r.key]) + '</b>').join('') + '</div>'
+        : '<div class="note">Ресурсов нет.</div>') +
+      '<div class="note">Гекс вмещает 100: сырьё и пустая порода (' + n0(h.waste) + ').</div></div>';
+
+    // 2. что на нём стоит — и что с этим можно сделать
+    const list = col ? Colony.hexInfo(col, ctxRef.surf, h.q, h.r) : [];
+    if (list.length) {
+      out += '<div class="sect"><div class="rg-h">Постройки на гексе</div><div class="bld">' +
+        list.map(b => {
+          const mine = RESOURCES.filter(r => b.mine[r.key] > 0).map(r =>
+            '<div class="rr"><span class="rn">' + r.name + '</span><span class="rv">' + n2(b.mine[r.key]) +
+            '</span><span class="rv">' + n2(b.mine[r.key] * b.dayK) + '</span></div>').join('');
+          const up = b.upkeep.filter(u => u.day > 0).map(u => u.name + ' ' + n2(u.day)).join(', ');
+          const id = b.q + ',' + b.r + ',' + b.kind;
+          const off = (col.buildings.find(x => !x.dead && x.q === b.q && x.r === b.r && x.kind === b.kind) || {}).shut;
+          return '<div class="bli">' +
+            '<div class="blh"><b>' + b.name + (b.lvl > 1 ? ' · ур. ' + b.lvl : '') + '</b>' +
+            '<i class="' + (b.working ? 'ok' : 'no') + '">' + (b.working ? 'работает' : b.why) + '</i></div>' +
+            (b.dome ? '<div class="blf">Заселено ' + b.dome.n + ' из ' + b.dome.cap + '</div>' : '') +
+            (mine ? '<div class="blf">Добыча — за такт и за сутки:</div>' + mine : '') +
+            (b.miner && !mine ? '<div class="blf">Добыча: на этом гексе брать нечего</div>' : '') +
+            '<div class="blf">Энергия ' + n2(b.en) + ' за такт' + (b.h2 > 0 ? ', водород ' + n2(b.h2) : '') + '</div>' +
+            (up ? '<div class="blf">Содержание за сутки: ' + up + '</div>' : '') +
+            '<div class="acts">' +
+            '<button data-shut="' + id + '">' + (off ? 'Включить' : 'Остановить') + '</button>' +
+            '<button data-raze="' + id + '">Разобрать</button>' +
+            '</div></div>';
+        }).join('') + '</div></div>';
+    }
+
+    // 3. что здесь можно построить
+    if (col) {
+      const rows = COL_BUILDINGS.filter(B => !!B.orbital === lowOrbit).map(B => {
+        const err = Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
+        const n = Colony.live(col).filter(b => b.kind === B.key).length;
+        return '<button class="bl" data-open="' + B.key + '" ' + (err ? 'disabled' : '') + '><span>' +
+          B.name + (n ? ' · ' + n : '') + '<i>' + (err || B.desc || '') + '</i></span><span>' +
+          (err ? '' : 'можно') + '</span></button>';
+      }).join('');
+      out += '<div class="sect"><div class="rg-h">Построить здесь</div>' + rows + '</div>';
+    }
+    return out;
+  }
+  const n2 = x => x >= 100 ? n0(x) : (Math.round(x * 10) / 10).toLocaleString('ru');
 
   // ---------- верхняя полоса: то, на что игрок смотрит постоянно ----------
   function topStats(ship, st) {
@@ -491,12 +664,34 @@ const PlanetUI = (() => {
     document.addEventListener('click', e => {
       // Вкладки живут в НИЖНЕЙ ЛЕНТЕ (#vtabs), а не в панели: после переноса их перестало
       // ловить, и разделы не переключались.
-      const b = e.target.closest('#vtabs [data-view],#colony [data-act],#colony [data-open],' +
+      // Панели по углам, окно гекса и окно раздела слушаются здесь же.
+      const b = e.target.closest('#vtabs [data-view],[data-go],[data-shipto],[data-raze],' +
+        '#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
+        '#sect-body [data-order],#sect-body [data-take],#sect-body [data-put],#sect-body [data-rgo],' +
+        '#sect-body [data-rtarget],#sect-body [data-upg],#sect-body [data-shut],' +
+        '#hex-body [data-open],#hex-body [data-shut],' +
+        '#colony [data-act],#colony [data-open],' +
         '#colony [data-ship],#colony [data-pick],#colony [data-order],#colony [data-take],' +
         '#colony [data-put],#colony [data-rgo],#colony [data-rtarget],#colony [data-upg],#colony [data-shut],#con-modal [data-act]');
       if (!b || b.disabled) return;
       const ship = World.active(), sel = ctxRef.selected();
-      if (b.dataset.view) view = b.dataset.view;
+      if (b.dataset.go) {                       // переходы из панели планеты
+        if (b.dataset.go === 'system') location.href = World.systemUrl(ctxRef.gstar.id);
+        else if (b.dataset.go === 'galaxy') location.href = World.galaxyUrl();
+        else if (b.dataset.go === 'takeoff') location.href = World.systemUrl(ctxRef.gstar.id) + '&takeoff=1';
+        return;
+      }
+      if (b.dataset.shipto) {                   // щелчок по кораблю — сделать активным и открыть его
+        World.setActive(+b.dataset.shipto); view = 'ship'; sectOpen = true; render(); return;
+      }
+      if (b.dataset.raze && col) {              // снос здания из окна гекса
+        const [q, r, kind] = b.dataset.raze.split(',');
+        const bl = Colony.live(col).find(x => x.kind === kind && x.q === +q && x.r === +r);
+        const err = bl ? Colony.demolish(col, bl) : 'здание не найдено';
+        if (err) alert(err);
+        World.save(); render(); return;
+      }
+      if (b.dataset.view) { sectOpen = !(sectOpen && view === b.dataset.view); view = b.dataset.view; }
       else if (b.dataset.open) modal = b.dataset.open;
       else if (b.dataset.act) act(b.dataset.act, ship, sel);
       else if (b.dataset.ship) buildShip(b.dataset.ship);
@@ -624,5 +819,12 @@ const PlanetUI = (() => {
     return out;
   }
 
-  return { init, render, tick, marks, colony: () => col, table: () => tbl, lowOrbit: () => lowOrbit };
+  // Окно гекса открывает экран планеты (щелчок по карте или шару).
+  function openHex(h) { hexOpen = h || null; render(); }
+  // Крестики и щелчок по затемнению закрывают окна.
+  document.addEventListener('click', e => {
+    if (e.target.id === 'hex-x' || e.target.id === 'hex-wrap') { hexOpen = null; render(); }
+    if (e.target.id === 'sect-x' || e.target.id === 'sect-wrap') { sectOpen = false; render(); }
+  });
+  return { init, render, openHex, tick, marks, colony: () => col, table: () => tbl, lowOrbit: () => lowOrbit };
 })();
