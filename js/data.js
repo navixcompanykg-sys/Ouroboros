@@ -672,6 +672,41 @@ const RACES = {
 };
 const RACE_DEFAULT = 'human';
 
+// ПРИГОДНОСТЬ ПЛАНЕТЫ ДЛЯ РАСЫ (ТЗ §8.21). Множитель каждого фактора относительно нормы расы
+// (RACES, data.js): 'less' — меньше лучше (ниже нормы > 1, на 100 — 0), 'near' — норма лучшая,
+// отклонение в любую сторону понижает (не ниже min). Общий множитель — произведение; он же —
+// множитель рождаемости (Colony.popRates).
+function raceNormK(n, x) {
+  if (x == null || !n) return 1;
+  if (n.lethal && (x < n.lethal[0] || x > n.lethal[1])) return 0;               // смертельно
+  if (n.kind === 'less') return x >= 100 ? 0 : Math.min(n.max || Infinity, (100 - x) / (100 - n.value));
+  // spreadLow — допуск НИЖЕ нормы, если он другой (гравитация: сверху давит, снизу лечится
+  // центрифугой). Не задан — допуск симметричный, как было у температуры и давления.
+  const sp = (x < n.value && n.spreadLow) || n.spread || 1;
+  return Math.max(n.min || 0, Math.exp(-Math.pow((x - n.value) / sp, 2)));
+}
+// Пища: share — доля съеденного (нехватка), surplus — мощность ферм / нужда (избыток).
+function raceFoodK(race, share, surplus) {
+  if (share < 1 - 1e-9) return Math.max(0, share);
+  const F = race.food || { max: 1, gain: 0 };
+  return Math.min(F.max, 1 + Math.max(0, (surplus || 1) - 1) * F.gain);
+}
+function raceFactors(env, tox, raceKey) {
+  const race = RACES[raceKey || RACE_DEFAULT] || RACES[RACE_DEFAULT], N = race.norm;
+  const k = { race: race.name,
+    tox: raceNormK(N.toxicity, tox != null ? tox : env.toxicity),
+    rad: raceNormK(N.radiation, env.radiation),
+    temp: raceNormK(N.tempK, env.tempK),
+    press: raceNormK(N.pressure, env.pressure != null ? env.pressure : (env.atmo ? N.pressure.value : 0)),
+    // Гравитация тела — не бросок, а следствие его массы и радиуса (planetPhysics в gen.js),
+    // поэтому приходит прямо из env. Нет её в env (старый снимок) — фактор не считаем.
+    grav: raceNormK(N.grav, env.gSurf) };
+  k.all = k.tox * k.rad * k.temp * k.press * k.grav;
+  k.critical = ['tox', 'rad', 'temp', 'press', 'grav'].filter(x => k[x] <= 0);
+  return k;
+}
+
+
 const RESOURCE_VALUE = {
   // НОВЫЕ 8 — логарифм от редкости (tools/buildprice.js --write-values). Руками не править.
   hydrogen: 7,

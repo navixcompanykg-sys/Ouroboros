@@ -32,11 +32,11 @@ const World = (() => {
     const far = galaxy().stars
       .filter(st => st.type.key === 'yellow' && st.zone === 1)
       .sort((x, y) => (y.x * y.x + y.y * y.y) - (x.x * x.x + x.y * x.y));
-    for (const st of far.slice(0, 400)) {
-      const sys = generateSystem(st);
-      const ok = sys.planets.some(p => p.habitable && PLANET_TYPES[p.type].landable && p.life !== 'none');
-      if (ok) return st.id;
-    }
+    // Условие звезды — ТО ЖЕ, что у выбора планеты (startPlanetIndex со strict): годится звезда, у
+    // которой есть планета, где колония ЖИВЁТ, а не только садится. Раньше здесь стоял свой список
+    // признаков, и с порогом пригодности (2026-12-10) звезда и планета разошлись бы: звезда выбрана,
+    // а планета на ней обречена, и игрок уходил в запасной вариант.
+    for (const st of far.slice(0, 400)) if (startPlanetIndex(st.id, true) != null) return st.id;
     if (far[0]) return far[0].id;
     const any = galaxy().stars.find(st => st.type.key === 'yellow');
     return any ? any.id : 0;
@@ -54,12 +54,28 @@ const World = (() => {
   //   колонии NPC: на безжизненной планете колония гибнет от цены искусственной пищи, и сеять там
   //   бессмысленно. У игрока запасные варианты остаются на случай вырожденного мира — стартовая
   //   звезда всё равно выбрана по наличию такой планеты (startStarId).
+  // ПОРОГ ПРИГОДНОСТИ У СТАРТОВОЙ ПЛАНЕТЫ (решение пользователя 2026-12-10, План §0е).
+  // Купол убывает, когда Q < 0,5 (рост 2Q − 1, ТЗ §5.6), и с тяжестью пятым условием (§5.6.1)
+  // появились миры тяжелее примерно 1,6 g, где колония обречена с первого такта — 6 % подходящих
+  // по прочим признакам планет. Такие миры остаются в игре как трудная цель, но на СТАРТЕ не
+  // выпадают ни игроку, ни NPC: правило выбора одно на обоих (ТЗ §8.35).
+  // Q считается теми же raceFactors/planetEnv, что и рост купола, — своего порога тут нет.
+  const START_Q = 0.5;
+  const startQ = (p, st) => {
+    if (typeof raceFactors !== 'function' || typeof planetEnv !== 'function') return 1;
+    const k = raceFactors(planetEnv(p, st));
+    return k && isFinite(k.all) ? k.all : 0;
+  };
   function startPlanetIndex(starId, strict) {
     const st = galaxy().stars[starId]; if (!st) return null;
     const ps = generateSystem(st).planets;
-    let i = ps.findIndex(p => p.habitable && PLANET_TYPES[p.type].landable && p.life !== 'none');
-    if (i < 0 && !strict) i = ps.findIndex(p => p.habitable && PLANET_TYPES[p.type].landable);
-    if (i < 0 && !strict) i = ps.findIndex(p => PLANET_TYPES[p.type].landable);
+    const live = p => p.habitable && PLANET_TYPES[p.type].landable && p.life !== 'none';
+    let i = ps.findIndex(p => live(p) && startQ(p, st) >= START_Q);
+    if (i < 0 && strict) return null;        // посев NPC без запасных вариантов — ищем другую звезду
+    // Запасные варианты для ИГРОКА: пусть мир будет трудным, но игра начнётся.
+    if (i < 0) i = ps.findIndex(live);
+    if (i < 0) i = ps.findIndex(p => p.habitable && PLANET_TYPES[p.type].landable);
+    if (i < 0) i = ps.findIndex(p => PLANET_TYPES[p.type].landable);
     return i < 0 ? null : i;
   }
 
