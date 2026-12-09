@@ -418,11 +418,11 @@ const PlanetUI = (() => {
         const rows = list2.map(B => {
           const err = Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
           const n = Colony.live(col).filter(b => b.kind === B.key).length;
-          const tip = esc(B.name + ' — ' + costText(B) + (B.desc ? '. ' + B.desc : ''));
+          const tip = esc(B.name + ' — ' + costText(B, here ? ship : null) + (B.desc ? '. ' + B.desc : ''));
           const best = adv && adv.kind === B.key && !err;
           return '<button class="bl' + (best ? ' adv' : '') + '" data-build="' + B.key + '" ' +
             (err ? 'disabled' : '') + ' title="' + tip + '"><span>' + B.name + (n ? ' · ' + n : '') +
-            '<i>' + (err || costText(B)) + '</i></span><span>' +
+            '<i>' + (err || costText(B, here ? ship : null)) + '</i></span><span>' +
             (best ? 'советуем' : err ? '' : 'строить') + '</span></button>';
         }).join('');
         // Класс, где есть что строить, открыт сразу; где всё закрыто — свёрнут.
@@ -442,9 +442,18 @@ const PlanetUI = (() => {
   // ЦЕНА ЗДАНИЯ ОДНОЙ СТРОКОЙ (решение пользователя 2026-12-10: «нельзя нигде увидеть, сколько
   // спишется; нужно это отобразить при наведении на здание в списке построек»). Числа берутся у
   // Colony.buildCost — тем же кодом, что списывает стройка.
-  function costText(B) {
+  // ОТКУДА ВОЗЬМЁТСЯ ЦЕНА, ВИДНО СРАЗУ (замечание пользователя 2026-12-10: «я начал стройку, забыв
+  // выгрузить ресурсы с корабля»). Стройка берёт со склада, а чего не хватило — из трюма стоящего
+  // рядом корабля: на этом держится старт «строю сам», где весь запас ещё на борту. Раньше этого
+  // нигде не было написано, и игрок не понимал, что платит трюмом. Теперь в строке так и сказано.
+  function costText(B, ship) {
     const c = Colony.buildCost(B, 1);
-    const raw = Object.keys(c.raw || {}).map(k => resName(k) + ' ' + n0(c.raw[k]));
+    const hold = (ship && ship.cargo) || {};
+    const raw = Object.keys(c.raw || {}).map(k => {
+      const need = c.raw[k], have = (col && col.stock[k]) || 0;
+      const fromHold = Math.max(0, Math.min(need - have, hold[k] || 0));
+      return resName(k) + ' ' + n0(need) + (fromHold > 0 ? ' (из трюма ' + n0(fromHold) + ')' : '');
+    });
     const comp = Object.keys(c.comp || {}).map(k =>
       Colony.compName(k.slice(0, -1), +k.slice(-1)).toLowerCase() + ' ' + n0(c.comp[k]));
     const all = raw.concat(comp).concat((B.cost || {}).uniq ? ['планетарная единица ' + B.cost.uniq] : []);
