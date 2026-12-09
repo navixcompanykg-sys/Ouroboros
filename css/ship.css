@@ -1,80 +1,121 @@
-/* Страница листается, в отличие от карт: по умолчанию html/body стоят на overflow:hidden. */
-html, body.shipmenu { overflow: auto; height: auto; min-height: 100%; -webkit-user-select: auto; user-select: auto; }
+/* МЕНЮ КОРАБЛЯ (План §0д). Раскладка — решение пользователя 2026-12-09: ЧЕТЫРЕ КОЛОНКИ и кнопки
+   сверху. Правила — docs/Интерфейс.md: три раскладки, а не две; подписи и плотность мельчают с
+   шириной; полям во флекс-строке обязателен min-width: 0 (иначе выталкивают соседей, §8.30). */
 
-/* МЕНЮ КОРАБЛЯ (План §0д). Раскладка по словам пользователя: имя и класс слева вверху,
-   характеристики сверху посредине, схема палуб в середине, трюм слева, склад справа,
-   действия снизу. На телефоне колонки складываются в одну — порядок тот же, сверху вниз. */
-body.shipmenu #wrap {
-  display: grid; gap: 10px; padding: 10px;
-  grid-template-columns: 300px 1fr 300px;
-  grid-template-areas: 'ident stats stats' 'hold decks store';
-  align-items: start;
-}
-body.shipmenu .ident { grid-area: ident; }
-body.shipmenu .stats { grid-area: stats; }
-body.shipmenu .hold  { grid-area: hold; }
-body.shipmenu .decks { grid-area: decks; }
-body.shipmenu .store { grid-area: store; }
-body.shipmenu .panel { padding: 10px 12px; }
+/* Страница листается, в отличие от карт: по умолчанию html/body стоят на overflow: hidden. */
+html, body.shipmenu { overflow: auto; height: auto; min-height: 100%;
+  -webkit-user-select: auto; user-select: auto; }
+
+/* ШАПКА СТРАНИЦЫ. Осторожно: `.bar` в style.css — это ПОЛОСКА ЗАПОЛНЕНИЯ высотой 6 px, а не шапка;
+   шапку с тем же именем класса каждая страница переопределяет у себя (так же в css/shipyard.css).
+   Без этого заголовок с кнопками «Планета» и «Меню» схлопывается в полоску. */
+body.shipmenu .bar { display: flex; align-items: center; gap: 10px; height: auto; overflow: visible;
+  background: none; border-radius: 0; margin: 10px 10px 0; }
+body.shipmenu .bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 18px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- верхняя лента действий ---------- */
+body.shipmenu #sh-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 12px; margin: 10px 10px 0; }
+body.shipmenu #sh-acts .keep { display: flex; align-items: center; gap: 8px; font-size: 12px;
+  color: var(--muted); margin-left: auto; }
+body.shipmenu #sh-acts .keep b { color: var(--text); font-variant-numeric: tabular-nums;
+  min-width: 2.5em; text-align: right; }
+body.shipmenu #sh-acts input[type=range] { width: 130px; }
+body.shipmenu #sh-note { min-height: 15px; margin: 6px 22px 0; font-size: 12.5px; }
+body.shipmenu #sh-note:empty { min-height: 0; margin-top: 0; }
+
+/* ---------- четыре колонки ---------- */
+body.shipmenu #wrap { display: grid; gap: 10px; padding: 10px; align-items: start;
+  grid-template-columns: 300px minmax(0, 1fr) minmax(0, 300px) minmax(0, 300px); }
+body.shipmenu .panel { padding: 10px 12px; min-width: 0; }
 body.shipmenu .ph { color: var(--muted); font-size: 10.5px; text-transform: uppercase;
-  letter-spacing: .06em; margin: 10px 0 6px; }
+  letter-spacing: .06em; margin: 12px 0 6px; }
 body.shipmenu .ph:first-child { margin-top: 0; }
-body.shipmenu .row { display: flex; gap: 6px; align-items: center; }
-body.shipmenu .row select { flex: 1 1 auto; min-width: 0; }
-body.shipmenu #f-name { width: 100%; font-size: 15px; font-weight: 600; }
+body.shipmenu .row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+body.shipmenu .row select, body.shipmenu .row input { flex: 1 1 auto; min-width: 0; }
 
-/* Характеристики — две колонки «что : сколько», как в карточках колонии. */
-body.shipmenu .kv { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; font-size: 13px; }
-body.shipmenu .kv b { font-variant-numeric: tabular-nums; }
-body.shipmenu .stats .kv { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
-body.shipmenu .stats .kv > div { display: flex; justify-content: space-between; gap: 10px; }
+/* ---------- 1. кто это ---------- */
+/* Имя — заголовок, а не поле ввода: рамка появляется при наведении и правке. */
+body.shipmenu .idhead { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+body.shipmenu #f-name { width: 100%; padding: 2px 4px; font-size: 17px; font-weight: 600;
+  color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 6px; }
+body.shipmenu #f-name:hover { border-color: var(--line); }
+body.shipmenu #f-name:focus { border-color: var(--accent); background: rgba(255,255,255,.04); }
+body.shipmenu #sh-cls { margin: 2px 0 0 5px; font-size: 12px; color: var(--muted); }
+/* Поля — одна сетка «подпись слева, значение справа»: ряды выстроены по общей линии. */
+body.shipmenu .fields { display: grid; gap: 6px; margin-top: 10px; }
+body.shipmenu .fld { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px;
+  align-items: center; font-size: 12.5px; }
+body.shipmenu .fld > span:first-child { color: var(--muted); }
+body.shipmenu .fld b { font-weight: 500; }
+body.shipmenu #b-fleet-new { flex: 0 0 auto; padding: 3px 9px; }
+body.shipmenu #f-fleet-name { margin-top: 2px; width: 100%; }
 
-/* СХЕМА НОСОМ ВВЕРХ: строка сетки — столбец корпуса (нос сверху), колонка — борт.
-   Это ТЕ ЖЕ клетки 5 × 7, что в конструкторе, только повёрнутые (CLAUDE.md: форма — стандарт). */
+/* Характеристики — те же ряды, что и поля: подпись слева, число справа, по общей линии. */
+/* grid-template-columns обязателен: общий .kv в style.css — сетка «1fr auto», и без сброса её
+   столбцов наши ряды-строки раскладывались ПО ДВА в ряд и налезали друг на друга. */
+body.shipmenu .kv { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+body.shipmenu .kv > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px;
+  align-items: baseline; font-size: 12.5px; }
+body.shipmenu .kv span { color: var(--muted); }
+body.shipmenu .kv b { font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
+body.shipmenu .kv .grp { display: block; margin-top: 9px; color: var(--muted); font-size: 10.5px;
+  text-transform: uppercase; letter-spacing: .06em; }
+body.shipmenu .kv .grp:first-child { margin-top: 0; }
+
+/* ---------- 2. корабль ---------- */
+/* СХЕМА НОСОМ ВВЕРХ: строка сетки — столбец корпуса от носа к корме, колонка — ряд.
+   Это ТЕ ЖЕ клетки 5 × 7, что в конструкторе, только повёрнутые (форма — стандарт). */
 body.shipmenu #sh-cells { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px;
-  max-width: 340px; margin: 0 auto 10px; }
+  max-width: 330px; margin: 0 auto 10px; }
 body.shipmenu .cell { aspect-ratio: 1 / 1; border-radius: 7px; border: 1px solid var(--line);
   background: rgba(255,255,255,.03); color: var(--muted); font-size: 11px; display: flex;
   flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0; }
-body.shipmenu .cell.void { border-style: dashed; opacity: .25; cursor: default; }
-body.shipmenu .cell.built { background: rgba(80,130,220,.16); color: var(--fg); cursor: pointer; }
+body.shipmenu .cell.void { border-style: dashed; opacity: .22; cursor: default; }
+body.shipmenu .cell.built { background: rgba(80,130,220,.16); color: var(--text); cursor: pointer; }
 body.shipmenu .cell.citadel { background: rgba(230,180,90,.18); border-color: rgba(230,180,90,.5); }
 body.shipmenu .cell.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
 body.shipmenu .cell i { font-style: normal; font-size: 10px; opacity: .75; }
-body.shipmenu .nose { text-align: center; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+body.shipmenu .nose { text-align: center; color: var(--muted); font-size: 11px; margin-bottom: 5px; }
 
-/* Редактор выбранной палубы */
-body.shipmenu .slot { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
-body.shipmenu .slot > span { width: 18px; color: var(--muted); font-size: 12px; text-align: right; }
+/* Оборудование выбранной палубы — под схемой. */
+body.shipmenu .slot { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; min-width: 0; }
+body.shipmenu .slot > span { flex: 0 0 auto; width: 16px; color: var(--muted); font-size: 12px;
+  text-align: right; }
 body.shipmenu .slot select { flex: 1 1 auto; min-width: 0; font-size: 12px; }
-body.shipmenu .slot select.tier { flex: 0 0 auto; width: 130px; }
-body.shipmenu .slot .lock { flex: 1 1 auto; color: var(--muted); font-size: 12px; }
+body.shipmenu .slot select.tier { flex: 0 0 auto; width: 128px; }
+body.shipmenu .slot .lock { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 12px; }
 body.shipmenu .slot .x { flex: 0 0 auto; padding: 2px 8px; }
+body.shipmenu .slot .x-gap { flex: 0 0 auto; width: 25px; }   /* место снятого крестика у цитадели */
 
-/* Трюм и склад — строка «что · сколько · сколько переложить · кнопка». */
-body.shipmenu .tr { display: grid; grid-template-columns: 1fr auto 62px auto; gap: 6px;
+/* ---------- 3 и 4. склады ---------- */
+/* Строка перегрузки: «что · сколько · сколько переложить · куда». */
+body.shipmenu .tr { display: grid; grid-template-columns: minmax(0, 1fr) auto 58px auto; gap: 6px;
   align-items: center; font-size: 12.5px; padding: 2px 0; }
-body.shipmenu .tr b { font-variant-numeric: tabular-nums; }
-body.shipmenu .tr input { width: 100%; font-size: 12px; padding: 2px 4px; text-align: right; }
-body.shipmenu .tr button { padding: 2px 7px; font-size: 11.5px; }
+body.shipmenu .tr > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.shipmenu .tr b { font-variant-numeric: tabular-nums; font-weight: 500; }
+body.shipmenu .tr input { width: 100%; min-width: 0; font-size: 12px; padding: 2px 4px; text-align: right; }
+body.shipmenu .tr button { padding: 2px 7px; font-size: 11.5px; white-space: nowrap; }
+/* Список не растёт без края: иначе одна колонка вытягивает страницу на несколько экранов. */
+body.shipmenu .list { max-height: 46vh; overflow-y: auto; }
 body.shipmenu .bar-l { height: 6px; background: rgba(255,255,255,.07); border-radius: 3px;
   overflow: hidden; margin: 4px 0 6px; }
 body.shipmenu .bar-l i { display: block; height: 100%;
   background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
 body.shipmenu .bar-l.bad i { background: linear-gradient(90deg, #d8743c, #e0503c); }
 
-/* Низ — действия. Прижат к окну, чтобы взлёт и заправка были под рукой на любой длине списков. */
-body.shipmenu #sh-foot { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap;
-  gap: 8px; align-items: center; padding: 8px 12px; margin: 0 10px 10px; }
-body.shipmenu #sh-foot .keep { display: flex; align-items: center; gap: 6px; font-size: 12px;
-  color: var(--muted); margin-left: auto; }
-body.shipmenu #sh-foot input[type=range] { width: 130px; }
-
-@media (max-width: 900px) {
-  body.shipmenu #wrap { grid-template-columns: 1fr;
-    grid-template-areas: 'ident' 'stats' 'decks' 'hold' 'store'; }
-  body.shipmenu #sh-foot .keep { margin-left: 0; width: 100%; }
+/* ---------- раскладки (docs/Интерфейс.md §3: три, а не две) ---------- */
+/* Планшет и узкий ПК: четыре колонки не помещаются — складываем в две. */
+@media (max-width: 1240px) {
+  body.shipmenu #wrap { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
-
-body.shipmenu #sh-note { min-height: 16px; margin: 0 22px 12px; font-size: 12.5px; }
-body.shipmenu #sh-note:empty { margin-bottom: 0; }
+/* Телефон: одна колонка, порядок тот же, что и слева направо на ПК. */
+@media (max-width: 720px) {
+  body.shipmenu #wrap { grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  body.shipmenu #sh-acts { margin: 8px 8px 0; }
+  body.shipmenu #sh-acts .keep { margin-left: 0; width: 100%; }
+  body.shipmenu #sh-acts input[type=range] { flex: 1 1 auto; width: auto; }
+  body.shipmenu .list { max-height: none; }   /* на телефоне страница и так одна длинная лента */
+  body.shipmenu #f-name { font-size: 16px; }
+}

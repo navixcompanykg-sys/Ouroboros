@@ -8,13 +8,16 @@
 <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="css/ship.css">
 </head>
-<!-- МЕНЮ КОРАБЛЯ (План §0д, слова пользователя 2026-12-09):
-       слева вверху — название и класс, название можно менять;
-       сверху посредине — характеристики, первой строкой принадлежность флоту;
-       в середине — схема корабля НОСОМ ВВЕРХ, видно и правится оборудование каждой палубы;
-       слева — трюм с выгрузкой всего или части на склад;
-       справа — склад с погрузкой всего или части в трюм, сюда же колонисты в обе стороны;
-       снизу — возврат в меню планеты, взлёт, авторейс, ремонт и заправка с настройкой запаса.
+<!-- МЕНЮ КОРАБЛЯ (План §0д; раскладка — решение пользователя 2026-12-09: ЧЕТЫРЕ КОЛОНКИ, кнопки
+     сверху). Порядок колонок слева направо:
+       1 — кто это: имя, класс, флот, приписка к колонии и характеристики;
+       2 — корабль: схема палуб носом вверх, под ней оборудование ВЫБРАННОЙ палубы
+           (по умолчанию центральная — цитадель);
+       3 — склад корабля (трюм) и колонисты на борту;
+       4 — склад колонии.
+     Действия — ВЕРХНЕЙ лентой над колонками, не внизу.
+     Правила раскладки — docs/Интерфейс.md: три раскладки, а не две (ПК → планшет → телефон),
+     подписи и плотность мельчают с шириной, поля во флекс-строке с min-width: 0.
      Своих расчётов на странице НЕТ: сборка — shipDesign/shipTotals, трюм и склад — Ship/Colony. -->
 <body class="page shipmenu">
 
@@ -24,52 +27,48 @@
   <a class="btn" href="menu.html">Меню</a>
 </header>
 
-<main id="wrap">
-  <!-- Название, класс и флот -->
-  <section class="glass panel ident">
-    <div class="ph">Корабль</div>
-    <input id="f-name" type="text" maxlength="40" placeholder="Название корабля">
-    <div id="sh-cls" class="sub"></div>
-    <div class="ph">Флот</div>
-    <div class="row">
-      <select id="f-fleet"></select>
-      <button id="b-fleet-new" title="Создать новый флот">+ флот</button>
-    </div>
-    <div class="row">
-      <input id="f-fleet-name" type="text" maxlength="40" placeholder="Название нового флота" hidden>
-    </div>
-    <div id="sh-home" class="note"></div>
-  </section>
+<!-- Действия корабля: взлёт, рейсы, заправка и запас энергоносителей. -->
+<div id="sh-acts" class="glass"></div>
+<!-- Строка ответа: почему не вышло выгрузить, высадить или заправить. -->
+<div id="sh-note" class="note"></div>
 
-  <!-- Характеристики -->
-  <section class="glass panel stats">
+<main id="wrap">
+  <!-- 1. Кто это -->
+  <section class="glass panel col-who">
+    <div class="idhead">
+      <input id="f-name" type="text" maxlength="40" placeholder="Название корабля" aria-label="Название корабля">
+      <div id="sh-cls" class="sub"></div>
+    </div>
+    <div class="fields">
+      <label class="fld" for="f-fleet"><span>Флот</span>
+        <span class="row"><select id="f-fleet"></select><button id="b-fleet-new" title="Создать новый флот">+</button></span>
+      </label>
+      <input id="f-fleet-name" type="text" maxlength="40" placeholder="Название нового флота" hidden>
+      <div class="fld"><span>Приписка</span><b id="sh-home">—</b></div>
+    </div>
     <div class="ph">Характеристики</div>
     <div id="sh-stats"></div>
   </section>
 
-  <!-- Трюм -->
-  <section class="glass panel hold">
-    <div class="ph">Трюм корабля</div>
-    <div id="sh-hold"></div>
-  </section>
-
-  <!-- Схема палуб носом вверх -->
-  <section class="glass panel decks">
-    <div class="ph">Палубы · нос вверх</div>
+  <!-- 2. Корабль -->
+  <section class="glass panel col-ship">
+    <div class="ph">Корабль · нос вверх</div>
     <div id="sh-grid"></div>
     <div id="sh-deck"></div>
   </section>
 
-  <!-- Склад колонии -->
-  <section class="glass panel store">
+  <!-- 3. Склад корабля -->
+  <section class="glass panel col-hold">
+    <div class="ph">Склад корабля</div>
+    <div id="sh-hold"></div>
+  </section>
+
+  <!-- 4. Склад колонии -->
+  <section class="glass panel col-store">
     <div class="ph">Склад колонии</div>
     <div id="sh-store"></div>
   </section>
 </main>
-
-<footer id="sh-foot" class="glass"></footer>
-<!-- Строка ответа: почему не вышло выгрузить, высадить или заправить. -->
-<div id="sh-note" class="note"></div>
 
 <script src="js/serve-guard.js"></script>
 <script src="js/esc-menu.js"></script>

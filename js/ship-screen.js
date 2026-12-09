@@ -79,8 +79,14 @@
   // Клетки те же, пересчитывать нечего.
   function renderGrid() {
     const d = shipDesign(ship);
-    let html = '<div class="nose">▲ нос</div><div id="sh-cells">';
-    for (let c = DECK_COLS - 1; c >= 0; c--) for (let r = 0; r < DECK_ROWS; r++) {
+    // Пустые ряды и столбцы сетки обрезаем: форма корабля закреплена, выбрать клетку вне её нельзя,
+    // и пустая рамка 5 × 7 только отодвигала бы список модулей вниз. Силуэт при этом тот же.
+    const rs = d.decks.map(dk => dk[0]), cs = d.decks.map(dk => dk[1]);
+    const r0 = Math.min(...rs), r1 = Math.max(...rs), c0 = Math.min(...cs), c1 = Math.max(...cs);
+    let html = '<div class="nose">▲ нос</div>' +
+      `<div id="sh-cells" style="grid-template-columns:repeat(${r1 - r0 + 1},1fr);` +
+      `max-width:${Math.min(330, (r1 - r0 + 1) * 66)}px">`;
+    for (let c = c1; c >= c0; c--) for (let r = r0; r <= r1; r++) {
       const dk = deckAt(d, r, c), sec = deckSector(r, c), key = r + ':' + c;
       if (!dk) { html += '<button class="cell void" disabled></button>'; continue; }
       const u = deckUse(r, c, ownDeck(r, c));
@@ -119,7 +125,9 @@
                     `${esc(m.name)}${no ? ' (кормовее не двигатели)' : ''}</option>`;
                 }).join('') + '</select>') +
         `<select class="tier" data-i="${i}" data-f="tier">${tierOpts(key, t)}</select>` +
-        (lock ? '' : `<button class="x" data-i="${i}" title="снять">✕</button>`) + '</div>';
+        // У обязательного модуля крестика нет, но место под него остаётся: иначе его строка длиннее
+        // остальных и выпадает из общей линии.
+        (lock ? '<span class="x-gap"></span>' : `<button class="x" data-i="${i}" title="снять">✕</button>`) + '</div>';
     });
     if (u.free > 0) html += '<div class="slot"><span>+</span><select data-f="add">' +
       '<option value="">— поставить модуль —</option>' + SHIP_MODULES.map(m => {
@@ -158,30 +166,37 @@
       all.map(f => `<option value="${esc(f)}"${f === ship.fleet ? ' selected' : ''}>${esc(f)}</option>`).join('');
     const home = ship.home ? World.colony(ship.home.star, ship.home.planet) : null;
     $('sh-home').textContent = ship.home
-      ? 'Приписан к колонии: ' + (home ? World.galaxy().stars[ship.home.star].name + ', планета ' + ship.home.planet : 'колонии больше нет')
-      : 'К колонии не приписан.';
+      ? (World.galaxy().stars[ship.home.star].name + ', планета ' + ship.home.planet
+         + (home ? '' : ' (колонии больше нет)'))
+      : 'нет';
   }
 
   // ---------- характеристики ----------
+  // Разбиты на группы (полёт, корпус, трюм, экипаж): одиннадцать строк подряд читаются как список
+  // чисел, а группами — как паспорт корабля.
   function renderStats() {
     const d = shipDesign(ship), st = Ship.stats(tbl, ship);
     const tank = Ship.tankOf(ship), fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
     const lt = Ship.lifeTicks(tbl, ship, st);
     const rows = [
-      ['Масса (корпус и оборудование)', n0(st.mass) + ' т'],
-      ['Ускорение в системе', n2(st.accel) + ' ед./с²'],
+      ['grp', 'Полёт'],
+      ['Ускорение', n2(st.accel) + ' ед./с²'],
       ['Систему насквозь', fmtT(st.accel > 0 ? travelTime(st.accel, 2 * SYSTEM_RADIUS * AU) : Infinity)],
-      ['Трюм', n0(Ship.cargoUsed(ship)) + ' / ' + n0(st.capacity) + ' объёма'],
-      ['Груз', n0(Ship.cargoMass(ship)) + ' т · разгон × ' + n2(Ship.cargoK(tbl, ship, st))],
-      ['Запас Δv', isFinite(st.dv) ? n0(st.dv * fuel) + ' из ' + n0(st.dv) + ' ед./с' : 'двигатели кормит реактор'],
-      ['Бак', tank ? Math.round(fuel * 100) + ' % · ' + FUEL[tank.key].name.toLowerCase() : 'бака нет'],
-      ['Энергия', n0(st.energyGen || 0) + ' выработка · ' + n0(st.energyStore || 0) + ' запас'],
-      ['Экипаж и пассажиры', Ship.crew(ship) + ' + ' + (ship.pax || 0) + ' из ' + paxCap(d)],
-      ['Жизнеобеспечение', n0(Ship.lifeLeft(tbl, ship, st)) + ' пищи · ' + fmtT(lt * COL.TICK_MS / 1000)],
+      ['Запас Δv', isFinite(st.dv) ? n0(st.dv * fuel) + ' / ' + n0(st.dv) : 'от реактора'],
+      ['Бак', tank ? Math.round(fuel * 100) + ' % · ' + FUEL[tank.key].name.toLowerCase() : 'нет'],
+      ['grp', 'Корпус'],
+      ['Масса', n0(st.mass) + ' т'],
       ['Прочность модулей', n0(st.durability || 0)],
+      ['Энергия', n0(st.energyGen || 0) + ' / с · запас ' + n0(st.energyStore || 0)],
+      ['grp', 'Трюм'],
+      ['Занято', n0(Ship.cargoUsed(ship)) + ' / ' + n0(st.capacity)],
+      ['Груз', n0(Ship.cargoMass(ship)) + ' т · разгон × ' + n2(Ship.cargoK(tbl, ship, st))],
+      ['grp', 'Экипаж'],
+      ['Людей на борту', Ship.crew(ship) + ' + ' + (ship.pax || 0) + ' пасс. из ' + paxCap(d)],
+      ['Жизнеобеспечение', n0(Ship.lifeLeft(tbl, ship, st)) + ' пищи · ' + fmtT(lt * COL.TICK_MS / 1000)],
     ];
-    $('sh-stats').innerHTML = '<div class="kv">' +
-      rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('') + '</div>';
+    $('sh-stats').innerHTML = '<div class="kv">' + rows.map(([k, v]) =>
+      k === 'grp' ? `<div class="grp">${v}</div>` : `<div><span>${k}</span><b>${v}</b></div>`).join('') + '</div>';
   }
 
   // ---------- трюм и склад ----------
@@ -194,12 +209,14 @@
   };
   // Строка перегрузки: сколько есть, сколько взять и куда. Поле количества запоминать не нужно —
   // по умолчанию в нём всё, что есть.
-  const moveRow = (key, qty, act, label, dis) =>
+  // ПОЛЕ КОЛИЧЕСТВА ИЩЕТСЯ В СВОЁМ СТОЛБЦЕ: один и тот же ресурс лежит и в трюме, и на складе, и
+  // поиск по всему документу брал бы чужое поле (вода на складе читалась из трюма).
+  const moveRow = (side, key, qty, act, label, dis) =>
     `<div class="tr"><span>${esc(resName(key))}</span><b>${n0(qty)}</b>` +
-    `<input type="number" min="0" step="1" value="${Math.floor(qty)}" data-q="${esc(key)}">` +
+    `<input type="number" min="0" step="1" value="${Math.floor(qty)}" data-q="${side}:${esc(key)}">` +
     `<button data-${act}="${esc(key)}" ${dis ? 'disabled' : ''}>${label}</button></div>`;
-  const amount = (key, have) => {
-    const el = document.querySelector(`input[data-q="${CSS.escape(key)}"]`);
+  const amount = (side, key, have) => {
+    const el = document.querySelector(`input[data-q="${CSS.escape(side + ':' + key)}"]`);
     const v = el ? parseFloat(el.value.replace(',', '.')) : have;
     return !isFinite(v) || v <= 0 ? 0 : Math.min(v, have);
   };
@@ -211,7 +228,7 @@
     let html = `<div class="sub">${n0(used)} / ${n0(st.capacity)} объёма · ${n0(Ship.cargoMass(ship))} т</div>` +
       bar(used / Math.max(1, st.capacity), Ship.cargoFree(tbl, ship, st) <= 0);
     html += hold.length
-      ? hold.map(e => moveRow(e[0], e[1], 'put', '→ склад', !col)).join('')
+      ? '<div class="list">' + hold.map(e => moveRow('hold', e[0], e[1], 'put', '→ склад', !col)).join('') + '</div>'
       : '<div class="note">Трюм пуст.</div>';
     if (!col) html += '<div class="note">Колонии под рукой нет: выгружать можно, только когда корабль сел на планету со своей колонией.</div>';
     else html += '<div class="row" style="margin-top:8px"><button data-act="unloadall" ' +
@@ -245,8 +262,9 @@
     const goods = Ship.colonyGoods(col).sort((a, b) => b.qty - a.qty);
     let html = `<div class="sub">${n0(sum.used)} / ${n0(sum.cap)} объёма</div>` + bar(sum.used / Math.max(1, sum.cap), sum.room <= 0);
     html += goods.length
-      ? goods.map(g => moveRow(g.key, g.qty, 'take', '→ трюм', free <= 0)).join('')
+      ? '<div class="list">' + goods.map(g => moveRow('store', g.key, g.qty, 'take', '→ трюм', free <= 0)).join('') + '</div>'
       : '<div class="note">Склад пуст.</div>';
+    if (free <= 0) html += '<div class="note bad">Трюм полон — брать некуда.</div>';
     $('sh-store').innerHTML = html;
   }
   // Поверхность нужна Colony.summary (вместимость склада считается по зданиям на карте).
@@ -259,14 +277,14 @@
     return surfCache;
   }
 
-  // ---------- низ: действия ----------
-  function renderFoot() {
+  // ---------- ВЕРХНЯЯ ЛЕНТА ДЕЙСТВИЙ (решение пользователя 2026-12-09: кнопки наверх) ----------
+  function renderActs() {
     const st = Ship.stats(tbl, ship), tank = Ship.tankOf(ship);
     const fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
     const lifeF = Ship.lifeShare(tbl, ship, st);
     const here = ship.landed && ship.planet != null;
     const keep = Ship.genKeep(ship);
-    $('sh-foot').innerHTML =
+    $('sh-acts').innerHTML =
       '<button data-act="planet">← В меню планеты</button>' +
       '<button data-act="takeoff" class="primary" ' + (here ? '' : 'disabled') + '>Взлёт</button>' +
       '<button data-act="routes">Авторейс и задания</button>' +
@@ -288,14 +306,14 @@
     if (!b) return;
     const act = b.dataset.act;
     if (b.dataset.put) {
-      const key = b.dataset.put, q = amount(key, (ship.cargo || {})[key] || 0);
+      const key = b.dataset.put, q = amount('hold', key, (ship.cargo || {})[key] || 0);
       if (q > 0 && col) { const r = Ship.unloadOne(ship, col, key, q); if (r.left > 0) note('Склад принял не всё: ' + n0(r.left) + ' осталось в трюме.'); }
       return save();
     }
     if (b.dataset.take) {
       const key = b.dataset.take;
       const have = (col.stock[key] != null ? col.stock[key] : key === 'food' ? col.food : (col.comp || {})[key] || 0);
-      const q = amount(key, have);
+      const q = amount('store', key, have);
       if (q > 0) { const got = Ship.load(tbl, ship, col, key, q); if (got < q) note('В трюм вошло ' + n0(got) + ' из ' + n0(q) + '.'); }
       return save();
     }
@@ -355,7 +373,14 @@
   function render() {
     col = colonyHere();
     fixCitadel(shipDesign(ship));
-    renderIdent(); renderStats(); renderGrid(); renderDeck(); renderHold(); renderStore(); renderFoot();
+    // Палуба по умолчанию — ЦЕНТРАЛЬНАЯ (решение пользователя 2026-12-09): открыл меню и сразу
+    // видишь цитадель, а не пустое место под схемой.
+    if (!selDeck) {
+      const cit = shipDesign(ship).decks.find(dk => deckSector(dk[0], dk[1]) === CITADEL_SECTOR)
+        || shipDesign(ship).decks[0];
+      if (cit) selDeck = cit[0] + ':' + cit[1];
+    }
+    renderIdent(); renderStats(); renderGrid(); renderDeck(); renderHold(); renderStore(); renderActs();
     $('b-back').href = ship.planet != null ? World.planetUrl(ship.star, ship.planet) : World.systemUrl(ship.star);
   }
 
