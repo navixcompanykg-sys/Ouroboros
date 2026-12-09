@@ -42,17 +42,26 @@ function generateSystem(gstar) {
   const count = randInt(2, 9);
   const planets = [];
   let a = Math.max(star.radius * 3 + 20, rand(0.25, 0.45) * AU * sqrtL);
-  let hasBelt = false;
+  let hasBelt = false, belts = 0;
   const letters = 'bcdefghijk';
+  // ПОЛЯ АСТЕРОИДОВ (ТЗ §5.10, решение пользователя 2026-12-09, мир пересобран): их бывает несколько.
+  // Поле обломков — на месте разрушенной планеты, в любом поясе температуры, чаще у центра галактики;
+  // несформировавшееся — за линией снега (как главный пояс) и на месте последней дальней планеты (как пояс
+  // Койпера), чаще на краю. ct — близость к центру: 0 на краю, 1 у шара хаоса. Числа — FIELD.gen (допущение).
+  const ct = Math.max(0, Math.min(1, 1 - (gstar.r - GALAXY.chaosR) / (GALAXY_RADIUS_KPC - GALAXY.chaosR)));
+  const FG = FIELD.gen;
 
   for (let i = 0; i < count; i++) {
     const d = a / (AU * sqrtL);
-    let type;
-    if (d < 0.55) type = chance(0.3) ? 'core' : 'hot';
+    let type, origin = null;
+    if (belts < FG.max && chance(FG.debris[0] + FG.debris[1] * ct)) { type = 'asteroid'; origin = 'debris'; }
+    else if (d < 0.55) type = chance(0.3) ? 'core' : 'hot';
     else if (d < 1.7) type = d > 1.3 && chance(0.3) ? 'cold' : 'rocky';
-    else if (d < 3.5 && !hasBelt && chance(0.4)) { type = 'asteroid'; hasBelt = true; }
+    else if (d < 3.5 && !hasBelt && chance(FG.primordial[0] + FG.primordial[1] * (1 - ct))) { type = 'asteroid'; origin = 'primordial'; hasBelt = true; }
     else if (d < 3.5) type = chance(0.45) ? 'gas' : 'cold';
+    else if (i === count - 1 && belts < FG.max && chance(FG.kuiper)) { type = 'asteroid'; origin = 'primordial'; }
     else type = chance(0.6) ? 'gas' : 'cold';
+    if (type === 'asteroid') belts++;
 
     // Диаметр — как v2 (server/planets.go planetDiameter; горячая = lava, холодная = ice),
     // астероида в v2 не было — 0,2–0,3. От диаметра — размер гекс-карты (2/3/4) и видимый размер.
@@ -89,7 +98,7 @@ function generateSystem(gstar) {
     if (gstar.bh) life = 'none';
 
     planets.push({
-      index: i,
+      index: i, origin,
       name: star.name + ' ' + letters[i],
       type, a, d, r: size, diameter, hexRadius,
       ...planetPhysics(type, diameter), // настоящие радиус, масса, μ — без бросков rng
@@ -114,8 +123,8 @@ function generateSystem(gstar) {
   // Пояс астероидов — полоса вокруг орбиты крупнейшего астероида. Её полуширина
   // ограничена зазором до соседних планет (с их телом и орбитой парковки корабля),
   // чтобы пояс никогда не ложился на чужую орбиту. Не больше 9% радиуса орбиты.
-  const belt = planets.find(p => p.type === 'asteroid');
-  if (belt) {
+  // Полей может быть несколько — полоса у каждого.
+  for (const belt of planets.filter(p => p.type === 'asteroid')) {
     let room = belt.a * 0.09;
     for (const p of planets) {
       if (p === belt) continue;
@@ -127,7 +136,188 @@ function generateSystem(gstar) {
 
   const outer = planets[planets.length - 1].a; // последняя орбита; граница системы — SYSTEM_RADIUS у всех
   const { comets, streams } = generateSmallBodies(gstar, star);
-  return { seed: gstar.seed, gstar, star, planets, galR, galAngle, zone, outer, radius: SYSTEM_RADIUS, comets, streams };
+  const moons = [];
+  const sectors = [];
+  for (const p of planets) {
+    if (p.type === 'asteroid') { generateField(gstar, star, p); moons.push(...p.moons); sectors.push(...p.sectors); continue; }
+    p.moons = generateMoons(gstar, star, p); moons.push(...p.moons);
+  }
+  // bodies — планеты и луны одним списком: по нему ходят те, кому нужно ВСЁ, на что можно сесть
+  // (путевой лист, скан сырья, карта системы). planets — по-прежнему только планеты: от них старт,
+  // замеры галактики и орбиты (решение 2026-12-09: луны мир и баланс не сдвигают).
+  // bodies — и сектора полей: они тоже места добычи (путевой лист, маршруты), но колонию там не основать.
+  return { seed: gstar.seed, gstar, star, planets, moons, sectors, bodies: planets.concat(moons, sectors),
+    galR, galAngle, zone, outer, radius: SYSTEM_RADIUS, comets, streams };
+}
+
+// ---------- ЛУНЫ (ТЗ §5.9) ----------
+// НОМЕР ЛУНЫ В СИСТЕМЕ = 10 × (номер планеты + 1) + номер луны: у планеты 3 луны — 40…45. Планет не
+// больше 9 (номера 0…8), поэтому номера не пересекаются. По этому номеру луну находят колония,
+// посадка, авторейсы и сохранения — ровно как планету (sysBody). Номер входит в seed поверхности,
+// поэтому у каждой луны свой рельеф и своё сырьё.
+// СЕКТОР ПОЛЯ АСТЕРОИДОВ (ТЗ §5.10) = 100 + 12 × номер поля-планеты + номер сектора (100…207): с лунами
+// (10…95) не пересекается. Крупные астероиды поля, кроме первого (он — само тело поля с номером планеты),
+// числятся «лунами» поля: тот же номер 10 × (планета + 1) + k, на планете-экране они соседи.
+const moonIndex = (pi, k) => 10 * (pi + 1) + k;
+const sectorIndex = (pi, k) => 100 + FIELD.sectors * pi + k;
+const isMoonIndex = i => i >= 10 && i < 100;
+const isSectorIndex = i => i >= 100;
+function sysBody(sys, i) {
+  if (!sys || i == null) return null;
+  if (isSectorIndex(i)) {
+    const p = sys.planets[Math.floor((i - 100) / FIELD.sectors)];
+    return (p && p.sectors && p.sectors[(i - 100) % FIELD.sectors]) || null;
+  }
+  if (!isMoonIndex(i)) return sys.planets[i] || null;
+  const p = sys.planets[Math.floor(i / 10) - 1];
+  return (p && p.moons && p.moons[i % 10]) || null;
+}
+// Планета, вокруг которой ходит тело (у планеты — она сама; у сектора и крупного астероида — тело поля).
+const parentBody = (sys, b) => b && b.moonOf != null ? sys.planets[b.moonOf] : b;
+// Тело на своей орбите вокруг звезды (планета, крупный астероид, сектор поля), а не вокруг планеты.
+const onStarOrbit = b => b.moonOf == null || b.inBelt || b.sector;
+
+// Луны планеты — СВОИМ rng от seed звезды и номера планеты (броски планет не сдвигаются, мир
+// прежний). Числа и логика — MOONS / MOON_KINDS в data.js (допущения по Солнечной системе).
+function generateMoons(gstar, star, p) {
+  const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(p.index + 1, 0x632be5ab) ^ 0x6d0045) >>> 0));
+  const rand = (a, b) => a + (b - a) * rng();
+  const pickW = w => { let s = 0; for (const k in w) s += w[k]; let x = rng() * s;
+    for (const k in w) { if ((x -= w[k]) < 0) return k; } return Object.keys(w)[0]; };
+  const zi = (gstar.zone || 3) - 1;
+  // Сколько лун: вес по типу планеты × расстояние до звезды × зона галактики.
+  const cw = MOONS.count[p.type] || [100];
+  const n0 = Number(pickW(Object.assign({}, cw)));
+  const n = Math.max(0, Math.min(MOONS.max, Math.round(n0 * MOONS.near(p.d) * MOONS.zone[zi])));
+  if (!n) return [];
+  // Пояс температуры — как у типа планеты в generateSystem (0,55 и 1,7 солнечных а. е.).
+  const belt = p.d < 0.55 ? 'hot' : p.d < 1.7 ? 'mild' : 'cold';
+  // Орбиты лун — внутри «зоны» планеты clearR (её держат свободной зазоры орбит), снаружи орбиты
+  // парковки корабля. Нарисовано, как и планеты, в тысячи раз крупнее настоящего.
+  const lo = p.orbitR + 2.5, hi = p.clearR - 1.5;
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const w = Object.assign({}, MOONS.kinds[belt]);
+    for (const x of ['cold', 'icy', 'methane']) if (w[x]) w[x] *= ZONE_COLD[zi];
+    for (const x of ['barren', 'volcanic']) if (w[x]) w[x] *= ZONE_DENSE[zi];
+    if (w.temperate && !(p.d > 0.8 && p.d < 1.4)) w.temperate *= 0.2;        // умеренная — в поясе жизни
+    if (w.volcanic && p.type === 'gas' && k < 2) w.volcanic *= 2.5;          // ближние у гиганта — приливный разогрев
+    if (w.volcanic && p.type !== 'gas' && belt === 'cold') w.volcanic = 0;   // без гиганта греть некому
+    const big = rng() < (MOONS.big[p.type] || 0) * (p.type === 'gas' && k >= 4 ? 0 : 1);
+    let kind = pickW(w);
+    if (kind === 'methane' && !big) kind = 'cold';                         // метан держит только крупная луна
+    const K = MOON_KINDS[kind], type = K.type;
+    const km = rand(...MOONS.km[big ? 'big' : 'small']);
+    const massE = (km / 6371) ** 3 * (MOONS.rho[type] || 2.5) / 5.51;
+    // Жизнь — только у умеренной (в поясе жизни), ледяной и метановой; у донора ЧД жизни нет.
+    let life = 'none';
+    const lw = MOONS.life[kind];
+    const lr = rng();
+    if (lw && !gstar.bh && (kind !== 'temperate' || p.habitable || (p.d > 0.8 && p.d < 1.4))) {
+      let x = lr * 100;
+      for (const s in lw) { if ((x -= lw[s]) < 0) { life = s; break; } }
+    }
+    const ma = lo + (hi - lo) * (k + 0.5 + rand(-0.3, 0.3)) / n;
+    const size = big ? rand(1.3, 1.7) : rand(0.7, 1.1);
+    const retro = k === n - 1 && n >= 3 && rng() < 0.25;                  // дальняя — иногда захваченная, обратная
+    const period = MOONS.period0 * Math.pow(Math.max(1, ma) / Math.max(1, lo), 1.5);
+    const idx = moonIndex(p.index, k);
+    out.push({
+      index: idx, moonOf: p.index, moonNo: k, kind, kindName: K.name,
+      name: p.name + ' ' + ['I', 'II', 'III', 'IV', 'V', 'VI'][k],
+      // Поверхность ЛЮБОЙ луны — 12 ячеек (самый малый шар Голдберга), независимо от размера (слово
+      // пользователя: «луны у нас 12 гексов»); крупная луна отличается радиусом, массой и метаном.
+      type, diameter: km / 12742, hexRadius: 1,
+      // Для расчётов «по системе» луна стоит там же, где планета: a, d, температура — планеты.
+      a: p.a, d: p.d, phase: p.phase, omega: p.omega, period: p.period, tempK: p.tempK,
+      ma, mphase: rand(0, Math.PI * 2), momega: (retro ? -1 : 1) * 2 * Math.PI / period,
+      r: size, clearR: size * 2, orbitR: size * 1.6 + 0.8,
+      radiusKm: Math.round(km), massE, gSurf: 9.81 * massE / (km / 6371) ** 2,
+      mu: MU_SUN * massE / EARTHS_PER_SUN, rReal: km / KM_PER_UNIT,
+      habitable: kind === 'temperate' && p.d > 0.8 && p.d < 1.4, life,
+      atmoChance: K.atmo, waterMin: K.water || 0, methane: kind === 'methane',
+      waste: MOONS.waste,
+      composition: composition(type, star.type, GALAXY_ZONES[gstar.zone - 1], life, gstar.bh ? gstar.bh.index : 0, gstar.r),
+    });
+  }
+  return out;
+}
+
+// ПОЛЕ АСТЕРОИДОВ (ТЗ §5.10): крупные астероиды (1…4) и 12 секторов добычи — СВОИМ rng от seed звезды и
+// номера поля, без бросков в потоке планет. Тело поля p (номер планеты) — первый крупный астероид: на нём
+// можно сесть и основать колонию, как раньше; остальные — «луны» поля на той же орбите. Числа — FIELD.
+function generateField(gstar, star, p) {
+  const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(p.index + 1, 0x2f6b8d3b) ^ 0xf1e1d) >>> 0));
+  const rand = (a, b) => a + (b - a) * rng();
+  const zi = (gstar.zone || 3) - 1, R = FIELD.rich;
+  const origin = p.origin || 'primordial';
+  const rich = R.zone[zi] * (R.star[star.type.key] || 1) * (gstar.bh ? 1 + R.bh * gstar.bh.index : 1);
+  const fieldName = p.name + ' · ' + FIELD_NAMES[origin].toLowerCase();
+  // Имена крупных астероидов — слоги, как у звёзд (galaxy-gen.js uniqueStarName), без номера.
+  const syl = ['Ве', 'Ста', 'Пал', 'Ла', 'Ги', 'Ю', 'Но', 'Це', 'Ре', 'Ир', 'Ида', 'Эр', 'Ос', 'Та', 'Ми', 'Кор', 'Ан', 'Тэ', 'Вар', 'Ли', 'Дар'];
+  const used = new Set();
+  const nameOf = () => { for (;;) { let n = ''; for (let i = 2 + (rng() < 0.4 ? 1 : 0); i > 0; i--) n += syl[Math.floor(rng() * syl.length)];
+    n = n[0] + n.slice(1).toLowerCase(); if (!used.has(n)) { used.add(n); return n; } } };
+  const W = FIELD.big.w; let x = rng() * W.reduce((a, v) => a + v, 0), nBig = 1;
+  for (let k = 0; k < W.length; k++) { if ((x -= W[k]) < 0) { nBig = k + 1; break; } }
+  const field = { origin, rich, name: fieldName, desc: FIELD_DESC[origin] };
+  // Первый крупный — само тело поля: имя и размер (рисуется заметно крупнее камней пояса).
+  Object.assign(p, { field, fieldName, kindName: 'Крупный астероид', bigName: nameOf() });
+  p.name = p.bigName + ' (' + p.name + ')';
+  p.r = rand(...FIELD.big.r); p.orbitR = p.r * 1.2 + 1.5;
+  p.moons = [];
+  for (let k = 0; k < nBig - 1; k++) {
+    const dphi = (k % 2 ? -1 : 1) * (0.5 + k * 0.45 + rand(0, 0.3));     // по орбите поля, в стороне от первого
+    const nm = nameOf(), r = rand(...FIELD.big.r) * 0.85;
+    p.moons.push({
+      index: moonIndex(p.index, k), moonOf: p.index, moonNo: k, inBelt: true, origin, field,
+      name: nm + ' (' + star.name + ')', kindName: 'Крупный астероид', type: 'asteroid', diameter: 0.25, hexRadius: 1,
+      a: p.a + rand(-0.4, 0.4) * (p.beltHalfWidth || 1), d: p.d, phase: p.phase + dphi, omega: p.omega, period: p.period, tempK: p.tempK,
+      ma: 2 * p.a * Math.sin(Math.abs(dphi) / 2),
+      r, clearR: r * 2, orbitR: r * 1.2 + 1.5,
+      radiusKm: p.radiusKm, massE: p.massE, gSurf: p.gSurf, mu: p.mu, rReal: p.rReal,
+      habitable: false, life: 'none', composition: p.composition,
+    });
+  }
+  // Сектора — 12 равных дуг поля; движутся вместе с камнями пояса (0,9 угловой скорости, как на карте).
+  const ice = p.d >= 1.7, RS = FIELD.res[origin], n = FIELD.sectors;
+  p.sectors = [];
+  for (let k = 0; k < n; k++) {
+    const probs = {};
+    for (const key in RS) {
+      const r = RS[key];
+      if (r.ice && !ice) continue;
+      probs[key] = { p: Math.min(1, r.p * rand(0.6, 1.4)), v: [Math.max(1, Math.round(r.v[0] * rich)), Math.max(1, Math.round(r.v[1] * rich))] };
+    }
+    const dphi = (k + 0.5) * 2 * Math.PI / n;
+    p.sectors.push({
+      index: sectorIndex(p.index, k), sector: true, sectorNo: k, moonOf: p.index, origin, field, probs,
+      name: p.fieldName + ' · сектор ' + (k + 1), kindName: 'Сектор поля астероидов', type: 'asteroid', hexRadius: 0,
+      a: p.a, d: p.d, phase: p.phase + dphi, omega: p.omega * 0.9, period: p.period, tempK: p.tempK,
+      ma: 2 * p.a * Math.sin(Math.abs(dphi) / 2),
+      r: 0, clearR: 0, orbitR: 2, mu: 0, rReal: 0, massE: 0, radiusKm: 0, gSurf: 0,
+      habitable: false, life: 'none', composition: [],
+    });
+  }
+}
+
+// Положение тела в системе в момент t: у планеты — круговая орбита вокруг звезды, у луны — круговая
+// орбита вокруг своей планеты (ma, mphase, momega). Одна функция для карты, полёта и авторейсов.
+function bodyPos(sys, b, t) {
+  const P = onStarOrbit(b) ? b : parentBody(sys, b);
+  const ang = P.phase + P.omega * t;
+  const x = Math.cos(ang) * P.a, y = Math.sin(ang) * P.a;
+  if (b === P) return { x, y };
+  const m = b.mphase + b.momega * t;
+  return { x: x + Math.cos(m) * b.ma, y: y + Math.sin(m) * b.ma };
+}
+function bodyVel(sys, b, t) {
+  const P = onStarOrbit(b) ? b : parentBody(sys, b);
+  const ang = P.phase + P.omega * t;
+  const vx = -Math.sin(ang) * P.a * P.omega, vy = Math.cos(ang) * P.a * P.omega;
+  if (b === P) return { x: vx, y: vy };
+  const m = b.mphase + b.momega * t;
+  return { x: vx - Math.sin(m) * b.ma * b.momega, y: vy + Math.cos(m) * b.ma * b.momega };
 }
 
 // Кометы и метеорные потоки системы. Детерминированы от seed звезды (а значит — от seed галактики)

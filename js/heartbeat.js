@@ -15,7 +15,7 @@
     if (surfaces[k] !== undefined) return surfaces[k];
     const gstar = World.galaxy().stars[star];
     if (!gstar) return (surfaces[k] = null);
-    const p = generateSystem(gstar).planets[planet];
+    const p = sysBody(generateSystem(gstar), planet);
     return (surfaces[k] = p ? generateSurface(p, gstar) : null);
   }
 
@@ -44,7 +44,9 @@
     // Корабль в рейсе живёт по своим фазам — его ведёт Routes, здесь не трогаем.
     if (ship.route) { World.save(); for (const { star, planet, col } of World.colonyList()) { const s = surfaceOf(star, planet); if (s) Colony.advance(col, s, now); } World.save(); return; }
     // Корабль: добыча идёт только там, где он сел; здесь поверхности нет — значит только пища.
-    const r = Ship.advance(tbl, ship, null, now);
+    // Корабль на добыче в секторе поля астероидов (ТЗ §5.10) копает и здесь: поверхности-экрана у сектора нет.
+    const fieldSurf = ship.landed && ship.mine && typeof isSectorIndex === 'function' && isSectorIndex(ship.planet) ? surfaceOf(ship.star, ship.planet) : null;
+    const r = Ship.advance(tbl, ship, fieldSurf, now);
     if (r.full) Notify.shipAlert(ship, 'full', 'Трюм забит: ' + (ship.design || 'корабль') + ' #' + ship.id + ' больше не берёт добычу', '');
     else Notify.drop('ship' + ship.id + ':full');
     if (r.justLow) Notify.shipAlert(ship, 'low',

@@ -21,6 +21,10 @@ const SURFACE_TYPES = {
   storm:     { name: 'Вихрь',         color: '#c96a4a' },
   // Море без воды — жидкий водород (ТЗ §5.2): у планет, где воды нет.
   hsea:      { name: 'Водородное море', color: '#6f5fd0' },
+  // Метановое море — у лун вроде Титана (ТЗ §5.9): жидкие углеводороды, сырьё — водород.
+  msea:      { name: 'Метановое море', color: '#b0783a' },
+  // Сектор поля астероидов (ТЗ §5.10): не гекс поверхности, а место добычи без посадки.
+  field:     { name: 'Сектор поля астероидов', color: '#8a8070' },
 };
 
 // Радиус гекс-карты по диаметру — как v2 planetHexRadius: шкала 1–3 по общему диапазону
@@ -39,7 +43,19 @@ const SIZE_NAMES = { 1: 'крошечная', 2: 'малая', 3: 'средня�
 // радиуса R давала 3R² + 3R + 1 = 7 / 19 / 37 / 61.
 const hexCount = R => 10 * R * R + 2;
 
+// СЕКТОР ПОЛЯ АСТЕРОИДОВ (ТЗ §5.10): «поверхность» из ОДНОГО гекса — места добычи без посадки. На гексе
+// лежит ОЖИДАНИЕ улова за такт (шанс × середина интервала) — по нему планируют авторейсы и показывается
+// сводка; сам улов случайный (Ship.harvest → Colony.fieldRoll). Строить здесь нельзя (surf.field).
+function fieldSurface(sec) {
+  const res = {};
+  for (const k in sec.probs) { const r = sec.probs[k]; res[k] = Math.round(r.p * (r.v[0] + r.v[1]) / 2 * 10) / 10; }
+  const hex = { q: sec.sectorNo, r: 0, pole: 0, nb: [], type: 'field', crater: false, res, waste: 0, field: sec.probs };
+  return { radius: 0, field: true, env: { water: 0, life: false, atmo: false, tectonic: 0, heatBias: 0,
+    volcanic: 0, pressure: 0, radiation: 0, toxicity: 0, tempK: sec.tempK }, hexes: [hex] };
+}
+
 function generateSurface(planet, gstar) {
+  if (planet.sector) return fieldSurface(planet);
   // У газового гиганта твёрдой поверхности нет, но гексы есть: это верхние слои атмосферы,
   // с них корабль и забирает газ (решение пользователя). Садиться на него нельзя — корабль
   // встаёт на НИЗКУЮ ОРБИТУ, см. planet.js.
@@ -63,6 +79,7 @@ function generateSurface(planet, gstar) {
   if (t === 'gas') markStorms(rng, hexes, R);
   distributeHexResources(hexes, planet, gstar, R);   // может поменять местность (океан, водородное море)
   beltExtras(hexes, planet, gstar);                  // криолёд на шапках и осмирид в горах пояса жизни
+  debrisExtras(hexes, planet, gstar);                // крупный астероид поля обломков — осмирид и родий
   markFreshWater(hexes);
   return { radius: R, env, hexes };
 }
@@ -71,11 +88,14 @@ function generateSurface(planet, gstar) {
 // берём из типа планеты (диапазоны воды — как v2 waterRange) и температуры.
 function surfaceEnv(p, rng) {
   const rand = (a, b) => a + (b - a) * rng();
-  const water = { core: 0, hot: rand(0, 0.02), rocky: rand(0.05, 0.6), cold: rand(0.5, 0.9), asteroid: 0, gas: 0 }[p.type];
+  let water = { core: 0, hot: rand(0, 0.02), rocky: rand(0.05, 0.6), cold: rand(0.5, 0.9), asteroid: 0, gas: 0 }[p.type];
+  if (p.waterMin) water = Math.max(water, p.waterMin);   // ледяная луна — лёд почти везде
   const life = p.life !== 'none';
+  // У луны шанс атмосферы — свой (MOON_KINDS[вид].atmo): мелкие тела газ не держат. Бросок тот же
+  // один, поэтому у планет поток rng прежний.
   const atmo = p.type === 'gas' ? true
     : p.type === 'core' || p.type === 'asteroid' ? false
-    : life || rng() < ({ rocky: 0.75, cold: 0.45, hot: 0.55 }[p.type] || 0);
+    : life || rng() < (p.atmoChance != null ? p.atmoChance : ({ rocky: 0.75, cold: 0.45, hot: 0.55 }[p.type] || 0));
   const tectonic = { hot: rand(0.3, 0.8), rocky: rand(0.05, 0.35), cold: rand(0.02, 0.2), core: 0.05, asteroid: 0, gas: 0 }[p.type];
   // −1 холодная целиком, 0 нейтрально, +1 жаркая (по температуре планеты, 288 K — земная).
   const heatBias = Math.min(1, Math.max(-1, (p.tempK - 288) / 250));
@@ -101,6 +121,7 @@ function surfaceEnv(p, rng) {
 // те же первые броски, что у generateSurface, — значения совпадают, а 33 тысячи планет считаются
 // за доли секунды.
 function planetEnv(planet, gstar) {
+  if (planet.sector) return fieldSurface(planet).env;
   const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(planet.index + 1, 0x9e3779b1)) >>> 0));
   const env = surfaceEnv(planet, rng);
   return Object.assign(env, planetConditions(planet, gstar, env));
@@ -235,6 +256,21 @@ function beltExtras(hexes, planet, gstar) {
   });
 }
 
+// КРУПНЫЙ АСТЕРОИД ПОЛЯ ОБЛОМКОВ (ТЗ §5.10): кусок ядра разрушенной планеты — осмирид и родий в его
+// породе. Отдельный проход СВОИМ rng (как beltExtras), основной поток раскладки не сдвигается. ДОПУЩЕНИЕ:
+// осмирид на 35 % гексов (15…40), родия — немного и не всегда (слово пользователя «бывает немного родия,
+// незначительно»): в половине случаев одна точка 3…10. Пустой породы остаётся не меньше 10.
+// Морей у астероида нет (атмосферы нет, surfaceEnv) — вода и водород лежат в руде и берутся наземной шахтой.
+function debrisExtras(hexes, planet, gstar) {
+  if (planet.type !== 'asteroid' || planet.origin !== 'debris') return;
+  const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(planet.index + 1, 0x7feb352d) ^ 0xdeb415) >>> 0));
+  const between = r => r[0] + rng() * (r[1] - r[0]);
+  const put = (h, k, v) => { v = Math.min(Math.round(v), h.waste - HEX_WASTE[0]); if (v < 1) return;
+    h.res[k] = (h.res[k] || 0) + v; h.waste -= v; if (RES_DIST[k].deposit && !(h.deposits || []).includes(k)) (h.deposits ||= []).push(k); };
+  for (const h of hexes) if (rng() < 0.35) put(h, 'osmirid', between([15, 40]));
+  if (rng() < 0.5) put(hexes[Math.floor(rng() * hexes.length)], 'rhodium', between([3, 10]));
+}
+
 function distributeHexResources(hexes, planet, gstar, R) {
   const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(planet.index + 1, 0x9e3779b1) ^ 0x5bd1e995) >>> 0));
   const D = RES_DIST, keys = Object.keys(D), t = planet.type, zi = (gstar.zone || 3) - 1;
@@ -262,8 +298,12 @@ function distributeHexResources(hexes, planet, gstar, R) {
   // 3. Вода меняет местность. Скалистая с водой — часто ОКЕАНИЧЕСКАЯ: равнины уходят под воду
   //    (у живой — нет, иначе тонут леса). У планеты без воды море — ВОДОРОДНОЕ (решение пользователя:
   //    «водородные — хороший вариант»). Астероид с водой — ЛЕДЯНОЙ: вода на каждом гексе.
-  if (t === 'rocky' && on.water && planet.life === 'none' && rng() < D.water.ocean)
+  // Безвоздушная луна океаном не становится (вода у неё — лёд в грунте); проверка стоит ДО броска,
+  // поэтому у планет поток rng прежний.
+  if (t === 'rocky' && on.water && planet.life === 'none' && !(planet.atmoChance < 0.5) && rng() < D.water.ocean)
     for (const h of hexes) if (!['mountains', 'hills', 'icecap'].includes(h.type)) { h.type = 'water'; h.crater = false; }
+  // Луна с метановыми морями (ТЗ §5.9): её моря — углеводороды, а не вода и не водород.
+  if (planet.methane) for (const h of hexes) if (h.type === 'water') h.type = 'msea';
   if (!on.water) for (const h of hexes) if (h.type === 'water') h.type = 'hsea';
   const icy = t === 'asteroid' && on.water;
   // 4. Каждый гекс: какие ресурсы есть, сколько, затем сведение к ёмкости 100.
@@ -296,7 +336,8 @@ function distributeHexResources(hexes, planet, gstar, R) {
     if (!sum) { h.waste = HEX_CAP; return; }
     // Ресурсы растягиваются или сжимаются так, чтобы пустая порода попала в 10…60, но ни один
     // ресурс не выходит за верх своего интервала; целые, не меньше 1.
-    const f = (HEX_CAP - between(HEX_WASTE)) / sum;
+    // У луны пустой породы больше (MOONS.waste, слово пользователя).
+    const f = (HEX_CAP - between(planet.waste || HEX_WASTE)) / sum;
     let tot = 0;
     for (const k in res) {
       const v = Math.max(1, Math.round(Math.min(res[k].r[1], res[k].v * f)));

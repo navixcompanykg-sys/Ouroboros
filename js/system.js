@@ -17,14 +17,9 @@
   let bgStars = [], belt = [], nebula = [];
 
   // ---------- Мир ----------
-  function planetPos(p, t) {
-    const ang = p.phase + p.omega * t;
-    return { x: Math.cos(ang) * p.a, y: Math.sin(ang) * p.a };
-  }
-  function planetVel(p, t) {
-    const ang = p.phase + p.omega * t;
-    return { x: -Math.sin(ang) * p.a * p.omega, y: Math.cos(ang) * p.a * p.omega };
-  }
+  // Планета — по орбите вокруг звезды, луна — вокруг своей планеты (gen.js bodyPos/bodyVel).
+  function planetPos(p, t) { return bodyPos(sys, p, t); }
+  function planetVel(p, t) { return bodyVel(sys, p, t); }
 
   function loadSystem(gstar) {
     sys = generateSystem(gstar);
@@ -35,10 +30,13 @@
     bgStars = Array.from({ length: 450 }, () => ({
       x: rng(), y: rng(), s: rng() * 1.3 + 0.2, a: rng() * 0.7 + 0.2,
     }));
-    const beltPlanet = sys.planets.find(p => p.type === 'asteroid');
-    belt = beltPlanet ? Array.from({ length: 420 }, () => ({
-      r: beltPlanet.a + (rng() - 0.5) * 2 * beltPlanet.beltHalfWidth, ang: rng() * Math.PI * 2, s: rng() * 1.4 + 1,
-    })) : [];
+    // Камни — у КАЖДОГО поля (их бывает несколько, ТЗ §5.10). Первое поле берёт прежние броски rng,
+    // остальные — свой поток, чтобы фон и камни первого не сдвинулись.
+    belt = [];
+    sys.planets.filter(p => p.type === 'asteroid').forEach((bp, fi) => {
+      const r2 = fi ? mulberry32(hashSeed(gstar.seed ^ Math.imul(fi + 1, 0x51ed27)) >>> 0) : rng;
+      for (let n = 0; n < 420; n++) belt.push({ f: bp, r: bp.a + (r2() - 0.5) * 2 * bp.beltHalfWidth, ang: r2() * Math.PI * 2, s: r2() * 1.4 + 1 });
+    });
     // Форма каждого астероида — своим rng от seed системы (броски выше не сдвигаются): неровный
     // многоугольник на 5–9 вершин, часть вытянуты; размер — мировые ед. (много мелких, мало крупных),
     // медленное вращение, оттенок серо-бурый (пользователь: «крупнее, чтоб узнавались разные формы»).
@@ -69,7 +67,7 @@
     // Корабль — там, где его оставили (World.ship), иначе на орбите случайной планеты, где можно сесть.
     const saved = World.ship();
     const pick = landable.length ? landable[Math.floor(rng() * landable.length)] : sys.planets[0];
-    const home = saved && sys.planets[saved.planet] ? sys.planets[saved.planet] : pick;
+    const home = (saved && sysBody(sys, saved.planet)) || pick;
     const startLanded = !!(saved && saved.landed && PLANET_TYPES[home.type].landable);
     const pp = planetPos(home, 0);
     ship = {
@@ -186,13 +184,30 @@
     return left > 0;
   }
   function startLanding() {
+    if (ship.state === 'landed' && ship.planet.sector) {      // в секторе: снова встать на добычу
+      const me = World.active(); me.mine = { q: ship.planet.sectorNo, r: 0, since: Date.now() }; World.save(); renderCard(true); return;
+    }
     if (ship.state !== 'orbit' || !PLANET_TYPES[ship.planet.type].landable) return;
     if (combatLocked('посадка')) return;
     ship.eco = null;
     ship.state = 'landing'; ship.anim = 0; renderCard();
   }
+  // ВЗЛЁТ (ТЗ §6.0): время 2…6 с по тяготению, мощи двигателей и грузу, всё это время — ПОЛНАЯ тяга
+  // (слово пользователя: «двигатель жжёт топливо на взлёте на полной тяге, пока не покинет планету»).
+  // Луна, астероид, сектор поля, космический лифт — бесплатно. Расчёт один — takeoffSpec (ships.js).
+  function takeoffOf(p) {
+    const col = p && World.colony(sys.gstar.id, p.index);
+    return takeoffSpec(p, ship.accel, !!(col && Colony.has(col, 'elevator')));
+  }
   function startTakeoff() {
     if (ship.state !== 'landed') return;
+    const T = takeoffOf(ship.planet), cost = T.thrust * ship.accel;
+    if (cost > 0 && isFinite(ship.fuelMax) && ship.fuel < cost) {
+      const sh = World.active(), r = Ship.topUp(sh, 'sys');           // попробовать долить из трюма
+      if (r) { World.save(); Object.assign(ship, (({ x, y }) => ({ x, y }))(ship), r === 'switched' ? shipFromDesign() : { fuel: ship.fuelMax * World.fuel() }); }
+      if (ship.fuel < cost) { say(`Не хватит топлива на взлёт: нужно ${Math.ceil(cost / ship.fuelMax * 100)} % бака`); return; }
+    }
+    ship.takeoffT = T.t; ship.takeoffBurn = T.thrust > 0 ? ship.accel : 0;
     ship.state = 'takeoff'; ship.anim = 0; renderCard();
   }
   const fmtDv = dv => `${(dv * KMS_PER_UNIT).toFixed(dv * KMS_PER_UNIT < 100 ? 1 : 0).replace('.', ',')} км/с`;
@@ -579,7 +594,7 @@
   // Выход из скачка в этой системе (по ?jumpin=1 и World.takeArrival()).
   function jumpIn(a) {
     const s = ship, c = SHIP_LIGHT, dx = a.dx, dy = a.dy;
-    const dest = a.dest != null && sys.planets[a.dest] ? sys.planets[a.dest] : null;
+    const dest = a.dest != null ? sysBody(sys, a.dest) : null;
     const v0 = a.v ?? c, brake = a.dist ?? stopDistance(c, s.accel, AP_BRAKE); // с межзвёздного участка — у края системы
     let tx, ty, tvx = 0, tvy = 0, stop;
     if (dest) { const pp = planetPos(dest, simT), pv = planetVel(dest, simT); tx = pp.x; ty = pp.y; tvx = pv.x; tvy = pv.y; stop = dest.orbitR; }
@@ -704,7 +719,12 @@
         turnTo(s.orbitAng + Math.sign(w || dir) * Math.PI / 2, dt * 2);
       } else {
         // Посадка/взлёт: корабль скользит между орбитой и поверхностью.
-        if (s.state === 'landing' || s.state === 'takeoff') s.anim = Math.min(1, s.anim + dt / 1.6);
+        if (s.state === 'landing') s.anim = Math.min(1, s.anim + dt / 1.6);
+        else if (s.state === 'takeoff') {                       // взлёт: время по takeoffSpec, полная тяга всё время
+          const T = s.takeoffT || 1.6, da = Math.min(1 - s.anim, dt / T);
+          if (s.takeoffBurn > 0) useFuel(s.takeoffBurn * da * T);
+          s.anim += da;
+        }
         let k = s.state === 'landing' ? s.anim : s.state === 'takeoff' ? 1 - s.anim : 1;
         k = k * k * (3 - 2 * k);
         const sx = pp.x + Math.cos(s.orbitAng) * p.r, sy = pp.y + Math.sin(s.orbitAng) * p.r;
@@ -722,7 +742,10 @@
           Ship.refuel(me, col); World.save();
           s.fuel = isFinite(s.fuelMax) ? s.fuelMax * World.fuel() : Infinity;
           World.setShip(s.planet.index, true);
-          setTimeout(() => { location.href = World.planetUrl(sys.gstar.id, s.planet.index); }, 350);
+          // СЕКТОР ПОЛЯ АСТЕРОИДОВ (ТЗ §5.10): посадки нет — корабль встаёт в секторе на добычу (каждые
+          // 10 минут — случайный улов, Ship.advance), экрана поверхности нет.
+          if (s.planet.sector) { me.mine = { q: s.planet.sectorNo, r: 0, since: Date.now() }; World.save(); renderCard(true); }
+          else setTimeout(() => { location.href = World.planetUrl(sys.gstar.id, s.planet.index); }, 350);
         }
         else if (s.anim >= 1 && s.state === 'takeoff') {
           s.state = 'orbit'; renderCard();
@@ -805,12 +828,11 @@
       ctx.beginPath(); ctx.arc(c.x, c.y, p.a * cam.zoom, 0, Math.PI * 2); ctx.stroke();
     }
 
-    // Пояс астероидов.
-    const bp = sys.planets.find(p => p.type === 'asteroid');
-    if (bp) {
-      const w = bp.omega * 0.9;
+    // Пояса астероидов.
+    if (belt.length) {
+      drawSectors(c);
       for (const b of belt) {
-        const ang = b.ang + w * simT;
+        const ang = b.ang + b.f.omega * 0.9 * simT;
         const x = c.x + Math.cos(ang) * b.r * cam.zoom, y = c.y + Math.sin(ang) * b.r * cam.zoom;
         const R = b.size * cam.zoom;
         if (x < -R - 5 || y < -R - 5 || x > cam.W + R + 5 || y > cam.H + R + 5) continue;
@@ -875,6 +897,8 @@
         ctx.fillStyle = p === selected ? '#cfe2ff' : 'rgba(200,215,240,0.6)';
         ctx.fillText(p.name, s.x, s.y + r + 16);
       }
+      drawMoons(p, s, c);
+      if (p.type === 'asteroid') for (const m of p.moons) drawBig(m, c);
     }
 
     // Точка назначения.
@@ -1218,16 +1242,122 @@
     ctx.restore();
   }
 
-  const planetScreenR = p => Math.max(p.type === 'asteroid' ? 2.5 : 4, p.r * cam.zoom);
+  const planetScreenR = p => p.moonOf != null ? Math.max(1.5, p.r * cam.zoom) : Math.max(p.type === 'asteroid' ? 2.5 : 4, p.r * cam.zoom);
+  // Луны видны, когда их орбиты на экране отходят от планеты (иначе — каша из точек на диске).
+  const moonsVisible = p => p.type !== 'asteroid' && p.moons && p.moons.length && (p.moons[0].ma - p.r) * cam.zoom > 6;
+  // КРУПНЫЙ АСТЕРОИД ПОЛЯ (ТЗ §5.10): заметно больше камней пояса, с именем; на нём можно сесть.
+  function drawBig(m, c) {
+    const mp = planetPos(m, simT), ms = toScreen(mp.x, mp.y), r = Math.max(2.5, m.r * cam.zoom);
+    if (ms.x < -r - 40 || ms.y < -r - 40 || ms.x > cam.W + r + 40 || ms.y > cam.H + r + 40) return;
+    const col = PLANET_TYPES.asteroid.colors;
+    const lx = c.x - ms.x, ly = c.y - ms.y, ll = Math.hypot(lx, ly) || 1;
+    const g = ctx.createRadialGradient(ms.x + lx / ll * r * 0.5, ms.y + ly / ll * r * 0.5, r * 0.1, ms.x, ms.y, r);
+    g.addColorStop(0, col[0]); g.addColorStop(0.6, col[1]); g.addColorStop(1, col[2]);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(ms.x, ms.y, r, 0, Math.PI * 2); ctx.fill();
+    if (m === selected) { ctx.strokeStyle = '#7fb6ff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(ms.x, ms.y, r + 6, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1; }
+    if (m === selected || cam.zoom * m.a > 60) {
+      ctx.fillStyle = m === selected ? '#cfe2ff' : 'rgba(200,215,240,0.6)';
+      ctx.fillText(m.name.split(' (')[0], ms.x, ms.y + r + 16);
+    }
+  }
+  // СЕКТОРА ПОЛЕЙ (ТЗ §5.10): 12 дуг на каждое поле, поворачиваются вместе с камнями. Видны границы, номер,
+  // и подсвечен выбранный (или тот, под курсором) — сектор и есть место добычи.
+  function sectorAngle(sec, t) { return sec.phase + sec.omega * t; }
+  function drawSectors(c) {
+    ctx.save();
+    for (const p of sys.planets) {
+      if (p.type !== 'asteroid' || !p.sectors) continue;
+      const hw = p.beltHalfWidth || 1, r0 = (p.a - hw) * cam.zoom, r1 = (p.a + hw) * cam.zoom, n = p.sectors.length;
+      if (r1 - r0 < 3 && cam.zoom * p.a < 40) continue;
+      for (const sec of p.sectors) {
+        const a0 = sectorAngle(sec, simT) - Math.PI / n, a1 = a0 + 2 * Math.PI / n;
+        const on = sec === selected || sec === hoverKey, mine = ship.planet === sec;
+        if (on || mine) {
+          ctx.fillStyle = on ? 'rgba(127,182,255,0.14)' : 'rgba(255,205,120,0.12)';
+          ctx.beginPath(); ctx.arc(c.x, c.y, r1 + 2, a0, a1); ctx.arc(c.x, c.y, Math.max(0, r0 - 2), a1, a0, true); ctx.closePath(); ctx.fill();
+        }
+        ctx.strokeStyle = 'rgba(160,150,130,0.22)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(c.x + Math.cos(a0) * (r0 - 2), c.y + Math.sin(a0) * (r0 - 2));
+        ctx.lineTo(c.x + Math.cos(a0) * (r1 + 2), c.y + Math.sin(a0) * (r1 + 2)); ctx.stroke();
+        if (r1 * 2 * Math.PI / n > 40) {
+          const am = (a0 + a1) / 2, rr = r1 + 12;
+          ctx.fillStyle = on ? '#cfe2ff' : 'rgba(200,190,170,0.55)'; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
+          ctx.fillText(String(sec.sectorNo + 1), c.x + Math.cos(am) * rr, c.y + Math.sin(am) * rr + 4);
+        }
+      }
+    }
+    ctx.restore();
+  }
+  // Сектор под курсором: точка в полосе поля, угол — в системе, повёрнутой вместе с полем.
+  function sectorAt(sx, sy) {
+    const w = toWorld(sx, sy), d = Math.hypot(w.x, w.y), ang = Math.atan2(w.y, w.x);
+    for (const p of sys.planets) {
+      if (p.type !== 'asteroid' || !p.sectors) continue;
+      const hw = Math.max(p.beltHalfWidth || 1, 8 / cam.zoom);
+      if (Math.abs(d - p.a) > hw) continue;
+      const n = p.sectors.length, base = sectorAngle(p.sectors[0], simT) - Math.PI / n;
+      let k = Math.floor((((ang - base) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / (2 * Math.PI / n));
+      return p.sectors[Math.min(n - 1, k)];
+    }
+    return null;
+  }
+  // Подсказка сектора: шанс каждого ресурса за такт, интервал, кораблей в секторе и их теснота.
+  function sectorRows(sec) {
+    const rows = RESOURCES.filter(r => sec.probs[r.key]).sort((a, b) => sec.probs[b.key].p - sec.probs[a.key].p);
+    const ships = Ship.fieldShips(sys.gstar.id, sec.index, Date.now()), k = Ship.fieldCrowd(Math.max(1, ships + 1));
+    return '<div class="kv">' + rows.map(r => { const q = sec.probs[r.key];
+      return `<span>${r.name}</span><b>${Math.round(q.p * 100)} % · ${q.v[0]}…${q.v[1]}</b>`; }).join('') + '</div>' +
+      `<div class="note">Шанс за такт (10 минут) и сколько выпадет; богатство поля ×${sec.field.rich.toFixed(2).replace('.', ',')}. ` +
+      `Кораблей в секторе: ${ships}; каждый следующий снижает добычу всех на ${Math.round(FIELD.crowd * 100)} % — придёте сюда, будет ×${k.toFixed(2).replace('.', ',')}.</div>`;
+  }
+  function drawMoons(p, s, c) {
+    if (!moonsVisible(p)) return;
+    ctx.lineWidth = 1;
+    for (const m of p.moons) {
+      ctx.strokeStyle = m === selected ? 'rgba(120,180,255,0.45)' : 'rgba(120,150,200,0.12)';
+      ctx.beginPath(); ctx.arc(s.x, s.y, m.ma * cam.zoom, 0, Math.PI * 2); ctx.stroke();
+    }
+    for (const m of p.moons) {
+      const mp = planetPos(m, simT), ms = toScreen(mp.x, mp.y), r = planetScreenR(m);
+      const col = PLANET_TYPES[m.type].colors, mc = MOON_COLORS[m.kind] || col;
+      const lx = c.x - ms.x, ly = c.y - ms.y, ll = Math.hypot(lx, ly) || 1;
+      const g = ctx.createRadialGradient(ms.x + lx / ll * r * 0.5, ms.y + ly / ll * r * 0.5, r * 0.1, ms.x, ms.y, r);
+      g.addColorStop(0, mc[0]); g.addColorStop(0.6, mc[1]); g.addColorStop(1, mc[2]);
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(ms.x, ms.y, r, 0, Math.PI * 2); ctx.fill();
+      if (m === selected) {
+        ctx.strokeStyle = '#7fb6ff'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(ms.x, ms.y, r + 5, 0, Math.PI * 2); ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+      if (m === selected || (m.ma - p.r) * cam.zoom > 40) {
+        ctx.fillStyle = m === selected ? '#cfe2ff' : 'rgba(200,215,240,0.5)';
+        ctx.font = '11px system-ui, sans-serif';
+        ctx.fillText(m.name, ms.x, ms.y + r + 13);
+        ctx.font = '12px system-ui, sans-serif';
+      }
+    }
+  }
   function planetAt(sx, sy) {
-    // Планета под пальцем — с запасом, чтобы маленькие легко попадались на телефоне.
+    // Планета под пальцем — с запасом, чтобы маленькие легко попадались на телефоне. Луна — только когда
+    // видна, и она точнее планеты: щелчок рядом с луной выбирает луну, а не её планету.
     let best = null, bestD = Infinity;
     for (const p of sys.planets) {
+      if (p.type === 'asteroid') for (const m of p.moons) {          // крупные астероиды поля
+        const mp = planetPos(m, simT), ms = toScreen(mp.x, mp.y), dm = Math.hypot(ms.x - sx, ms.y - sy);
+        if (dm < Math.max(planetScreenR(m) + 8, 16) && dm < bestD) { best = m; bestD = dm; }
+      }
       const pp = planetPos(p, simT), s = toScreen(pp.x, pp.y);
       const d = Math.hypot(s.x - sx, s.y - sy);
       if (d < Math.max(planetScreenR(p) + 10, 22) && d < bestD) { best = p; bestD = d; }
+      if (!moonsVisible(p)) continue;
+      for (const m of p.moons) {
+        const mp = planetPos(m, simT), ms = toScreen(mp.x, mp.y);
+        const dm = Math.hypot(ms.x - sx, ms.y - sy);
+        if (dm < Math.max(planetScreenR(m) + 6, 12) && dm - 6 < bestD) { best = m; bestD = dm - 6; }
+      }
     }
-    return best;
+    return best || sectorAt(sx, sy);
   }
   // СЫРЬЁ ПЛАНЕТЫ = СУММА ПО ЕЁ ГЕКСАМ (ТЗ §5.2, пользователь: «считаться она будет по сумме
   // месторождений»). Поверхность пересоздаётся из seed — тот же generateSurface, что на экране планеты.
@@ -1257,7 +1387,9 @@
     if (!p) { tip.hidden = true; hoverKey = null; return; }
     if (hoverKey !== p) {
       hoverKey = p;
-      tip.innerHTML = `<b>${p.name}</b><div class="note">${PLANET_TYPES[p.type].name} · сырьё — сумма по гексам, столько же за такт со всех</div>` + totalsRows(p);
+      tip.innerHTML = p.sector
+        ? `<b>${p.name}</b><div class="note">${FIELD_NAMES[p.origin]} · добыча без посадки, улов случайный</div>` + sectorRows(p)
+        : `<b>${p.name}</b><div class="note">${p.kindName || PLANET_TYPES[p.type].name} · сырьё — сумма по гексам, столько же за такт со всех</div>` + totalsRows(p);
     }
     tip.hidden = false;
     tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
@@ -1360,7 +1492,7 @@
         : s.halted ? 'Нет энергии — корабль встал' : 'Нет энергии — корабль гасит скорость';
       case 'orbit': return `На орбите ${pn}`;
       case 'landing': return `Посадка на ${pn}…`;
-      case 'landed': return `На поверхности ${pn}`;
+      case 'landed': return s.planet && s.planet.sector ? `Добыча: ${pn}` : `На поверхности ${pn}`;
       case 'takeoff': return `Взлёт с ${pn}…`;
       default: return 'Дрейф';
     }
@@ -1394,6 +1526,23 @@
     const t = Habitat.tempTone(p.tempK, k);
     return `<b style="color:${Habitat.COLORS[t]}">${p.tempK} K · ${Habitat.tempName[t]}</b>`;
   }
+  // Карточка сектора поля: тип поля, шансы улова, теснота, последний улов корабля здесь.
+  function sectorFacts(p) {
+    const me = World.active(), L = me && me.fieldLast && me.fieldLast.planet === p.index && me.fieldLast.star === sys.gstar.id ? me.fieldLast : null;
+    const got = L ? RESOURCES.filter(r => L.got[r.key]).map(r => r.name + ' ' + Math.round(L.got[r.key])).join(', ') || 'пусто' : null;
+    return `<div class="wide">${sectorRows(p)}</div>` +
+      (ship.planet === p && ship.state === 'landed' ? (me && me.mine
+        ? `<div class="wide"><span>На добыче</span>улов раз в 10 минут, пока есть буры, пища и место в трюме</div>`
+        : `<div class="wide"><span>Добыча стоит</span>нужны пища, буры и место в трюме — пополните и встаньте заново</div>`) : '') +
+      (got ? `<div class="wide"><span>Последний улов</span>${got} · кораблей ${L.ships}, ×${L.k.toFixed(2).replace('.', ',')}</div>` : '');
+  }
+  // Взлёт в карточке: время и доля бака на полной тяге (разгон — текущего корабля с грузом).
+  function takeoffText(p) {
+    const T = takeoffOf(p);
+    if (T.free) return `бесплатно · ${T.free}`;
+    const pct = isFinite(ship.fuelMax) && ship.fuelMax > 0 ? T.thrust * ship.accel / ship.fuelMax * 100 : 0;
+    return `${T.t.toFixed(1).replace('.', ',')} с · ${pct < 1 ? '<1' : Math.round(pct)} % бака`;
+  }
   function renderCard(force) {
     const key = [selected && selected.index, ship.state, ship.planet && ship.planet.index, showScan].join('|');
     if (!force && key === lastCardKey) return;
@@ -1405,22 +1554,28 @@
     const p = selected, T = PLANET_TYPES[p.type];
     const here = ship.planet === p;
     $('c-name').textContent = p.name;
-    $('c-type').textContent = T.name + (p.habitable ? ' · зона жизни' : '');
+    const par = p.moonOf != null && !p.inBelt && !p.sector ? sys.planets[p.moonOf] : null;
+    const fld = p.field || null;          // поле астероидов: сектор или крупный астероид (ТЗ §5.10)
+    $('c-type').textContent = (p.sector ? FIELD_NAMES[p.origin] + ' · без посадки'
+      : fld ? 'Крупный астероид · ' + FIELD_NAMES[p.origin].toLowerCase()
+      : par ? p.kindName + ' · спутник ' + par.name : T.name + (p.moons && p.moons.length ? ' · лун: ' + p.moons.length : '')) + (p.habitable ? ' · зона жизни' : '');
     $('c-swatch').style.background = `radial-gradient(circle at 35% 35%, ${T.colors[0]}, ${T.colors[1]} 60%, ${T.colors[2]})`;
-    $('c-facts').innerHTML =
-      `<div><span>Орбита</span>${(p.a / AU).toFixed(2)} а.е.</div>` +
-      `<div><span>Год</span>${p.period < 120 ? Math.round(p.period) + ' с' : Math.round(p.period / 60) + ' мин'}</div>` +
+    $('c-facts').innerHTML = p.sector ? sectorFacts(p) :
+      `<div><span>Орбита</span>${(p.a / AU).toFixed(2)} а.е.${par ? ' (у планеты)' : ''}</div>` +
+      (par ? `<div><span>Оборот</span>${Math.round(2 * Math.PI / Math.abs(p.momega))} с${p.momega < 0 ? ' · обратный' : ''}</div>`
+        : `<div><span>Год</span>${p.period < 120 ? Math.round(p.period) + ' с' : Math.round(p.period / 60) + ' мин'}</div>`) +
       // Температура — цветом и словом (ТЗ §8.21): холодная синим, жаркая красным, нормальная зелёным,
       // умеренная жёлтым. Классы и цвета — у Habitat, второго набора не заводим.
       `<div><span>Температура</span>${tempText(p)}</div>` +
       `<div><span>Посадка</span>${T.lowOrbit ? 'низкая орбита' : T.landable ? 'возможна' : 'нет'}</div>` +
+      (T.landable && !T.lowOrbit ? `<div><span>Взлёт</span>${takeoffText(p)}</div>` : '') +
       `<div><span>Жизнь</span>${LIFE_STATES[p.life].name}</div>` +
       `<div><span>Масса</span>${p.massE < 10 ? p.massE.toFixed(2).replace('.', ',') : Math.round(p.massE)} M⊕</div>` +
       `<div><span>Радиус</span>${p.radiusKm.toLocaleString('ru-RU')} км · g ${p.gSurf.toFixed(1).replace('.', ',')} м/с²</div>` +
       (T.landable ? `<div><span>Размер</span>${SIZE_NAMES[p.hexRadius]} · ${hexCount(p.hexRadius)} гексов</div>` : '') +
       // Пригодность для заселения: факторы цветом и процент от среднего по галактике (Habitat, colony.js).
       (typeof Habitat !== 'undefined' ? Habitat.html(p, sys.gstar, World.galaxy()).replace(/class="hab"/g, 'class="wide"') : '');
-    $('c-desc').textContent = T.desc;
+    $('c-desc').textContent = fld ? fld.desc : par ? (MOON_DESC[p.kind] || '') : T.desc;
 
     const show = (id, on) => { $(id).hidden = !on; };
     const ecoTo = ship.eco && ship.eco.target.planet === p;
@@ -1445,13 +1600,15 @@
       est.innerHTML +=
         `<div class="note">${ship.design} · ${isFinite(ship.fuelMax) ? 'в баке ' + fuelPct(ship.fuel) + ' (' + fmtDv(ship.fuel) + ' Δv)' : 'двигатели кормит реактор — топливо не тратится'}${cargoNote()}</div>`;
     }
-    show('b-land', here && ship.state === 'orbit' && T.landable);
+    const me0 = World.active();
+    show('b-land', here && T.landable && (ship.state === 'orbit' || (p.sector && ship.state === 'landed' && !(me0 && me0.mine))));
+    $('b-takeoff').textContent = p.sector ? 'Уйти из сектора' : 'Взлёт';
     // У газового гиганта садиться некуда: корабль уходит на НИЗКУЮ ОРБИТУ и черпает газ с
     // верхних слоёв атмосферы (ТЗ §8.13) — кнопка та же, называется иначе.
-    $('b-land').textContent = T.lowOrbit ? 'Низкая орбита' : 'Посадка';
+    $('b-land').textContent = p.sector ? 'Добывать' : T.lowOrbit ? 'Низкая орбита' : 'Посадка';
     show('b-takeoff', here && ship.state === 'landed');
-    show('b-surface', here && ship.state === 'landed');
-    const canScan = here && (ship.state === 'orbit' || ship.state === 'landed');
+    show('b-surface', here && ship.state === 'landed' && !p.sector);
+    const canScan = !p.sector && here && (ship.state === 'orbit' || ship.state === 'landed');
     show('b-scan', canScan);
     $('b-scan').textContent = showScan ? 'Скрыть скан' : 'Сканирование';
     if (!canScan) showScan = false;
@@ -1497,10 +1654,10 @@
   }
 
   // Отладка из консоли: __dbg().ship, __dbg().screenOf(2) — экранные координаты планеты.
-  window.__dbg = () => ({ sys, ship, cam, simT, selected, belt, screenOf: i => { const p = planetPos(sys.planets[i], simT); return toScreen(p.x, p.y); },
+  window.__dbg = () => ({ sys, ship, cam, simT, selected, belt, screenOf: i => { const p = planetPos(sysBody(sys, i), simT); return toScreen(p.x, p.y); },
     // __dbg().plan(i) — прикидка к планете i обоими режимами без вылета (время прокладки — eco.ms).
-    plan: i => estimates(sys.planets[i]),
-    fly: (i, mode) => orderFlyTo({ planet: sys.planets[i] }, mode),
+    plan: i => estimates(sysBody(sys, i)),
+    fly: (i, mode) => orderFlyTo({ planet: sysBody(sys, i) }, mode),
     // __dbg().run(с) — прокрутить время игры вперёд шагами по 0,05 с (проверка долгих полётов).
     run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; },
     // __dbg().hit() — имитировать попадание по кораблю: боя в игре ещё нет, а запрет посадки и ухода

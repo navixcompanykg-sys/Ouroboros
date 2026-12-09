@@ -27,7 +27,7 @@ const Npc = (() => {
     const st = World.galaxy().stars[starId]; if (!st) return null;
     const i = World.startPlanetIndex(starId, true);
     if (i == null) return null;
-    return { star: starId, planet: i, gstar: st, p: generateSystem(st).planets[i] };
+    return { star: starId, planet: i, gstar: st, p: sysBody(generateSystem(st), i) };
   }
 
   // Случайная свободная звезда. Перебор, а не полный список: обитаемых планет в галактике тысячи,

@@ -125,7 +125,7 @@ function pickWorld(starId, planetIdx) {
   const gal = galaxy();
   const st = starId != null ? gal.stars[starId] : startStar(gal);
   const sys = G.generateSystem(st);
-  const p = planetIdx != null ? sys.planets[planetIdx]
+  const p = planetIdx != null ? G.sysBody(sys, planetIdx)   // номер может быть и луной (ТЗ §5.9)
     : sys.planets.find(x => x.habitable && G.PLANET_TYPES[x.type].landable && x.life !== 'none')
       || sys.planets.find(x => x.habitable && G.PLANET_TYPES[x.type].landable)
       || sys.planets.find(x => G.PLANET_TYPES[x.type].landable);
@@ -224,7 +224,7 @@ function simulate(world, ticks, opts = {}) {
   const subs = resume && resume.subs ? resume.subs : {};
   for (const k in subs) Colony.wallet(subs[k]);
   const colAt = (s2, i2) => (s2 === gstar.id && i2 === p.index) ? col : subs[s2 + ':' + i2] || null;
-  const surfOf = (s2, i2) => surfs[s2 + ':' + i2] || (surfs[s2 + ':' + i2] = (pl => pl ? G.generateSurface(pl, gal.stars[s2]) : null)(G.generateSystem(gal.stars[s2]).planets[i2]));
+  const surfOf = (s2, i2) => surfs[s2 + ':' + i2] || (surfs[s2 + ':' + i2] = (pl => pl ? G.generateSurface(pl, gal.stars[s2]) : null)(G.sysBody(G.generateSystem(gal.stars[s2]), i2)));
   const routeEnv = {
     galaxy: () => gal,
     surface: surfOf,

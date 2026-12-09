@@ -208,7 +208,7 @@ const COL_GROUP_NAME = { s: 'Твёрдые', c: 'Твёрдые со дна', e
 // гексе»; «1 вид шахты добывает биомассу, водород и воду с земного гекса»; «1 вид шахты может извлекать
 // ресурсы из-под моря и будет, как было, 4». Море — водный гекс и водородное море. Шахта берёт с гекса
 // всё своё сырьё сразу, по числу на гексе (§5.3).
-const SEA_HEX = h => !!h && (h.type === 'water' || h.type === 'hsea');
+const SEA_HEX = h => !!h && (h.type === 'water' || h.type === 'hsea' || h.type === 'msea');
 const SOLID_RAW = ['regolith', 'cryo', 'osmirid', 'rhodium'];
 const COL_MINES = {
   mine_e: { sea: true,  keys: ['water', 'hydrogen', 'biomass'] },   // жидкостная
@@ -2777,6 +2777,7 @@ const Colony = (() => {
   }
 
   function canBuild(col, key, hex, lowOrbit, ship, surf) {
+    if ((surf && surf.field) || (hex && hex.field)) return 'в поле астероидов строить нельзя — только добыча (садитесь на крупный астероид)';
     const B = COL_BUILDING[key];
     if (!B) return 'нет такой постройки';
     if (B.todo) return 'ещё не работает — цену можно задать на странице «Расценки»';
@@ -2916,6 +2917,7 @@ const Colony = (() => {
     // вопрос в том, что её надо кормить, и только в этом»). Прежний предел 3 снят; кормёжку проверяет излишек
     // ниже (провизия на SUB.DAYS суток) и маршрут, который возит вахте пищу.
     if (!opts.key || !opts.target) return say('нет критического сырья или места под шахту');
+    if (opts.target.surf && opts.target.surf.field) return say('в поле астероидов вахту не поставить');
     if ((col.subs || []).some(x => (x.want || []).includes(opts.key)) && !supplyShort(col, opts.key)) return say('снабженец за этим сырьём уже есть, подвоза хватает');
     // Куда ставить — знаем по дальнему рейсу (хотя бы один был); КОГДА — решают излишки (ниже).
     if (!(opts.trips >= 1)) return say('за ' + opts.key + ' ещё не летали — не знаем, где ставить шахту');
@@ -3394,7 +3396,36 @@ const Ship = (() => {
     if (tick > L.t) { L.t = tick; L.taken = {}; }
     return tick === L.t ? L : null;
   }
+  // ТЕСНОТА В СЕКТОРЕ ПОЛЯ АСТЕРОИДОВ (ТЗ §5.10, слова пользователя: «каждый корабль, добывающий в поле,
+  // снижает добычу на 5 процентов для каждого»; считаем по СЕКТОРУ — решение пользователя). Отдельный
+  // журнал при журнале гексов: { такт: { 'звезда:сектор': кораблей } }, хранятся последние такты.
+  // Не в самом журнале гексов: тот держит ОДИН такт и отбрасывает записи прошлых, а авторейсы пишут в
+  // него такт прилёта — найдено замером: теснота молча не считалась. Стоящие на добыче отмечаются каждый
+  // такт, поэтому «сколько кораблей здесь» = больше из этого и прошлого такта — первый в такте не получает
+  // преимущества перед стоящими рядом. Добыча каждого × (1 − 0,05 × (N − 1)), не ниже 0.
+  const fieldKey = (star, planet) => star + ':' + planet;
+  const fieldLog = () => { const L = hexLog(); return (L.fields = L.fields || {}); };
+  function fieldMark(star, planet, tick) {
+    const F = fieldLog(), k = fieldKey(star, planet);
+    (F[tick] = F[tick] || {})[k] = (F[tick][k] || 0) + 1;
+    for (const t in F) if (+t < tick - 2) delete F[t];
+  }
+  function fieldShips(star, planet, now) {
+    const F = fieldLog(), t = Colony.tickAt(now), k = fieldKey(star, planet);
+    return Math.max((F[t] || {})[k] || 0, (F[t - 1] || {})[k] || 0);
+  }
+  const fieldCrowd = n => Math.max(0, 1 - FIELD.crowd * Math.max(0, n - 1));
+  // СЛУЧАЙНЫЙ УЛОВ СЕКТОРА за такт: по каждому ресурсу — шанс p, количество в интервале v (богатство поля в
+  // нём уже учтено). Случайность ДЕТЕРМИНИРОВАНА от звезды, сектора, такта и корабля — догон и прогоны
+  // повторяются до цифры.
+  function fieldRoll(probs, star, planet, tick, shipId) {
+    const rng = mulberry32(hashSeed(((star * 7919) ^ Math.imul(planet + 1, 0x9e3779b1) ^ Math.imul(tick + 1, 0x85ebca6b) ^ Math.imul((+shipId || 1) + 7, 0xc2b2ae35)) >>> 0));
+    const out = {};
+    for (const k in probs) { const r = probs[k]; const hit = rng() < r.p, v = r.v[0] + rng() * (r.v[1] - r.v[0]); if (hit) out[k] = v; }
+    return out;
+  }
   function hexFree(star, planet, hex, now) {
+    if (hex && hex.field) return true;        // сектор поля астероидов не запирается — там теснота (fieldCrowd)
     const L = logFor(Colony.tickAt(now));
     return !L || !L.taken[hexKey(star, planet, hex)];
   }
@@ -3447,22 +3478,39 @@ const Ship = (() => {
       if ((typeof ship.fuel === 'number' ? ship.fuel : 1) < need2) return { err: 'нет энергии на бур: бак пуст' };
       ship.fuel = (typeof ship.fuel === 'number' ? ship.fuel : 1) - need2;
     }
-    const out = Colony.shipOutput(hex, share);
+    let out = Colony.shipOutput(hex, share), crowd = null;
+    if (hex.field) {                                    // сектор поля астероидов: случайный улов и теснота
+      fieldMark(star, planet, Colony.tickAt(now));
+      const n = Math.max(1, fieldShips(star, planet, now)), kf = fieldCrowd(n) * share;
+      const roll = fieldRoll(hex.field, star, planet, Colony.tickAt(now), ship.id);
+      out = {}; for (const k in roll) { const v = Math.round(roll[k] * kf); if (v > 0) out[k] = v; }
+      crowd = { ships: n, k: fieldCrowd(n) };
+      ship.fieldLast = { star, planet, t: Colony.tickAt(now), got: Object.assign({}, out), ships: n, k: fieldCrowd(n) };
+    }
     const want = Object.values(out).reduce((a, v) => a + v, 0);
+    if (want <= 0 && hex.field) {                       // пустой такт — бур и энергия всё равно потрачены
+      const nowT0 = Colony.tickAt(now);
+      ship.hv = ship.hv || {};                          // такт сочтён — догон не повторит его
+      for (const k in ship.hv) if (ship.hv[k].t < nowT0) delete ship.hv[k];
+      ship.hv[hvKey(star, planet)] = { t: Math.max(nowT0, (hvOf(ship, star, planet) || { t: -1 }).t), q: hex.q, r: hex.r };
+      for (const dk in drills) { C[dk] -= drills[dk]; if (C[dk] <= 1e-9) delete C[dk]; }
+      ship.mineT = { t: nowT0, used: from + n };
+      return { got: {}, total: 0, share, miners: n, crowd, empty: true, full: cargoFree(tbl, ship, st) <= 0 };
+    }
     if (want <= 0) return { err: 'на гексе нечего брать' };
     // Не влезает — режем ВСЕ ресурсы одной долей, иначе редкое вытесняется водородом.
     const k = want > free ? free / want : 1;
     const got = {};
     ship.cargo = ship.cargo || {};
     for (const key in out) { const q = out[key] * k; if (q > 0) { ship.cargo[key] = (ship.cargo[key] || 0) + q; got[key] = q; } }
-    hexTake(star, planet, hex, now, ship);                // журнал гексов — для всех кораблей
+    if (!hex.field) hexTake(star, planet, hex, now, ship); // журнал гексов — для всех кораблей (поле не запирается)
     const nowT = Colony.tickAt(now);                      // журнал корабля — одна запись на планету
     ship.hv = ship.hv || {};
     for (const k in ship.hv) if (ship.hv[k].t < nowT) delete ship.hv[k];
     ship.hv[hvKey(star, planet)] = { t: Math.max(nowT, (hvOf(ship, star, planet) || { t: -1 }).t), q: hex.q, r: hex.r };
     for (const dk in drills) { C[dk] -= drills[dk]; if (C[dk] <= 1e-9) delete C[dk]; }   // буры
     ship.mineT = { t: nowT, used: from + n };                                              // шахтёры такта
-    return { got, total: want * k, share, miners: n, full: cargoFree(tbl, ship, st) <= 0 };
+    return { got, total: want * k, share, miners: n, crowd, full: cargoFree(tbl, ship, st) <= 0 };
   }
 
   // Выгрузить трюм на склад колонии.
@@ -3707,7 +3755,7 @@ const Ship = (() => {
   }
 
   return { stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
-    advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, HARVEST_H2, unload, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
+    advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, ensureStartColony,
     value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps };
@@ -3778,6 +3826,7 @@ const PAX_PER_MODULE = 10;
 // База населения по дикой флоре (ТЗ §8.3) — ниже неё население само не опускается.
 //   isStart — стартовая колония: ей ставится набор построек (startKit) и возвращается водород на съём.
 function foundColony(tbl, ship, gstar, planet, surf, isStart) {
+  if (planet && planet.sector) return null;   // в секторе поля астероидов колонию не основать (ТЗ §5.10)
   const c = Colony.blank(Date.now(), gstar.id, planet.index);
   c.floraBase = Math.round((planet.composition.find(x => x.key === 'flora') || {}).value || 0);
   // Стартовая колония поднимается БЕЗ ЛЮДЕЙ: жилья на планете ещё нет, колонисты остаются в трюме
@@ -3810,7 +3859,7 @@ function ensureStartColony(tbl, surfaceOf) {
   if (!ship || !ship.landed || ship.planet == null) return null;
   if (ship.star !== World.startStarId()) return null;
   const gstar = World.galaxy().stars[ship.star]; if (!gstar) return null;
-  const planet = generateSystem(gstar).planets[ship.planet];
+  const planet = sysBody(generateSystem(gstar), ship.planet);
   if (!planet || !planet.habitable || (PLANET_TYPES[planet.type] || {}).lowOrbit) return null;
   const surf = surfaceOf(ship.star, ship.planet); if (!surf) return null;
   return foundColony(tbl, ship, gstar, planet, surf, true);

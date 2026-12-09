@@ -15,6 +15,7 @@
 // Корабль в рейсе живёт по часам, как колония: фазы считаются по меткам времени, поэтому рейс идёт
 // и когда игрок на другом экране или вовсе не заходил (догоняется при следующем визите).
 const ROUTE = {
+  STOP_SEC: 30,      // ДОПУЩЕНИЕ (2026-12-09): к секундам пути до остановки маршрута — стоянка и разгрузка; выбор места вахты по добыче ÷ дорогу
   STARS: 6,          // ДОПУЩЕНИЕ: сканер смотрит свою систему и 6 ближайших звёзд...
   KPC: 1,            // ...не дальше 1 кпк (≈ 3 260 св. лет). Скачок мгновенный (§6.1), поэтому
                      // соседняя звезда стоит те же ~6 минут, что и дальняя: предел — дальность сканера
@@ -87,15 +88,24 @@ const Routes = (() => {
     const coast = Math.max(0, d - sa - sb) / v;
     return { sec: ta + tb + coast, thrust: ta + AP_BRAKE * tb };          // thrust — секунды полной тяги
   }
-  const sysDist = (fromP, toP) => Math.sqrt(fromP.a * fromP.a + toP.a * toP.a);
+  // ЛУНЫ (ТЗ §5.9): между планетой и её луной (или двумя лунами одной планеты) — среднее расстояние
+  // между орбитами вокруг планеты √(ma₁² + ma₂²), у планеты ma = 0; с чужой планетой луна стоит там же,
+  // где её планета (у луны a = a планеты).
+  const famOf = p => p.moonOf != null ? p.moonOf : p.index;
+  const sysDist = (fromP, toP) => famOf(fromP) === famOf(toP)
+    ? Math.hypot(fromP.ma || 0, toP.ma || 0)
+    : Math.sqrt(fromP.a * fromP.a + toP.a * toP.a);
+  // ВЗЛЁТ (ТЗ §6.0): рейс стартует с поверхности — время и секунды полной тяги по takeoffSpec (ships.js),
+  // тем же расчётом, что у игрока. Космический лифт рейсы пока не учитывают: его нельзя построить (План §0ж).
+  const lift = (fs, fromP) => takeoffSpec(fromP, fs.accel, false);
   function legSec(fs, fromStar, fromP, toStar, toP) {
     if (!(fs.accel > 0)) return Infinity;
     if (fromStar === toStar) {
       if (fromP.index === toP.index) return 0;
-      return sysHop(fs, sysDist(fromP, toP)).sec;
+      return lift(fs, fromP).t + sysHop(fs, sysDist(fromP, toP)).sec;
     }
     const w = warpEstimate(fs, 'fast');
-    return w.accel + w.brake + sysHop(fs, toP.a).sec;
+    return lift(fs, fromP).t + w.accel + w.brake + sysHop(fs, toP.a).sec;
   }
   function warpFuel(fs) { return isFinite(fs.dv) && fs.dv > 0 ? warpEstimate(fs, 'fast').fuel : 0; }
   // ТОПЛИВО НА ПЕРЕЛЁТ — доля бака. Рейс летит «Быстро»: тяга всё время, каждая секунда тяги стоит
@@ -104,8 +114,8 @@ const Routes = (() => {
   function legFuel(fs, fromStar, fromP, toStar, toP) {
     if (!(fs.burnPerCycle > 0) || !(fs.fuelUnits > 0)) return 0;          // реактор кормит двигатели
     const per = fs.burnPerCycle / fs.fuelUnits;
-    if (fromStar === toStar) return fromP.index === toP.index ? 0 : per * sysHop(fs, sysDist(fromP, toP)).thrust;
-    return warpFuel(fs) + per * sysHop(fs, toP.a).thrust;
+    if (fromStar === toStar) return fromP.index === toP.index ? 0 : per * (lift(fs, fromP).thrust + sysHop(fs, sysDist(fromP, toP)).thrust);
+    return warpFuel(fs) + per * (lift(fs, fromP).thrust + sysHop(fs, toP.a).thrust);
   }
 
   // ---------- что даёт гекс за один съём ----------
@@ -219,7 +229,8 @@ const Routes = (() => {
   // ---------- СКАНЕР ----------
   // Своя система и ближайшие звёзды; на каждой планете — лучший гекс под цель. Итог по убыванию
   // чистой выгоды в час: то, что колония получит за час рейса за вычетом водорода на съёмы.
-  const geoOf = (hs, hp, ds, dp) => ({ hs: hs.id, hp: { index: hp.index, a: hp.a }, ds: ds.id, dp: { index: dp.index, a: dp.a } });
+  const geoOf = (hs, hp, ds, dp) => ({ hs: hs.id, hp: { index: hp.index, a: hp.a, moonOf: hp.moonOf, ma: hp.ma },
+    ds: ds.id, dp: { index: dp.index, a: dp.a, moonOf: dp.moonOf, ma: dp.ma } });
   function nearStars(gal, home, far) {
     return gal.stars.filter(s => s.id !== home.id)
       .map(s => ({ s, d: Math.hypot(s.x - home.x, s.y - home.y) }))
@@ -245,7 +256,7 @@ const Routes = (() => {
   function scanRaw(tbl, ship, homeRef, target, env) {
     const gal = env.galaxy();
     const hs = gal.stars[homeRef.star];
-    const hp = generateSystem(hs).planets[homeRef.planet];
+    const hp = sysBody(generateSystem(hs), homeRef.planet);
     const st = Ship.stats(tbl, ship), fs = fly(ship);
     const home = { star: hs, planet: hp };
     const hc = env.colony(homeRef.star, homeRef.planet), gen = !!(hc && Colony.has(hc, 'gen'));
@@ -255,7 +266,7 @@ const Routes = (() => {
     const stars = [{ s: hs, d: 0 }].concat(target === 'need' ? [] : nearStars(gal, hs));
     for (const { s, d } of stars) {
       const sys = generateSystem(s);
-      for (const p of sys.planets) {
+      for (const p of sys.bodies) {                 // планеты и луны (ТЗ §5.9)
         if (!PLANET_TYPES[p.type].landable) continue;
         const surf = env.surface(s.id, p.index);
         if (!surf) continue;
@@ -288,7 +299,7 @@ const Routes = (() => {
     const have = {};
     if (env && env.galaxy && env.surface) {
       const sys = generateSystem(env.galaxy().stars[star]);
-      for (const p of sys.planets) {
+      for (const p of sys.bodies) {
         if (!PLANET_TYPES[p.type].landable) continue;
         const s = env.surface(star, p.index); if (!s) continue;
         for (const h of s.hexes) for (const k in h.res) if (h.res[k] > 0) have[k] = true;
@@ -664,7 +675,7 @@ const Routes = (() => {
   function decideNext(tbl, ship, T, env) {
     const r = ship.route, col = env.colony(r.home.star, r.home.planet);
     const st = Ship.stats(tbl, ship), fs = fly(ship), gs = env.galaxy().stars[r.home.star];
-    const sys = generateSystem(gs), hp = sys.planets[r.home.planet], cur = sys.planets[ship.planet];
+    const sys = generateSystem(gs), hp = sysBody(sys, r.home.planet), cur = sysBody(sys, ship.planet);
     const k = kOf(st.mass, Ship.cargoMass(ship)), fsL = Ship.loaded(fs, k);
     const backSec = legSec(fsL, gs.id, cur, gs.id, hp), backF = legFuel(fsL, gs.id, cur, gs.id, hp);
     const backT = Math.ceil(backSec / (TICK / 1000));
@@ -678,7 +689,7 @@ const Routes = (() => {
     if (r.stop || full || R.done || tired || long || noH2) { r.why = r.stop ? 'снят' : full ? 'трюм' : R.done ? 'нужды закрыты' : tired ? 'пища' : long ? 'сутки' : 'буры'; leave(ship, T); return; }
     // Следующая стоянка: где в этом такте ещё не брали; ценность нужного / (секунды полёта + 10).
     let best = null;
-    for (const p of sys.planets) {
+    for (const p of sys.bodies) {
       if (p.index === cur.index || !PLANET_TYPES[p.type].landable) continue;
       if (!Ship.harvestReady(ship, gs.id, p.index, null, T)) continue;
       const surf = env.surface(gs.id, p.index); if (!surf) continue;
@@ -707,7 +718,7 @@ const Routes = (() => {
   // Груз — не тяжелее корпуса × SUP_LOAD: тяжёлый груз в межзвёздном перелёте съедает топливо
   // (пользователь: «нужно либо шире трюм, либо больше рейсов» — основание идёт в несколько рейсов).
   const SUP_LOAD = 1;   // ДОПУЩЕНИЕ
-  const planetOf = (env, star, idx) => generateSystem(env.galaxy().stars[star]).planets[idx];
+  const planetOf = (env, star, idx) => sysBody(generateSystem(env.galaxy().stars[star]), idx);
   function supLeg(tbl, ship, env, fromStar, fromIdx, toStar, toIdx, cargoT) {
     const st = Ship.stats(tbl, ship), fsL = Ship.loaded(fly(ship), kOf(st.mass, Ship.cargoMass(ship) + (cargoT || 0)));
     const a = planetOf(env, fromStar, fromIdx), b = planetOf(env, toStar, toIdx);
@@ -885,7 +896,7 @@ const Routes = (() => {
   };
   let FLEET = [];   // флот текущего Routes.tick — кому из кораблей отдать маршрут (снабженцу первым)
   const lineOf = col => (col.lines = col.lines || {});
-  const planetAt = (env, star, idx) => { const gs = env.galaxy().stars[star]; return { gs, p: generateSystem(gs).planets[idx] }; };
+  const planetAt = (env, star, idx) => { const gs = env.galaxy().stars[star]; return { gs, p: sysBody(generateSystem(gs), idx) }; };
   // Ноги кольца: колония → остановки → колония. Туда — с грузом load0 (т), дальше — с полным трюмом
   // тяжелейшего из ресурсов маршрута (ДОПУЩЕНИЕ: худший случай, топлива с запасом).
   function lineLegs(tbl, ship, env, r, load0) {
@@ -1188,14 +1199,21 @@ const Routes = (() => {
   // ресурс; заодно место вахты в col.lineTarget. Общая для нового маршрута и для расширения старого.
   function lineStops(ship, col, env, need, useShuttle) {
     const gal = env.galaxy(), gs = gal.stars[col.star], share = Ship.mineShare(ship);
-    // Лучшая планета звезды под ресурс k (по лучшему гексу).
+    // Лучшее тело звезды под ресурс k: добыча лучшего гекса ÷ (секунды пути от колонии + ROUTE.STOP_SEC).
+    // С 2026-12-09 — С УЧЁТОМ ДОРОГИ (пользователь: «научить корабли добывать и строить шахты на лунах»):
+    // прежде выигрывал богатейший гекс системы, и луна своей планеты (лёт — секунды) проигрывала дальней
+    // планете из-за пустой породы — вахт на лунах за 10 суток мира из 12 колоний не было ни одной.
+    const fs = fly(ship), homeP = sysBody(generateSystem(gs), col.planet);
     const bestAt = (star, k) => {
       let best = null;
-      for (const p of generateSystem(star).planets) {
+      for (const p of generateSystem(star).bodies) {
         if (!PLANET_TYPES[p.type].landable) continue;
         const surf = env.surface(star.id, p.index); if (!surf) continue;
         let v = 0; for (const h of surf.hexes) v = Math.max(v, Colony.shipOutput(h, share)[k] || 0);
-        if (v > 0 && (!best || v > best.v)) best = { star, p, v };
+        if (!(v > 0)) continue;
+        const sec = homeP ? legSec(fs, gs.id, homeP, star.id, p) : 0;
+        const score = v / ((isFinite(sec) ? sec : 1e6) + ROUTE.STOP_SEC);
+        if (!best || score > best.score) best = { star, p, v, score };
       }
       return best;
     };
@@ -1218,7 +1236,7 @@ const Routes = (() => {
       (at[id] = at[id] || { b, keys: [] }).keys.push(k);
       // Где ставить вахту за этим сырьём — под неё пул запасов колонии копит набор (Colony.queueNeeds).
       const surf = env.surface(b.star.id, b.p.index), hex = surf.hexes.filter(h => (h.res[k] || 0) > 0).sort((x, y) => (y.res[k] || 0) - (x.res[k] || 0))[0];
-      const mine = hex && Object.keys(COL_MINES).find(m => mineKeys(m, hex).includes(k));
+      const mine = hex && !surf.field && Object.keys(COL_MINES).find(m => mineKeys(m, hex).includes(k));   // в секторе поля вахту не ставят
       if (mine) (col.lineTarget = col.lineTarget || {})[k] = { star: b.star.id, planet: b.p.index, name: b.p.name, q: hex.q, r: hex.r, mine };
     }
     return Object.values(at).map(x => ({ star: x.b.star.id, planet: x.b.p.index, name: x.b.p.name, keys: x.keys, n: LINE.STAY, _a: x.b.p.a }));
@@ -1382,7 +1400,7 @@ const Routes = (() => {
       const surf = env.surface(r.dest.star, r.dest.planet);
       const hex = surf && surf.hexes.find(h => h.q === r.dest.q && h.r === r.dest.r);
       const gs = env.galaxy().stars, hs = gs[home.star], ds = gs[r.dest.star], fs = fly(ship);
-      const hp = generateSystem(hs).planets[home.planet], dp = generateSystem(ds).planets[r.dest.planet];
+      const hp = sysBody(generateSystem(hs), home.planet), dp = sysBody(generateSystem(ds), r.dest.planet);
       const hull = Ship.stats(tbl, ship).mass;
       const L = legs(fs, { star: hs, planet: hp }, { star: ds, planet: dp }, hull);
       const e = hex && estimate(tbl, ship, Ship.stats(tbl, ship), fs, L, hex, r.target, Colony.has(col, 'gen'));
@@ -1450,7 +1468,7 @@ const Routes = (() => {
     const k = star + ':' + planet;
     if (surfCache[k] !== undefined) return Colony.terraSurf(surfCache[k], World.colony(star, planet));
     const gs = World.galaxy().stars[star];
-    const p = gs && generateSystem(gs).planets[planet];
+    const p = gs && sysBody(generateSystem(gs), planet);
     surfCache[k] = p ? generateSurface(p, gs) : null;
     return Colony.terraSurf(surfCache[k], World.colony(star, planet));   // посев терраформирования
   }

@@ -14,7 +14,11 @@
   const fromUrl = parseInt(qs.get('p'), 10);
   const saved = World.ship();
   const pi = Number.isFinite(fromUrl) ? fromUrl : (saved && saved.planet != null ? saved.planet : 0);
-  const planet = sys.planets[Math.min(sys.planets.length - 1, Math.max(0, pi || 0))];
+  // Номер может быть и ЛУНОЙ (10 × (планета + 1) + луна, gen.js sysBody).
+  const planet = sysBody(sys, pi) || sys.planets[Math.min(sys.planets.length - 1, Math.max(0, pi || 0))];
+  // РЕЖИМ ПРОСМОТРА (?view=1): соседнее тело — луна или её планета — открыто кнопкой рядом с шаром.
+  // Корабль при этом НЕ переставляется: он там, где сел (World.setShip ниже не зовётся).
+  const viewOnly = qs.get('view') === '1';
   const surf = generateSurface(planet, gstar);
   if (!surf) { location.href = World.systemUrl(gstar.id); return; } // поверхности нет вовсе
   // У газового гиганта твёрдой поверхности нет: корабль висит на НИЗКОЙ ОРБИТЕ и черпает газ
@@ -23,7 +27,7 @@
   // Оповещение «к кораблю» приводит сюда с ?pick= — сначала делаем этот корабль активным.
   const pick = parseInt(qs.get('pick'), 10);
   if (pick > 0 && World.fleet().some(s => s.id === pick)) World.setActive(pick);
-  World.setShip(planet.index, true);
+  if (!viewOnly) World.setShip(planet.index, true);
 
   const S = 40; // размер гекса (мировые единицы)
   const center = h => ({ x: S * Math.sqrt(3) * (h.q + h.r / 2), y: S * 1.5 * h.r });
@@ -100,11 +104,58 @@
     }));
     Globe.draw(ctx, surf.hexes, surf.radius, globeView(),
       { paint: h => hexColor(h, mx), marks, sel: selected });
+    drawFamily();
+  }
+
+  // ---------- ЛУНЫ СЛЕВА И СПРАВА ОТ ШАРА (решение пользователя 2026-12-09) ----------
+  // «В интерфейсе планеты луны видны слева и справа от планеты и можно переключиться на них».
+  // Семья тела — планета и её луны; на экране — все, кроме открытого, поочерёдно справа и слева.
+  // Щелчок открывает тело в режиме просмотра; тело, где стоит корабль, — обычным адресом.
+  const parent = parentBody(sys, planet);
+  const family = [parent].concat(parent.moons || []).filter(b => b !== planet);
+  function familySpots() {
+    const g = globeView(), base = Math.min(cam.W, cam.H) * 0.40;
+    const side = [[], []];
+    family.forEach((b, i) => side[i % 2].push(b));
+    const out = [];
+    side.forEach((list, si) => list.forEach((b, j) => {
+      const r = Math.max(10, base * (b.moonOf == null ? 0.2 : 0.11));
+      const step = r * 2 + 26;
+      const x0 = g.cx + (si ? -1 : 1) * (Math.min(g.rad, base * 1.1) + r + 18);
+      const x = Math.max(r + 6, Math.min(cam.W - r - 6, x0));
+      const y = g.cy + (j - (list.length - 1) / 2) * step;
+      out.push({ b, x, y, r });
+    }));
+    return out;
+  }
+  function drawFamily() {
+    if (!family.length) return;
+    ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
+    for (const { b, x, y, r } of familySpots()) {
+      const c = (b.moonOf != null && MOON_COLORS[b.kind]) || PLANET_TYPES[b.type].colors;
+      const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+      g.addColorStop(0, c[0]); g.addColorStop(0.6, c[1]); g.addColorStop(1, c[2]);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(143,180,255,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = 'rgba(220,231,255,0.85)';
+      ctx.fillText(b.inBelt || b.field ? b.name.split(' (')[0] : b.moonOf != null ? 'луна ' + b.name.split(' ').pop() : b.name, x, y + r + 13);
+    }
+  }
+  function familyAt(sx, sy) {
+    for (const s of familySpots()) if (Math.hypot(sx - s.x, sy - s.y) <= s.r + 6) return s.b;
+    return null;
+  }
+  function openBody(b) {
+    const sh = World.active();
+    const shipHere = sh && sh.star === gstar.id && sh.planet === b.index;
+    location.href = World.planetUrl(gstar.id, b.index) + (shipHere ? '' : '&view=1');
   }
   function draw() { drawGlobe(); }
 
   // ---------- Ввод ----------
   function handleTap(sx, sy) {
+    const fb = familyAt(sx, sy);
+    if (fb) { openBody(fb); return; }
     if (mode === 'globe') {                   // с шара — обратной проекцией (js/globe.js)
       selected = Globe.hexAt(sx, sy, surf.hexes, surf.radius, globeView());
       renderCard();

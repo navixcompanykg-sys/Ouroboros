@@ -128,10 +128,11 @@ const PlanetUI = (() => {
   function panelPlanet() {
     const p = ctxRef.planet, T = PLANET_TYPES[p.type];
     const env = ctxRef.surf.env || {};
-    return '<div class="ph">Планета</div>' +
+    const big = !!(p.inBelt || p.field), moon = p.moonOf != null && !big;   // крупный астероид поля — не луна (ТЗ §5.10)
+    return '<div class="ph">' + (big ? 'Крупный астероид' : moon ? 'Луна' : 'Планета') + '</div>' +
       '<div style="font-weight:600;font-size:14px;margin-bottom:2px">' + p.name + '</div>' +
       '<div class="kv">' +
-      row('Тип', T.name) +
+      row('Тип', big ? FIELD_NAMES[p.origin] : moon ? p.kindName : T.name + (p.moons && p.moons.length ? ' · лун ' + p.moons.length : '')) +
       row('Размер', ctxRef.surf.hexes.length + ' гексов') +
       row('Температура', Math.round(env.tempK || 0) + ' K') +
       row('Жизнь', LIFE_STATES[p.life].name) +
@@ -418,7 +419,7 @@ const PlanetUI = (() => {
       galaxy: () => World.galaxy(),
       surface: (st, pl) => {
         if (st === ctxRef.gstar.id && pl === ctxRef.planet.index) return ctxRef.surf;
-        const g = World.galaxy().stars[st], p = g && generateSystem(g).planets[pl];
+        const g = World.galaxy().stars[st], p = g && sysBody(generateSystem(g), pl);
         return p ? generateSurface(p, g) : null;
       },
       colony: (st, pl) => World.colony(st, pl),
@@ -773,7 +774,7 @@ const PlanetUI = (() => {
       galaxy: () => World.galaxy(),
       surface: (st, pl) => {
         if (st === ctxRef.gstar.id && pl === ctxRef.planet.index) return ctxRef.surf;
-        const g = World.galaxy().stars[st], p = g && generateSystem(g).planets[pl];
+        const g = World.galaxy().stars[st], p = g && sysBody(generateSystem(g), pl);
         return p ? generateSurface(p, g) : null;
       },
       colony: (st, pl) => World.colony(st, pl),
