@@ -26,7 +26,8 @@
     Ship.ensureStartColony(tbl, surfaceOf);
     // Двенадцать чужих колоний живут своим ходом (ТЗ §8.32): догнать, похоронить погибшие,
     // досеять до двенадцати. Экономика у них общая с игроком — js/colony.js.
-    if (typeof Npc !== 'undefined') Npc.beat(tbl, surfaceOf, Date.now());
+    // Бюджет 60 мс на пульс: такт NPC с рейсами дорогой, отставание догоняется за несколько пульсов.
+    if (typeof Npc !== 'undefined') Npc.beat(tbl, surfaceOf, Date.now(), 60);
     const now = Date.now();
     // Масса корпуса — для ручного полёта с грузом (Ship.flightK): у экранов системы и галактики
     // таблицы нет при открытии, они берут её отсюда.

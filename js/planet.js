@@ -32,7 +32,8 @@
   // же — это ТЕ ЖЕ гексы: строка r — широтный пояс, место в строке — долгота. Генерация и раскладка
   // сырья не меняются вовсе, меняется только проекция (js/globe.js).
   const VIEW_KEY = 'ouro.v3.planetView';
-  let mode = (() => { try { return localStorage.getItem(VIEW_KEY) === 'globe' ? 'globe' : 'map'; } catch (_) { return 'map'; } })();
+  // ПЛОСКОЙ КАРТЫ БОЛЬШЕ НЕТ (решение пользователя 2026-12-09): поверхность — ячейки шара.
+  const mode = 'globe';
   const spin = { yaw: 0, pitch: 0.35 };          // поворот вокруг оси и наклон к зрителю
 
   const cam = createViewport(cvs, {
@@ -100,52 +101,7 @@
     Globe.draw(ctx, surf.hexes, surf.radius, globeView(),
       { paint: h => hexColor(h, mx), marks, sel: selected });
   }
-  function draw() {
-    if (mode === 'globe') return drawGlobe();
-    ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
-    drawBackdrop(ctx, cam, bgStars);
-    const sz = S * cam.zoom, mx = layer === 'terrain' ? 0 : maxOf(layer);
-    for (const h of surf.hexes) {
-      const c = center(h), p = cam.toScreen(c.x, c.y);
-      hexPath(p.x, p.y, sz * 0.97);
-      ctx.fillStyle = layer === 'terrain' ? SURFACE_TYPES[h.type].color : heat((h.res[layer] || 0) / mx);
-      ctx.fill();
-      if (layer === 'terrain' && h.crater) { // кратеры — тёмные кольца
-        ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = Math.max(1, sz * 0.05);
-        ctx.beginPath(); ctx.arc(p.x - sz * 0.2, p.y + sz * 0.1, sz * 0.22, 0, Math.PI * 2); ctx.stroke();
-      }
-      if (layer !== 'terrain' && h.deposits && h.deposits.includes(layer)) { // месторождение — ромб
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
-        ctx.beginPath(); ctx.moveTo(p.x, p.y - sz * 0.25); ctx.lineTo(p.x + sz * 0.18, p.y); ctx.lineTo(p.x, p.y + sz * 0.25); ctx.lineTo(p.x - sz * 0.18, p.y); ctx.fill();
-      }
-      if (layer === 'terrain' && h.fresh && h.type !== 'icecap') { // пресная вода — голубая точка
-        ctx.fillStyle = 'rgba(160,220,255,0.85)';
-        ctx.beginPath(); ctx.arc(p.x + sz * 0.3, p.y - sz * 0.3, Math.max(1.5, sz * 0.07), 0, Math.PI * 2); ctx.fill();
-      }
-    }
-    // Тонкие границы и выделение.
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1;
-    for (const h of surf.hexes) { const c = center(h), p = cam.toScreen(c.x, c.y); hexPath(p.x, p.y, sz * 0.97); ctx.stroke(); }
-    // Постройки колонии, текущая стройка и гекс, который копает корабль (js/planet-ui.js).
-    const marks = typeof PlanetUI !== 'undefined' ? PlanetUI.marks() : [];
-    for (const m of marks) {
-      const h = surf.hexes.find(x => x.q === m.q && x.r === m.r); if (!h) continue;
-      const c = center(h), p = cam.toScreen(c.x, c.y);
-      ctx.beginPath(); ctx.arc(p.x, p.y, sz * 0.42, 0, Math.PI * 2);
-      ctx.fillStyle = m.kind === 'ship' ? 'rgba(255,205,120,0.92)'
-        : m.kind === 'site' ? 'rgba(130,160,210,0.75)' : 'rgba(14,22,40,0.88)';
-      ctx.fill();
-      ctx.strokeStyle = m.kind === 'ship' ? '#ffd48a' : '#8fb4ff'; ctx.lineWidth = Math.max(1, sz * 0.05); ctx.stroke();
-      ctx.fillStyle = m.kind === 'ship' ? '#2a1c04' : '#dce7ff';
-      ctx.font = Math.round(sz * 0.5) + 'px system-ui, sans-serif';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(m.text, p.x, p.y + sz * 0.02);
-    }
-    if (selected) {
-      const c = center(selected), p = cam.toScreen(c.x, c.y);
-      hexPath(p.x, p.y, sz * 0.97); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5; ctx.stroke();
-    }
-  }
+  function draw() { drawGlobe(); }
 
   // ---------- Ввод ----------
   function handleTap(sx, sy) {
@@ -155,16 +111,6 @@
       if (typeof PlanetUI !== 'undefined') PlanetUI.render();
       return;
     }
-    const w = cam.toWorld(sx, sy);
-    // Перевод пикселей в осевые координаты с округлением кубических (pointy-top).
-    const q = (Math.sqrt(3) / 3 * w.x - w.y / 3) / S, r = (2 / 3 * w.y) / S;
-    let x = q, z = r, y = -x - z;
-    let rx = Math.round(x), ry = Math.round(y), rz = Math.round(z);
-    const dx = Math.abs(rx - x), dy = Math.abs(ry - y), dz = Math.abs(rz - z);
-    if (dx > dy && dx > dz) rx = -ry - rz; else if (dy <= dz) rz = -rx - ry;
-    selected = surf.hexes.find(h => h.q === rx && h.r === rz) || null;
-    renderCard();
-    if (typeof PlanetUI !== 'undefined') PlanetUI.render();
   }
 
   // ---------- Интерфейс ----------
@@ -191,7 +137,6 @@
     // контейнера может ещё не быть.
     const box = $('layers'); if (!box) return;
     box.innerHTML =
-      `<button class="chip${mode === 'globe' ? ' on' : ''}" data-v="globe">${mode === 'globe' ? 'Глобус' : 'Плоская карта'}</button>` +
       `<button class="chip${layer === 'terrain' ? ' on' : ''}" data-l="terrain">Местность</button>` +
       present.map(r => `<button class="chip${layer === r.key ? ' on' : ''}" data-l="${r.key}">${r.name}</button>`).join('');
   }
@@ -199,11 +144,6 @@
   document.addEventListener('click', e => {
     if (!e.target.closest || !e.target.closest('#layers')) return;
     const b = e.target.closest('.chip'); if (!b) return;
-    if (b.dataset.v) {                        // переключение «шар ↔ плоская карта»
-      mode = mode === 'globe' ? 'map' : 'globe';
-      try { localStorage.setItem(VIEW_KEY, mode); } catch (_) {}
-      renderLayers(); return;
-    }
     layer = b.dataset.l; renderLayers(); renderCard();
   });
 

@@ -120,6 +120,19 @@ const HexSphere = (() => {
     }
     const bands = byBand.size;
     cells.forEach((c, i) => { c.i = i; });
+    // СОСЕДИ: у смежных ячеек общее ребро — две общие вершины (вершина ячейки — центр треугольника
+    // дробления, её делят ровно три ячейки). nb — номера соседей в cells: 5 у пятиугольника, 6 у прочих.
+    const byVert = new Map();
+    for (const c of cells) for (const v of c.poly) {
+      const k = key(v);
+      if (!byVert.has(k)) byVert.set(k, []);
+      byVert.get(k).push(c.i);
+    }
+    for (const c of cells) {
+      const shared = new Map();
+      for (const v of c.poly) for (const j of byVert.get(key(v))) if (j !== c.i) shared.set(j, (shared.get(j) || 0) + 1);
+      c.nb = [...shared].filter(([, n]) => n >= 2).map(([j]) => j).sort((a, b) => a - b);
+    }
     return (cache[T] = { T, cells, bands, byBand });
   }
 

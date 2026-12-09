@@ -31,8 +31,8 @@ const ctx = { Math, console, JSON, Date, URLSearchParams,
     removeItem: k => { delete store[k]; },
   } };
 vm.createContext(ctx);
-for (const f of ['js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/surface.js', 'js/ships.js',
-                 'js/store.js', 'js/components.js', 'js/parts-preset.js', 'js/world.js', 'js/colony.js'])
+for (const f of ['js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js', 'js/ships.js',
+                 'js/store.js', 'js/components.js', 'js/parts-preset.js', 'js/world.js', 'js/colony.js', 'js/routes.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var '), ctx, { filename: f });
 
 // ---------- МИР ----------

@@ -109,6 +109,8 @@ function generateSystem(gstar) {
     a = a * rand(1.45, 1.9) + 15;
   }
 
+  fitOrbits(planets, star, sqrtL);
+
   // Пояс астероидов — полоса вокруг орбиты крупнейшего астероида. Её полуширина
   // ограничена зазором до соседних планет (с их телом и орбитой парковки корабля),
   // чтобы пояс никогда не ложился на чужую орбиту. Не больше 9% радиуса орбиты.
@@ -153,8 +155,12 @@ function generateSmallBodies(gstar, star) {
   for (let i = 0; i < nC; i++) {
     const q = AU * rand(0.3, 6) * Math.sqrt(star.lum) + star.radius * 3; // перицентр — у звезды
     // Афелий — не дальше края системы, чаще короткие орбиты (как кометы семейства Юпитера):
-    // 15…250 а. е., квадрат броска сдвигает к малым (пользователь: «короче орбиты»).
-    const o = orbit(q, Math.max(q * 1.5, AU * (15 + 235 * rng() ** 2)), 0.3); // кометы бывают обратными
+    // 6…100 % от (радиус системы + SMALL_BODIES.over), то есть 4…70 а. е.: квадрат броска сдвигает к
+    // малым (пользователь: «короче орбиты»). 2026-12-09 система сжата с 250 до 50 а. е. — кометы вместе
+    // с ней (было 15…250), и им разрешено уходить за границу до 20 а. е. (слово пользователя: «чуть
+    // выходить за пределы границ системы на 10–20 а. е.»). Потоки, лежащие на орбите кометы, — тоже.
+    const Qmax = R + SB.over * AU;
+    const o = orbit(q, Math.min(Qmax, Math.max(q * 1.5, Qmax * (0.06 + 0.94 * rng() ** 2))), 0.3); // кометы бывают обратными
     comets.push({ ...o, name: 'Комета ' + gstar.name.slice(0, 3).toUpperCase() + '-' + (i + 1), nucleus: rand(1.6, 2.8) });
   }
   // Метеорные потоки — ленты вдоль орбиты, как в жизни (пользователь выбрал все 4 пункта):
@@ -173,8 +179,9 @@ function generateSmallBodies(gstar, star) {
       const c = comets[parent];
       o = { a: c.a, e: c.e, w: c.w, m0: c.m0, dir: c.dir, n: c.n };
     } else {
-      const q = AU * rand(0.4, 30);
-      o = orbit(q, Math.min(R, q + AU * rand(2, 60)), 0.15);
+      // Доли радиуса системы (при 250 а. е. было 0,4…30 и +2…60 а. е.; сжато вместе с системой).
+      const q = rand(0.4 * AU, 0.12 * R);
+      o = orbit(q, Math.min(R, q + rand(0.4 * AU, 0.24 * R)), 0.15);
     }
     const age = rng();
     streams.push({
@@ -186,6 +193,38 @@ function generateSmallBodies(gstar, star) {
     });
   }
   return { comets, streams };
+}
+
+// ВСЕ ПЛАНЕТЫ — ВНУТРИ СИСТЕМЫ (решение пользователя 2026-12-09: система сжата до 50 а. е., «планеты,
+// что вышли за пределы, нужно пересчитать, чтоб все помещались»). Орбиты, тип и жизнь уже выбраны
+// циклом generateSystem — здесь ни одного броска rng, поэтому остальной мир не сдвигается. Системе,
+// чья последняя орбита дальше PLANET_MAX_A × радиус, поджимаем ВНЕШНЮЮ часть: планеты не дальше
+// половины предела остаются на месте (пояс жизни и ближние миры не трогаем), дальше — сжатие в
+// логарифме расстояния (соотношения соседних орбит сохраняются как степень), последняя — ровно на
+// пределе. Затем те же зазоры, что в цикле (тело и орбита парковки соседей, место под пояс). Период,
+// температура и d пересчитываются от новой орбиты; тип планеты остаётся прежним. Галактика #1:
+// 534 системы из 6000, в основном у голубых звёзд.
+function fitOrbits(planets, star, sqrtL) {
+  const L = PLANET_MAX_A * SYSTEM_RADIUS, n = planets.length;
+  if (planets[n - 1].a <= L) return;
+  const gap = (prev, p) => prev.clearR + (p.r * 2 + 8) + 10 +
+    ((p.type === 'asteroid' || prev.type === 'asteroid') ? 2 * Math.max(6, p.a * 0.06) : 0);
+  let k = 0;
+  while (k + 1 < n && planets[k + 1].a <= L / 2) k++;
+  const K = planets[k].a, s = Math.log(L / K) / Math.log(planets[n - 1].a / K);
+  for (let i = k + 1; i < n; i++) planets[i].a = K * Math.pow(planets[i].a / K, s);
+  for (let i = k + 1; i < n; i++) planets[i].a = Math.max(planets[i].a, planets[i - 1].a + gap(planets[i - 1], planets[i]));
+  if (planets[n - 1].a > L) {
+    planets[n - 1].a = L;
+    for (let i = n - 2; i > k; i--) planets[i].a = Math.min(planets[i].a, planets[i + 1].a - gap(planets[i], planets[i + 1]));
+  }
+  for (let i = k + 1; i < n; i++) {
+    const p = planets[i];
+    p.d = p.a / (AU * sqrtL);
+    p.period = 240 * Math.pow(p.a / AU, 1.5) / Math.sqrt(star.mass);
+    p.omega = (Math.PI * 2) / p.period;
+    p.tempK = Math.round(278 * Math.pow(star.lum, 0.25) / Math.sqrt(p.a / AU));
+  }
 }
 
 // Положение тела на кеплеровой орбите в момент t: уравнение Кеплера E − e·sinE = M методом Ньютона.

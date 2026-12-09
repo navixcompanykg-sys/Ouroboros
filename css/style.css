@@ -121,6 +121,10 @@ button:disabled { opacity: .55; cursor: default; }
   #layers { top: calc(92px + env(safe-area-inset-top)); left: 10px; right: 10px; max-width: none; flex-wrap: nowrap; overflow-x: auto; }
   .chip { flex: none; }
 }
+/* Слои теперь ВНУТРИ панели планеты (planet-ui) — обычный поток, а не фиксированная полоса поверх
+   экрана: с position: fixed кнопки слоёв ложились на строки «Жизнь» и «Баланс». */
+body.planet #layers, body.planet #layers[id] { position: static; max-width: none; padding: 0; margin-top: 8px;
+  display: flex; flex-wrap: wrap; gap: 5px; overflow: visible; }
 
 /* Подгазовка — крупная кнопка внизу справа, удобная для пальца. */
 /* Внизу по центру — не наезжает на карточку справа и строку состояния слева. */
@@ -276,6 +280,8 @@ body.planet #hex-wrap, body.planet #sect-wrap {
   position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
   background: rgba(4, 7, 12, .55); padding: 16px;
 }
+/* hidden обязан прятать: display: flex выше его перекрывал, и пустые окна висели поверх шара */
+body.planet #hex-wrap[hidden], body.planet #sect-wrap[hidden] { display: none; }
 body.planet #hexpop, body.planet #sect {
   position: relative; width: min(460px, 94vw); max-height: 82vh; overflow-y: auto;
   padding: 12px 14px; border-radius: 12px;

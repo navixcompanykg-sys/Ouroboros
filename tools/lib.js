@@ -9,7 +9,7 @@ const ROOT = path.join(__dirname, '..');
 function load() {
   const ctx = { Math };
   vm.createContext(ctx);
-  for (const f of ['js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/surface.js'])
+  for (const f of ['js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js'])
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var '), ctx);
   return ctx;
 }

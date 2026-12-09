@@ -1130,7 +1130,7 @@ const Colony = (() => {
 
     // 2б. космодром: корабль собирается своё время, по готовности встаёт на этой же планете
     if (col.yard && --col.yard.left <= 0) {
-      const sh = World.addShip(col.yard.name, col.star, col.planet);
+      const sh = FLEET_ADD ? FLEET_ADD(col.yard.name, col.star, col.planet) : World.addShip(col.yard.name, col.star, col.planet);
       sh.seeded = true; sh.at = col.t * COL.TICK_MS;   // часы колонии (в прогоне время не настоящее)
       sh.home = { star: col.star, planet: col.planet };   // приписан к колонии (fleetOf)
       note(col, 'Космодром собрал корабль: ' + col.yard.name);
@@ -1287,6 +1287,22 @@ const Colony = (() => {
   // с гекса любой планеты системы (решение пользователя: «для этого есть корабль который может
   // добывать ресурс и привозить на планету»). Это и есть первая задача игрока после высадки.
   const START_KIT_STOCK = { regolith: 6000, water: 10000, biomass: 8000, hydrogen: 900, cryo: 250, osmirid: 150 };
+  // СТАРТОВЫЙ ТРЮМ ПРИ «СТРОЮ САМ» (решение пользователя 2026-12-09: «если не хватает ресурсов на
+  // старт — в трюме есть ещё свободное место»). Пока набор START_KIT ставился даром, запаса хватало:
+  // START_KIT_STOCK — это содержание и пища поверх готовых зданий. Теперь колонисты строят сами и
+  // платят за набор из того же запаса — после генератора, фермы и купола осмирида оставалось 50 из
+  // 200 на производство, лестница стройки вставала на нём навсегда. Поэтому в трюм кладётся
+  // запас ПЛЮС цена стартовой стройки (START_BUILD: прежний набор и производство — следующая
+  // ступень лестницы, без неё нет буров). Числа не новые — цены зданий из data/prices.json.
+  const START_BUILD = START_KIT.concat(['prod']);
+  function startStock() {
+    const out = Object.assign({}, START_KIT_STOCK);
+    for (const kind of START_BUILD) {
+      const C = (COL_BUILDING[kind] && COL_BUILDING[kind].cost && COL_BUILDING[kind].cost.raw) || {};
+      for (const k in C) out[k] = (out[k] || 0) + C[k];
+    }
+    return out;
+  }
   // opts.buildings === false — выдать ТОЛЬКО ЗАПАС, ничего не строя (решение пользователя 2026-12-09:
   // «только сырьё, всё находится на корабле, всё игрок строит сам»). Ни игрок, ни колония NPC
   // построек больше не получают — обе поднимаются пустыми.
@@ -1793,8 +1809,14 @@ const Colony = (() => {
   }
   // ФЛОТ КОЛОНИИ: корабли, приписанные к ней (ship.home — собран её космодромом; стартовые — по рейсу или
   // стоянке). Флот держит World (в node — заглушка прогона).
+  // ЧЕЙ ФЛОТ СЧИТАТЬ: по умолчанию — флот игрока (World.fleet). Колония NPC (js/npc.js) на время своего
+  // такта подставляет СВОЙ флот (useFleet), и туда же ложится собранный её космодромом корабль —
+  // иначе чужая колония считала бы корабли игрока своими и дарила бы ему построенные.
+  let FLEET_NOW = null, FLEET_ADD = null;
+  function useFleet(list, add) { FLEET_NOW = list || null; FLEET_ADD = add || null; }
+  const fleetAll = () => FLEET_NOW || (typeof World !== 'undefined' && World.fleet ? World.fleet() : []);
   function fleetOf(col) {
-    const all = typeof World !== 'undefined' && World.fleet ? World.fleet() : [];
+    const all = fleetAll();
     const at = (r, c) => r && r.star === c.star && r.planet === c.planet;
     return all.filter(s => !s.dead && (s.home ? at(s.home, col) : (s.route && s.route.home ? at(s.route.home, col) : at(s, col))));
   }
@@ -1821,7 +1843,7 @@ const Colony = (() => {
     // встали без оплаты). Следующий корабль — только если его содержание (shipUpkeep по номеру в общем
     // флоте) вместе с нынешним покрывает реальный доход col.income или запас крипты на FLEET_DAYS суток.
     const FLEET_DAYS = 30;   // ДОПУЩЕНИЕ: месяц содержания из запаса
-    const all = typeof World !== 'undefined' && World.fleet ? World.fleet().length : mine.length;
+    const all = fleetAll().length || mine.length;
     const cost = FLEET_COST + shipUpkeep(all + (col.yard ? 1 : 0)), gap = cost - (col.income || 0);
     const afford = gap <= 0 || (col.crypto || 0) >= gap * COL.DAY_TICKS * FLEET_DAYS;
     return { now, later, civil, miners, lines, afford, upkeep: cost, count: { guard: n('guard'), defense: n('defense'), explorer: n('explorer'), miner: n('miner') } };
@@ -2281,6 +2303,20 @@ const Colony = (() => {
     // который делает только ферма, а привезённая пища идёт жителям вахты, не куполам. Проверка —
     // node tools/npc.js: при старом порядке все 12 колоний гибли за сутки, по 168 похорон за 14 суток.
     for (const k of ['gen', 'farm', 'dome']) if (!have(k)) want(k, 'выживание: нет «' + COL_BUILDING[k].name + '»');
+    // 2б. ВОДА — ВЫЖИВАНИЕ (2026-12-09, прогон мира 12 колоний: 31 смерть из 47 — «нет воды»). Воду
+    //     пьют купола и тратит ферма, но в содержание зданий она не входит, и ни одна ступень её не
+    //     видела: шахта воды стояла последней в плане, а лестница вставала на производстве. Пока
+    //     набор давался даром, в нём было два культиватора — теперь колонисты строят сами. Строим
+    //     шахту на воду, если склада при нынешнем расходе меньше чем на RESERVE_DAYS суток.
+    // Одна водная шахта в стройке за раз: следующий такт покажет, хватило ли (иначе ставились четыре подряд).
+    if (!goal && have('dome') && !sites(col).some(st => ['mine_b', 'mine_e'].includes(st.kind))) {
+      const drink = domeLoad(col).filter(d => d.n > 0).length * COL.DOME_MEAL[1].water;
+      const net = drink + ((D && D.farm && D.farm.made) || 0) - ((col.minedNow || {}).water || 0);
+      if (net > 0 && (col.stock.water || 0) < net * COL.DAY_TICKS * RESERVE_DAYS) {
+        const m = mineFor(['water'], 'выживание: вода на ' + ((col.stock.water || 0) / net / COL.DAY_TICKS).toFixed(1) + ' сут');
+        if (m) goal = m;
+      }
+    }
     // 3. пища
     if (!goal && have('farm') && D && D.part + D.starve > 0 && D.farm.made >= D.farm.ops - 1) want('farm', 'пища: купола недоедают');
     // 3б. ОЧИСТНЫЕ — ВЫЖИВАНИЕ, ЕСЛИ ТОКСИЧНОСТЬ ГУБИТ НАСЕЛЕНИЕ (2026-12-07): рост сытого купола
@@ -2920,13 +2956,13 @@ const Colony = (() => {
   }
 
   return { blank, advance, step, build, canBuild, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
-    startStock: () => Object.assign({}, START_KIT_STOCK), inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
+    startStock, inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
     shipOutput, mineOutput, tickAt, note, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste,
     enOf, enCap, setShut, works, upkeepOf, buildCost,
     subPlan, foundSub, subGive, spareOf, subAsk, subGrant, subBuild, SUB, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, freePop,
-    wallet, resetPurse, purseFunded };
+    wallet, resetPurse, purseFunded, useFleet };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2950,7 +2986,16 @@ const Ship = (() => {
     return (one > 0 ? COL.DAY_TICKS / one : COL.DAY_TICKS / 6) * COL.FOOD_PER_POP;
   }
   // Корабль считается ВСЕГДА на компонентах 1 уровня с базовыми настройками (этап игры).
-  const stats = (tbl, ship) => shipTotals(tbl, findDesign(ship.design), 1, null, 1, 1);
+  // Итоги сборки зависят только от таблицы и дизайна — считаем один раз на пару (дизайн из кэша findDesign
+  // ключ — состав палуб, поэтому правка дизайна на месте даёт новый итог). Результат только читают.
+  const statsMemo = new WeakMap();
+  const stats = (tbl, ship) => {
+    const d = findDesign(ship.design);
+    let m = statsMemo.get(tbl); if (!m) { m = new Map(); statsMemo.set(tbl, m); }
+    const key = JSON.stringify(d && d.decks);
+    let r = m.get(key); if (!r) { if (m.size > 500) m.clear(); r = shipTotals(tbl, d, 1, null, 1, 1); m.set(key, r); }
+    return r;
+  };
   const crew = ship => 1 + (ship.pax || 0);                 // экипаж + пассажиры
   const lifeCap = (tbl, st) => Math.round(st.lifeSupport * foodPerUnit(tbl));
   const lifeLeft = (tbl, ship, st) => ship.food == null ? lifeCap(tbl, st) : Math.max(0, ship.food);

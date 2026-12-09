@@ -280,9 +280,19 @@ const designUsedSlots = d => designPlaced(d).reduce((s, m) => s + m.size, 0);
 // когда таблицы ещё нет (экран открылся раньше, чем ответил сервер).
 function shipStats(d, fuelKey = designFuel(d)) {
   const tbl = typeof partsTable === 'function' ? partsTable() : null;
-  if (tbl) return shipStatsFromParts(tbl, d, fuelKey);
+  if (tbl) {
+    // Итог зависит только от таблицы, дизайна и топлива: считаем раз на тройку (результат только читают).
+    // Авторейсы спрашивают бак корабля (tankOf) сотни раз за такт.
+    // Ключ — СОСТАВ палуб, а не объект: конструктор правит дизайн на месте, и старый итог не должен вернуться.
+    let m = statsMemo.get(tbl); if (!m) { m = new Map(); statsMemo.set(tbl, m); }
+    const key = fuelKey + '|' + JSON.stringify(d && d.decks);
+    let r = m.get(key);
+    if (!r) { if (m.size > 500) m.clear(); r = shipStatsFromParts(tbl, d, fuelKey); m.set(key, r); }
+    return r;
+  }
   return shipStatsBuiltin(d, fuelKey);
 }
+const statsMemo = new WeakMap();
 // По таблице компонентов: тяга, масса, энергия и ёмкости — её числа, формулы топлива и запаса
 // Δv — здешние (они про полёт, а не про оборудование).
 function shipStatsFromParts(tbl, d, fuelKey) {
@@ -665,4 +675,14 @@ const shipRole = ship => (findDesign(ship.design) || {}).role || null;
 const militaryRole = r => r === 'guard' || r === 'defense';
 // Корабль только для своей системы (роль сборки 'sys'): в межзвёздные задания не идёт.
 const sysOnlyShip = ship => (findDesign(ship.design) || {}).role === 'sys';
-function findDesign(name) { const L = loadDesigns(); return L.find(d => d.name === name) || L.find(d => d.name === START_DESIGN) || L[0]; }
+// КЭШ ПО СОХРАНЁННОЙ СТРОКЕ (2026-12-09): findDesign зовётся на каждый расчёт корабля (Ship.stats — каждый
+// такт каждого корабля), а loadDesigns разбирает и чинит весь список заново. С флотами колоний NPC это
+// съедало 80 % времени такта. Список перечитывается, как только меняется сохранённая строка (конструктор
+// сохранил правку); вызывающие findDesign дизайн только читают.
+let designCache = { raw: undefined, list: null };
+function findDesign(name) {
+  let raw = null; try { raw = localStorage.getItem(SHIPS_KEY); } catch (_) { /* нет хранилища */ }
+  if (designCache.raw !== raw || !designCache.list) designCache = { raw, list: loadDesigns() };
+  const L = designCache.list;
+  return L.find(d => d.name === name) || L.find(d => d.name === START_DESIGN) || L[0];
+}

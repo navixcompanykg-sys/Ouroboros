@@ -183,7 +183,7 @@
       ['Постоянный расход', `${st.energyPassive} / с`],
       ['Расход в бою', `${st.energyCombat} / с`],
       ['Ускорение на старте', `<span class="hl">${fmtN(ms2, 2)} м/с² (${fmtN(g, 2)} g)</span>`],
-      ['Систему (500 а. е.)', `<span class="hl">${fmtT(travelTime(st.accel, 2 * SYSTEM_RADIUS))}</span>`],
+      [`Систему (${Math.round(2 * SYSTEM_RADIUS / AU)} а. е.)`, `<span class="hl">${fmtT(travelTime(st.accel, 2 * SYSTEM_RADIUS))}</span>`],
       ['Между планетами (9 а. е.)', fmtT(travelTime(st.accel, 9 * AU))],
       ['До 0,98 c (меж звёзд)', fmtT(deepTimeTo(st.accel, 0.98 * SHIP_LIGHT))],
       ['Топливо', `${st.fuelName} (${FUEL[st.fuelKey].tier})` + (st.burnPerCycle > 0 ? `, ${st.fuelUnits} ед.` : st.engines ? ' — двигатели кормит реактор' : '')],

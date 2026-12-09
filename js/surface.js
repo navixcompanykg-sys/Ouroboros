@@ -33,10 +33,11 @@ function planetHexRadius(diameter, type) {
   return size < 1.5 ? 2 : size < 2.5 ? 3 : 4;
 }
 const SIZE_NAMES = { 1: 'крошечная', 2: 'малая', 3: 'средняя', 4: 'большая' };
-const hexCount = R => 3 * R * R + 3 * R + 1;
-
-// Соседи в осевых координатах (q, r).
-const HEX_DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+// ПОВЕРХНОСТЬ — ЯЧЕЙКИ ШАРА (полиэдр Голдберга, js/hexsphere.js; решение пользователя 2026-12-09:
+// «плоской карты больше нет, число гексов теперь по шару»). Класс размера R (1…4) — это дробление T:
+// 10·R² + 2 ячейки — 12 (астероиды), 42 / 92 / 162 (малая, средняя, большая планета). Раньше гекс-карта
+// радиуса R давала 3R² + 3R + 1 = 7 / 19 / 37 / 61.
+const hexCount = R => 10 * R * R + 2;
 
 function generateSurface(planet, gstar) {
   // У газового гиганта твёрдой поверхности нет, но гексы есть: это верхние слои атмосферы,
@@ -48,12 +49,17 @@ function generateSurface(planet, gstar) {
   // Условия среды для колонии (ТЗ §8.21): радиация и токсичность по формулам v2, температура планеты.
   Object.assign(env, planetConditions(planet, gstar, env));
 
-  const hexes = [];
-  for (let r = -R; r <= R; r++) {
-    for (let q = Math.max(-R, -R - r); q <= Math.min(R, R - r); q++) {
-      hexes.push({ q, r, ...terrainAt(t, env, Math.abs(r) / Math.max(1, R), rng), res: {} });
-    }
-  }
+  // Ячейка шара = гекс. q и r остаются ИМЕНЕМ гекса (по ним стоят здания, копает корабль):
+  // r — широтный пояс от экватора, q — место в поясе. Широта — pole = |sin широты| (0 экватор,
+  // 1 полюс), та же роль, что прежнее |r| ÷ R; соседи — nb, номера в hexes (порядок ячеек шара).
+  // ИМЕННО СИНУС, А НЕ УГОЛ: доля площади шара выше |sin| = x равна 1 − x (Архимед) — ровно как доля
+  // строк прежней карты выше |r| ÷ R. С углом приполярных ячеек втрое меньше, и криолёд шапок падал
+  // вдвое мимо цели пользователя (0,08 к водороду).
+  const S = HexSphere.build(R), mid = Math.floor(S.bands / 2);
+  const hexes = S.cells.map(c => {
+    const pole = Math.abs(c.p[1]);
+    return { q: c.pos, r: c.band - mid, pole, nb: c.nb, ...terrainAt(t, env, pole, rng), res: {} };
+  });
   if (t === 'gas') markStorms(rng, hexes, R);
   distributeHexResources(hexes, planet, gstar, R);   // может поменять местность (океан, водородное море)
   beltExtras(hexes, planet, gstar);                  // криолёд на шапках и осмирид в горах пояса жизни
@@ -123,8 +129,6 @@ function planetConditions(p, gstar, env) {
 // на газовом гиганте так не бывает: это вихрь размером с планету (Большое красное пятно вдвое
 // шире Земли). Ставим одно-два пятна: центр и его соседи, у крупной карты иногда второе кольцо.
 function markStorms(rng, hexes, R) {
-  const at = (q, r) => hexes.find(h => h.q === q && h.r === r);
-  const NB = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
   const count = R >= 4 && rng() < 0.3 ? 2 : 1;            // обычно одно пятно, иногда два
   for (let n = 0; n < count; n++) {
     const c = hexes[Math.floor(rng() * hexes.length)];
@@ -133,8 +137,8 @@ function markStorms(rng, hexes, R) {
     let wave = [c];
     for (let d = 0; d < ring; d++) {
       const next = [];
-      for (const h of wave) for (const [dq, dr] of NB) {
-        const nb = at(h.q + dq, h.r + dr);
+      for (const h of wave) for (const j of h.nb) {
+        const nb = hexes[j];
         if (nb && nb.type !== 'storm') { nb.type = 'storm'; next.push(nb); }
       }
       wave = next;
@@ -177,8 +181,7 @@ function terrainAt(t, env, lat, rng) {
 // Пресная вода — по связности (v2 markFreshWater): шапка всегда пресная; вода без соседей-воды —
 // озеро (пресное), с соседями — море (солёное); соседи пресного источника — родники.
 function markFreshWater(hexes) {
-  const at = new Map(hexes.map((h, i) => [h.q + ',' + h.r, i]));
-  const nb = h => HEX_DIRS.map(([dq, dr]) => at.get((h.q + dq) + ',' + (h.r + dr))).filter(i => i !== undefined);
+  const nb = h => h.nb;
   for (const h of hexes) {
     if (h.type === 'icecap') h.fresh = true;
     else if (h.type === 'water') h.fresh = !nb(h).some(i => hexes[i].type === 'water');
@@ -280,7 +283,8 @@ function distributeHexResources(hexes, planet, gstar, R) {
         // шапках»). Было `h.r <= -R / 3` — только северная треть карты, хотя сам рельеф ставит шапки
         // симметрично (широта считается как |r| / R). Теперь полоса берётся по модулю строки, то есть
         // и сверху, и снизу; m.polar — доля радиуса, с которой полоса начинается.
-        if (m.polar) P *= Math.abs(h.r) >= R * m.polar ? 1 : 0;
+        // На шаре полоса — по широте ячейки (pole = |sin широты|), а не по строке карты.
+        if (m.polar) P *= h.pole >= m.polar ? 1 : 0;
       }
       if (rng() < P) {
         const r = k === 'water' && icy ? D.water.icyAsteroid : (m.range[h.type] || m.range._);

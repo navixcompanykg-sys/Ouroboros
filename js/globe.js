@@ -5,30 +5,14 @@
 // «шар из шестиугольников», то же, что в hexasphere.js и Goldberg в Babylon.js. 12 пятиугольников
 // есть всегда, без них сферу шестиугольниками не замостить; число ячеек 10·T² + 2 — 12, 42, 92, 162.
 //
-// ПЕРЕХОДНЫЙ ШАГ: данные поверхности пока прежние (гексы плоской карты, 7…61), поэтому каждая ячейка
-// шара красится по БЛИЖАЙШЕМУ гексу — широта гекса это его строка, долгота — место в строке.
-// Когда генерация поверхности перейдёт на такие же ячейки (12 — луны и астероиды, 42 / 92 / 162 —
-// планеты, решение пользователя), сопоставление уйдёт: ячейка станет гексом напрямую.
+// Поверхность генерируется на тех же ячейках (js/surface.js, 2026-12-09): ячейка шара и есть гекс —
+// 12 у астероидов, 42 / 92 / 162 у планет. Плоской карты больше нет (решение пользователя).
 //
 // Проекция ортографическая, как глобус в руках: точка шара поворачивается на yaw (вокруг оси планеты)
 // и pitch (наклон к зрителю), видно то, что смотрит на зрителя.
 const Globe = (() => {
   const TILT_MAX = Math.PI / 2 * 0.98;
   const PLATE = 0.93;            // доля плиты от ячейки: остаток — светящийся шов между плитами
-
-  // ---------- широта и долгота ГЕКСА плоской карты (для сопоставления) ----------
-  function bands(hexes, R) {
-    const by = new Map();
-    for (const h of hexes) {
-      if (!by.has(h.r)) by.set(h.r, []);
-      by.get(h.r).push(h);
-    }
-    const rows = [...by.keys()].sort((a, b) => a - b);
-    for (const r of rows) by.get(r).sort((a, b) => a.q - b.q);
-    return { rows, by, R };
-  }
-  const latOf = (r, R, edge) => Math.PI / 2 - Math.PI * ((r + R + edge) / (2 * R + 1));
-  const lonOf = (i, n, edge) => 2 * Math.PI * ((i + edge) / n);
 
   // ---------- поворот и проекция ----------
   function spin(v, yaw, pitch) {
@@ -39,32 +23,18 @@ const Globe = (() => {
   }
   const toScreen = (p, view) => ({ x: view.cx + p.x * view.rad, y: view.cy - p.y * view.rad });
 
-  // ---------- связка «ячейка шара → гекс карты» ----------
-  // Дробление подбирается по числу гексов, чтобы плиты были соразмерны прежним клеткам.
-  const SIZE_FOR = n => n <= 12 ? 1 : n <= 25 ? 2 : n <= 45 ? 3 : 4;
+  // ---------- ячейка шара = гекс ----------
+  // С 2026-12-09 поверхность генерируется прямо на ячейках шара (js/surface.js): hexes[i] — это
+  // ячейка i того же дробления (R = T), сопоставлять ничего не нужно.
   const linked = new WeakMap();
   function sphereOf(hexes, R) {
     let L = linked.get(hexes);
     if (L) return L;
-    const g = bands(hexes, R);
-    const S = HexSphere.build(SIZE_FOR(hexes.length));
-    const pts = hexes.map(h => {
-      const row = g.by.get(h.r), n = row.length, i = row.indexOf(h);
-      const lat = (latOf(h.r, R, 0) + latOf(h.r, R, 1)) / 2, lon = lonOf(i, n, 0.5);
-      const cl = Math.cos(lat);
-      return { h, v: [cl * Math.cos(lon), Math.sin(lat), cl * Math.sin(lon)] };
-    });
-    const owner = S.cells.map(c => {
-      let best = null, bd = -2;
-      for (const p of pts) {
-        const d = c.p[0] * p.v[0] + c.p[1] * p.v[1] + c.p[2] * p.v[2];
-        if (d > bd) { bd = d; best = p.h; }
-      }
-      return best;
-    });
-    const first = new Map();                      // гекс → первая его ячейка (для построек)
-    owner.forEach((h, i) => { if (h && !first.has(h)) first.set(h, S.cells[i]); });
-    L = { g, S, owner, first };
+    const S = HexSphere.build(R);
+    const owner = S.cells.map((c, i) => hexes[i] || null);
+    const first = new Map();
+    owner.forEach((h, i) => { if (h) first.set(h, S.cells[i]); });
+    L = { S, owner, first };
     linked.set(hexes, L);
     return L;
   }
@@ -161,7 +131,7 @@ const Globe = (() => {
       }
     }
 
-    if (o.sel) {                                   // выделение — белый контур всех плит этого гекса
+    if (o.sel) {                                   // выделение — белый контур плиты гекса
       L.S.cells.forEach((cell, i) => {
         if (L.owner[i] !== o.sel) return;
         const pts = plate(cell, view); if (!pts) return;
@@ -178,5 +148,5 @@ const Globe = (() => {
   // Ограничение наклона: за полюс не заваливаемся, иначе теряется «верх-низ».
   const clampPitch = p => Math.max(-TILT_MAX, Math.min(TILT_MAX, p));
 
-  return { draw, hexAt, bands, sphereOf, toScreen, clampPitch, latOf, lonOf, SIZE_FOR };
+  return { draw, hexAt, sphereOf, toScreen, clampPitch };
 })();
