@@ -3251,7 +3251,7 @@ const Ship = (() => {
   // ключ — состав палуб, поэтому правка дизайна на месте даёт новый итог). Результат только читают.
   const statsMemo = new WeakMap();
   const stats = (tbl, ship) => {
-    const d = findDesign(ship.design);
+    const d = shipDesign(ship);
     let m = statsMemo.get(tbl); if (!m) { m = new Map(); statsMemo.set(tbl, m); }
     const key = JSON.stringify(d && d.decks);
     let r = m.get(key); if (!r) { if (m.size > 500) m.clear(); r = shipTotals(tbl, d, 1, null, 1, 1); m.set(key, r); }
@@ -3279,10 +3279,10 @@ const Ship = (() => {
   const rememberHull = (tbl, ship) => { const m = stats(tbl, ship).mass; if (m > 0 && ship.hullT !== m) ship.hullT = m; };
   const flightK = ship => ship && ship.hullT > 0 ? loadFactor(ship.hullT, cargoMass(ship)) : 1;
   const cargoFree = (tbl, ship, st) => Math.max(0, st.capacity - cargoUsed(ship));
-  const hasMiner = ship => designModules(findDesign(ship.design)).includes('miner');
+  const hasMiner = ship => designModules(shipDesign(ship)).includes('miner');
   // СЪЁМЫ ЗА ТАКТ: каждый шахтёр уровня t даёт SHIP_MINER_HEXES[t] съёмов (разных гексов) — список
   // уровней по съёмам, сильные первыми. Каждый съём — свой гекс и 1 бур этого уровня.
-  const miners = ship => designPlaced(findDesign(ship.design)).filter(m => m.key === 'miner').map(m => m.tier).sort((a, b) => b - a)
+  const miners = ship => designPlaced(shipDesign(ship)).filter(m => m.key === 'miner').map(m => m.tier).sort((a, b) => b - a)
     .flatMap(t => Array(COL.SHIP_MINER_HEXES[t - 1] || 1).fill(t));
   const minerShare = t => COL.SHIP_MINER_SHARE[t - 1] || COL.SHIP_MINER_SHARE[0];
   // Доля гекса за один съём (с 2026-12-07 — 100 % у любого шахтёра) — для оценок рейсов.
@@ -3519,27 +3519,44 @@ const Ship = (() => {
   // dump — то, что не влезло даже после выброса ненужного, тоже выбросить (в отходы колонии), а не
   // оставлять в трюме: так поступает авторейс, иначе корабль увозил бы груз обратно. Игрок,
   // выгружая вручную, решает сам — у него остаток лежит в трюме.
+  // ОДНА ПОЗИЦИЯ ТРЮМА НА СКЛАД, не больше qty (меню корабля, План §0д: «выгрузить весь груз или
+  // часть»). Вся раскладка по складу — здесь, а unload просто зовёт это по каждому ключу: второй
+  // реализации выгрузки не заводим (docs/Уроки.md §3).
+  // Возвращает { got, left }: сколько приняла колония и сколько осталось в трюме из взятого.
+  function unloadOne(ship, col, k, qty) {
+    const have = (ship.cargo || {})[k] || 0;
+    const want = Math.max(0, Math.min(qty == null ? have : qty, have));
+    if (want <= 0) return { got: 0, left: 0 };
+    let got = 0;
+    if (k === 'food') {
+      got = Math.min(want, Colony.roomLeft(col));
+      col.food += got;
+    } else if (/^meal\d$/.test(k)) {                 // пища куполов — в их запас
+      got = Math.min(want, Colony.roomLeft(col));
+      col.comp = col.comp || {};
+      col.comp['food' + k.slice(-1)] = (col.comp['food' + k.slice(-1)] || 0) + got;
+    } else if (!RAW_ALL.some(r => r.key === k)) {    // компонент — по объёму
+      got = Math.min(want, Colony.roomLeft(col) / Colony.volOf(k));
+      if (got > 0) { col.comp = col.comp || {}; col.comp[k] = (col.comp[k] || 0) + got; }
+    } else {
+      got = Colony.store(col, k, want);              // сырьё — со всеми правилами склада и брони
+    }
+    if (got > 0) {
+      ship.cargo[k] -= got;
+      if (ship.cargo[k] <= 1e-9) delete ship.cargo[k];
+    }
+    return { got, left: want - got };
+  }
   function unload(ship, col, dump) {
     let n = 0, left = 0;
     for (const k of Object.keys(ship.cargo || {})) {
-      if (k === 'food') continue; // пища идёт в запас колонии, а не в сырьё
-      if (/^meal\d$/.test(k)) {  // пища куполов — в их запас
-        const got = Math.min(ship.cargo[k], Colony.roomLeft(col));
-        col.comp = col.comp || {}; col.comp['food' + k.slice(-1)] = (col.comp['food' + k.slice(-1)] || 0) + got; n += got;
-        if (got < ship.cargo[k]) { ship.cargo[k] -= got; left += ship.cargo[k]; } else delete ship.cargo[k];
-        continue;
-      }
-      const isComp = !RAW_ALL.some(r => r.key === k);
-      const room = Colony.roomLeft(col);
-      const got = isComp ? Math.min(ship.cargo[k], room / Colony.volOf(k)) : Colony.store(col, k, ship.cargo[k]);
-      if (isComp && got > 0) { col.comp = col.comp || {}; col.comp[k] = (col.comp[k] || 0) + got; }
-      n += got;
-      if (got < ship.cargo[k]) { ship.cargo[k] -= got; left += ship.cargo[k]; } else delete ship.cargo[k];
+      if (k === 'food') continue;                    // пищу выгружаем последней, как было
+      const r = unloadOne(ship, col, k, null);
+      n += r.got; left += r.left;
     }
     if (ship.cargo && ship.cargo.food > 0) {
-      const room = Colony.roomLeft(col), got = Math.min(ship.cargo.food, room);
-      col.food += got; n += got;
-      if (got < ship.cargo.food) { ship.cargo.food -= got; left += ship.cargo.food; } else delete ship.cargo.food;
+      const r = unloadOne(ship, col, 'food', null);
+      n += r.got; left += r.left;
     }
     let thrown = 0;
     if (dump && left > 0) for (const k of Object.keys(ship.cargo || {})) {
@@ -3584,10 +3601,15 @@ const Ship = (() => {
   // подождать накопления зарядов, для чего нужно научить генератор производить энергоносители
   // как на планетах». Работает как планетарный: COL.GEN_MAKE × уровень генератора за такт,
   // рецепт — тот же (compMix), предел запаса — SHIP_GEN_KEEP штук в трюме.
+  // ЗАПАС ЗАДАЁТ ИГРОК (План §0д, решение пользователя 2026-12-09: «с возможностью настройки сколько
+  // брать запаса энергоносителей»). `ship.keepFuel` — его число из меню корабля; не задано — общий
+  // предел ТЗ §7.0. Выше сотни не поднимаем: это предел запаса на корабль, а не пожелание.
   // Выше своего уровня генератор не делает; если он слабее бака, топливо придётся возить.
+  const genKeep = ship => Math.max(0, Math.min(SHIP_GEN_KEEP,
+    ship && ship.keepFuel != null ? ship.keepFuel : SHIP_GEN_KEEP));
   function makeFuel(tbl, ship, ticks) {
     const n = Math.floor(ticks); if (!(n > 0)) return 0;
-    const d = findDesign(ship.design);
+    const d = shipDesign(ship);
     const gens = designPlaced(d).filter(m => m.key === 'generator');
     if (!gens.length) return 0;
     const genTier = Math.max(...gens.map(m => m.tier));
@@ -3597,7 +3619,7 @@ const Ship = (() => {
     if (!mix) return 0;
     ship.cargo = ship.cargo || {};
     const have = FUEL_KEYS.reduce((a, k) => a + (ship.cargo[k] || 0), 0);
-    let room = Math.max(0, SHIP_GEN_KEEP - have);
+    let room = Math.max(0, genKeep(ship) - have);
     const limit = n * SHIP_GEN_MAKE * genTier;      // сколько штук успел бы сделать за эти такты
     let made = 0;
     while (made < limit && room > 0) {
@@ -3613,7 +3635,7 @@ const Ship = (() => {
   }
   // Может ли генератор сделать хоть одну партию прямо сейчас — от этого зависит, обречён ли экипаж.
   function canMakeFuel(ship) {
-    const d = findDesign(ship.design);
+    const d = shipDesign(ship);
     const gens = designPlaced(d).filter(m => m.key === 'generator');
     if (!gens.length) return false;
     const genTier = Math.max(...gens.map(m => m.tier));
@@ -3633,7 +3655,7 @@ const Ship = (() => {
   const POWER_GRACE = 6;                 // тактов (час)
   function powerCheck(ship, now) {
     if (ship.landed || ship.dead) return false;
-    const st = shipStats(findDesign(ship.design));
+    const st = shipStats(shipDesign(ship));
     if (!(st.burnPerCycle > 0)) return false;        // двигатели кормит реактор — энергия есть всегда
     const fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
     const inHold = FUEL_KEYS.reduce((a, k) => a + ((ship.cargo || {})[k] || 0), 0);
@@ -3654,7 +3676,7 @@ const Ship = (() => {
   // ship.fuel — доля полного бака (0…1). Корабль, двигатели которого кормит реактор, не заправляется.
   // Чем сейчас залит бак: топливо, выбранное под режим рейса (ship.fuelKey, FUEL_PRIORITY), иначе —
   // топливо сборки.
-  function fuelKeyOf(ship) { return ship.fuelKey && FUEL[ship.fuelKey] ? ship.fuelKey : designFuel(findDesign(ship.design)); }
+  function fuelKeyOf(ship) { return ship.fuelKey && FUEL[ship.fuelKey] ? ship.fuelKey : designFuel(shipDesign(ship)); }
   // Сменить топливо бака: остаток прежнего уходит в трюм батареями своего вида, бак пустеет —
   // его доливает refuel новым. Батареи не пропадают и не превращаются друг в друга.
   function setFuelKey(ship, key) {
@@ -3665,7 +3687,7 @@ const Ship = (() => {
     return true;
   }
   function tankOf(ship) {
-    const st = shipStats(findDesign(ship.design), fuelKeyOf(ship));
+    const st = shipStats(shipDesign(ship), fuelKeyOf(ship));
     return st.burnPerCycle > 0 && st.fuelUnits > 0 ? { key: st.fuelKey, units: st.fuelUnits } : null;
   }
   // ПОДПИТКА БАКА В ПОЛЁТЕ — и в ручном полёте тоже, автоматом (решение пользователя 2026-12-06:
@@ -3755,10 +3777,10 @@ const Ship = (() => {
   }
 
   return { stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
-    advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
+    advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, ensureStartColony,
-    value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps };
+    value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps, genKeep };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────

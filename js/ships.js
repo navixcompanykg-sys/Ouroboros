@@ -702,3 +702,42 @@ function findDesign(name) {
   const L = designCache.list;
   return L.find(d => d.name === name) || L.find(d => d.name === START_DESIGN) || L[0];
 }
+
+// СВОЯ СБОРКА У КАЖДОГО КОРАБЛЯ (ТЗ §7.0, План §0д, решение пользователя 2026-12-09: меню корабля
+// правит сборку КОНКРЕТНОГО корабля, а не дизайн). `ship.mods` — его собственное оборудование по
+// палубам, ключ «r,c»; дизайн при этом остаётся ЧЕРТЕЖОМ: по нему строят новые корабли, и правка
+// одного корабля соседей не трогает.
+//
+// ФОРМА БЕРЁТСЯ У ДИЗАЙНА И НЕ МЕНЯЕТСЯ (стандарт формы, CLAUDE.md): `ship.mods` задаёт только то,
+// ЧТО стоит на уже существующих палубах. Палубы, которой у дизайна нет, в сборке не появится.
+//
+// Корабль без `mods` (все прежние сохранения, корабли NPC, заказы колоний) идёт по дизайну как
+// раньше — поэтому ни миграции, ни новых чисел не нужно.
+//
+// ВСЕ, КОМУ НУЖНА СБОРКА КОРАБЛЯ, ЗОВУТ shipDesign(ship), а не findDesign(ship.design): иначе
+// правка меню корабля не дойдёт до тяги, трюма и расхода. Второго пути к сборке не заводить.
+const shipDesignCache = new WeakMap();
+function shipDesign(ship) {
+  const d = findDesign(ship && ship.design);
+  if (!ship || !ship.mods || !d || !Array.isArray(d.decks)) return d;
+  const sig = d.name + '|' + JSON.stringify(ship.mods);
+  const c = shipDesignCache.get(ship);
+  if (c && c.sig === sig && c.src === d) return c.out;
+  const decks = d.decks.map(dk => {
+    const own = ship.mods[dk[0] + ',' + dk[1]];
+    return [dk[0], dk[1], Array.isArray(own) ? own.slice() : (dk[2] || []).slice()];
+  });
+  const out = Object.assign({}, d, { decks });
+  shipDesignCache.set(ship, { sig, src: d, out });
+  return out;
+}
+// Снимок сборки корабля в его собственное поле: меню корабля правит уже ЕГО палубы, а не чертёж.
+function shipOwnMods(ship) {
+  if (ship.mods) return ship.mods;
+  const d = findDesign(ship.design), m = {};
+  for (const dk of (d && d.decks) || []) m[dk[0] + ',' + dk[1]] = (dk[2] || []).slice();
+  ship.mods = m;
+  return m;
+}
+// Имя корабля — своё, если игрок его задал; иначе дизайн с номером, как в списке кораблей.
+const shipName = ship => (ship && ship.name) || ((ship && ship.design) || '—') + ' #' + ((ship && ship.id) || 0);

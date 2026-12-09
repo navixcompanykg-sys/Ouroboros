@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#04060c">
+<title>Уроборос · Корабль</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/ship.css">
+</head>
+<!-- МЕНЮ КОРАБЛЯ (План §0д, слова пользователя 2026-12-09):
+       слева вверху — название и класс, название можно менять;
+       сверху посредине — характеристики, первой строкой принадлежность флоту;
+       в середине — схема корабля НОСОМ ВВЕРХ, видно и правится оборудование каждой палубы;
+       слева — трюм с выгрузкой всего или части на склад;
+       справа — склад с погрузкой всего или части в трюм, сюда же колонисты в обе стороны;
+       снизу — возврат в меню планеты, взлёт, авторейс, ремонт и заправка с настройкой запаса.
+     Своих расчётов на странице НЕТ: сборка — shipDesign/shipTotals, трюм и склад — Ship/Colony. -->
+<body class="page shipmenu">
+
+<header class="bar">
+  <a class="btn" id="b-back" href="planet.html">← Планета</a>
+  <h1 id="sh-title">Корабль</h1>
+  <a class="btn" href="menu.html">Меню</a>
+</header>
+
+<main id="wrap">
+  <!-- Название, класс и флот -->
+  <section class="glass panel ident">
+    <div class="ph">Корабль</div>
+    <input id="f-name" type="text" maxlength="40" placeholder="Название корабля">
+    <div id="sh-cls" class="sub"></div>
+    <div class="ph">Флот</div>
+    <div class="row">
+      <select id="f-fleet"></select>
+      <button id="b-fleet-new" title="Создать новый флот">+ флот</button>
+    </div>
+    <div class="row">
+      <input id="f-fleet-name" type="text" maxlength="40" placeholder="Название нового флота" hidden>
+    </div>
+    <div id="sh-home" class="note"></div>
+  </section>
+
+  <!-- Характеристики -->
+  <section class="glass panel stats">
+    <div class="ph">Характеристики</div>
+    <div id="sh-stats"></div>
+  </section>
+
+  <!-- Трюм -->
+  <section class="glass panel hold">
+    <div class="ph">Трюм корабля</div>
+    <div id="sh-hold"></div>
+  </section>
+
+  <!-- Схема палуб носом вверх -->
+  <section class="glass panel decks">
+    <div class="ph">Палубы · нос вверх</div>
+    <div id="sh-grid"></div>
+    <div id="sh-deck"></div>
+  </section>
+
+  <!-- Склад колонии -->
+  <section class="glass panel store">
+    <div class="ph">Склад колонии</div>
+    <div id="sh-store"></div>
+  </section>
+</main>
+
+<footer id="sh-foot" class="glass"></footer>
+<!-- Строка ответа: почему не вышло выгрузить, высадить или заправить. -->
+<div id="sh-note" class="note"></div>
+
+<script src="js/serve-guard.js"></script>
+<script src="js/esc-menu.js"></script>
+<script src="js/data.js"></script>
+<script src="js/gen.js"></script>
+<script src="js/galaxy-gen.js"></script>
+<script src="js/hexsphere.js"></script>
+<script src="js/surface.js"></script>
+<script src="js/ships.js"></script>
+<script src="js/store.js"></script>
+<script src="js/components.js"></script>
+<script src="js/parts-preset.js"></script>
+<script src="js/world.js"></script>
+<script src="js/colony.js"></script>
+<script src="js/routes.js"></script>
+<script src="js/notify.js"></script>
+<script src="js/ship-screen.js"></script>
+</body>
+</html>

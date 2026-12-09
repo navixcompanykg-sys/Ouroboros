@@ -1,0 +1,374 @@
+// МЕНЮ КОРАБЛЯ (План §0д, слова пользователя 2026-12-09). Отдельная страница: открывается с любого
+// экрана по ?ship=ID, работает и когда корабль не у планеты.
+//
+// СВОИХ ЧИСЕЛ И СВОИХ ПРАВИЛ ЗДЕСЬ НЕТ. Сборка — shipDesign/shipTotals (ships.js, components.js),
+// трюм и склад — Ship.load/unloadOne/refuel/recharge (colony.js), колонисты — Colony.landPax,
+// слоты и уровни модулей — deckSlots/partSlotSize/modKey/modTier. Это та же дорога, которой идут
+// конструктор и экран планеты (docs/Уроки.md §3: второй реализации расчёта не заводить).
+//
+// ПРАВИТСЯ СБОРКА КОНКРЕТНОГО КОРАБЛЯ (решение пользователя: «своя сборка у корабля»), а не дизайн:
+// ship.mods — собственное оборудование по палубам (ships.js shipDesign/shipOwnMods). Дизайн остаётся
+// чертежом: по нему строят новые корабли, и правка одного корабля соседей не трогает.
+// ФОРМА НЕ МЕНЯЕТСЯ — палубы берутся у дизайна (CLAUDE.md: форма корабля — стандарт).
+(() => {
+  const $ = id => document.getElementById(id);
+  const qs = new URLSearchParams(location.search);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const n0 = v => Math.round(v).toLocaleString('ru');
+  const n2 = v => (Math.round(v * 100) / 100).toLocaleString('ru');
+  const fmtT = t => !isFinite(t) ? '—' : t < 120 ? Math.round(t) + ' с'
+    : t < 7200 ? (t / 60).toFixed(1).replace('.', ',') + ' мин' : (t / 3600).toFixed(1).replace('.', ',') + ' ч';
+
+  let tbl = null, ship = null, col = null, selDeck = null;
+
+  // ---------- кто и где ----------
+  const fromUrl = parseInt(qs.get('ship'), 10);
+  function pickShip() {
+    const f = World.fleet();
+    return (Number.isFinite(fromUrl) && f.find(s => s.id === fromUrl)) || World.active() || f[0];
+  }
+  // Колония под рукой — только там, где корабль СЕЛ: перегружать груз через полсистемы нельзя
+  // (то же условие, что у Ship.found в colony.js).
+  const colonyHere = () => (ship && ship.landed && ship.planet != null)
+    ? World.colony(ship.star, ship.planet) : null;
+
+  // ---------- палубы корабля ----------
+  const deckAt = (d, r, c) => d.decks.find(x => x[0] === r && x[1] === c);
+  // Своя сборка корабля: все правки идут в ship.mods, дизайн не трогается.
+  const ownDeck = (r, c) => {
+    const m = shipOwnMods(ship), k = r + ',' + c;
+    if (!Array.isArray(m[k])) m[k] = [];
+    return m[k];
+  };
+  const saveShip = () => { World.save(); dispatchEvent(new Event('ouro:hull')); };
+  // Сколько слотов палубы занято — правило ТЗ §7.0 то же, что в конструкторе.
+  function deckUse(r, c, mods) {
+    const cap = deckSlots(r, c);
+    let used = 0;
+    for (const x of mods) {
+      const k = modKey(x); if (!SHIP_PART[k]) continue;
+      const s = partSlotSize(modTier(x)); if (used + s > cap) continue; used += s;
+    }
+    return { cap, used, free: cap - used };
+  }
+  // Двигатель — только если все палубы кормовее в том же ряду целиком заняты двигателями
+  // (правило конструктора canPlaceEngine, ships.js/shipyard.js).
+  function engineOk(d, r, c) {
+    for (const dk of d.decks) {
+      if (dk[0] !== r || dk[1] >= c) continue;
+      const mods = ownDeck(dk[0], dk[1]), u = deckUse(dk[0], dk[1], mods);
+      if (!(u.used >= u.cap && mods.every(x => !SHIP_PART[modKey(x)] || isEngine(x)))) return false;
+    }
+    return true;
+  }
+  // Цитадель: первые места — обязательные модули, снять их нельзя (как в конструкторе).
+  function fixCitadel(d) {
+    for (const dk of d.decks) {
+      if (deckSector(dk[0], dk[1]) !== CITADEL_SECTOR) continue;
+      const mods = ownDeck(dk[0], dk[1]);
+      CITADEL_MANDATORY.forEach((m, i) => {
+        const t = mods[i] && modKey(mods[i]) === m ? modTier(mods[i]) : 1;
+        mods[i] = modId(m, t);
+      });
+    }
+  }
+
+  // ---------- схема носом вверх ----------
+  // Сетка конструктора — 5 рядов (поперёк корпуса) × 7 столбцов (вдоль, больший столбец ближе к носу).
+  // Здесь она ПОВЁРНУТА: строка экрана — столбец корпуса от носа к корме, колонка экрана — ряд.
+  // Клетки те же, пересчитывать нечего.
+  function renderGrid() {
+    const d = shipDesign(ship);
+    let html = '<div class="nose">▲ нос</div><div id="sh-cells">';
+    for (let c = DECK_COLS - 1; c >= 0; c--) for (let r = 0; r < DECK_ROWS; r++) {
+      const dk = deckAt(d, r, c), sec = deckSector(r, c), key = r + ':' + c;
+      if (!dk) { html += '<button class="cell void" disabled></button>'; continue; }
+      const u = deckUse(r, c, ownDeck(r, c));
+      html += `<button class="cell built${sec === CITADEL_SECTOR ? ' citadel' : ''}${key === selDeck ? ' sel' : ''}"` +
+        ` data-r="${r}" data-c="${c}" title="${esc(SECTOR_NAMES[sec])}">` +
+        `${sec === CITADEL_SECTOR ? 'Ц' : sec}<i>${u.used}/${u.cap}</i></button>`;
+    }
+    $('sh-grid').innerHTML = html + '</div>';
+    $('sh-grid').querySelectorAll('.cell.built').forEach(b => b.onclick = () => {
+      selDeck = b.dataset.r + ':' + b.dataset.c; render();
+    });
+  }
+
+  // Что стоит на выбранной палубе — и правка на месте: снять одно, поставить другое.
+  function renderDeck() {
+    const el = $('sh-deck'), d = shipDesign(ship);
+    if (!selDeck) { el.innerHTML = '<div class="note">Выберите палубу на схеме — увидите, что на ней стоит, и сможете поменять.</div>'; return; }
+    const [r, c] = selDeck.split(':').map(Number);
+    if (!deckAt(d, r, c)) { el.innerHTML = ''; return; }
+    const mods = ownDeck(r, c), sec = deckSector(r, c), cit = sec === CITADEL_SECTOR;
+    const u = deckUse(r, c, mods), engOk = engineOk(d, r, c);
+    const live = mods.filter(x => SHIP_PART[modKey(x)]);
+    let html = `<div class="ph">Палуба ${r + 1}·${c + 1} — ${esc(SECTOR_NAMES[sec])} · слотов ${u.used} из ${u.cap}</div>`;
+    const tierOpts = (key, t) => [1, 2, 3].map(x => {
+      const size = partSlotSize(x), fits = size <= u.free + partSlotSize(t);
+      return `<option value="${x}"${x === t ? ' selected' : ''}${fits ? '' : ' disabled'}>` +
+        `${x} ур. · ${size} слот${size > 1 ? 'а' : ''} · ${partMass(key, x)} т</option>`;
+    }).join('');
+    live.forEach((x, i) => {
+      const key = modKey(x), t = modTier(x), lock = cit && i < CITADEL_MANDATORY.length;
+      html += `<div class="slot"><span>${i + 1}</span>` +
+        (lock ? `<div class="lock">🔒 ${esc(SHIP_PART[key].name)} — обязательно</div>`
+              : `<select data-i="${i}" data-f="key">` + SHIP_MODULES.map(m => {
+                  const no = isEngine(m.key) && !engOk;
+                  return `<option value="${m.key}"${m.key === key ? ' selected' : ''}${no ? ' disabled' : ''}>` +
+                    `${esc(m.name)}${no ? ' (кормовее не двигатели)' : ''}</option>`;
+                }).join('') + '</select>') +
+        `<select class="tier" data-i="${i}" data-f="tier">${tierOpts(key, t)}</select>` +
+        (lock ? '' : `<button class="x" data-i="${i}" title="снять">✕</button>`) + '</div>';
+    });
+    if (u.free > 0) html += '<div class="slot"><span>+</span><select data-f="add">' +
+      '<option value="">— поставить модуль —</option>' + SHIP_MODULES.map(m => {
+        const no = isEngine(m.key) && !engOk;
+        return `<option value="${m.key}"${no ? ' disabled' : ''}>${esc(m.name)} · ${m.mass} т${no ? ' (кормовее не двигатели)' : ''}</option>`;
+      }).join('') + '</select></div>';
+    html += '<div class="note">Форма корабля закреплена: палубы не добавляются и не снимаются. ' +
+      'Модуль 1 / 2 / 3 уровня занимает 1 / 2 / 4 слота, поэтому на обычную палубу входит один модуль 3 уровня. ' +
+      'Правка меняет ЭТОТ корабль, а не чертёж в конструкторе.</div>';
+    el.innerHTML = html;
+    const put = (i, key, t) => { mods[i] = modId(key, t); saveShip(); render(); };
+    el.querySelectorAll('select[data-f="key"]').forEach(s => s.onchange = () =>
+      put(+s.dataset.i, s.value, modTier(live[+s.dataset.i])));
+    el.querySelectorAll('select[data-f="tier"]').forEach(s => s.onchange = () =>
+      put(+s.dataset.i, modKey(live[+s.dataset.i]), +s.value));
+    el.querySelectorAll('button.x').forEach(b => b.onclick = () => {
+      mods.splice(+b.dataset.i, 1); saveShip(); render();
+    });
+    const add = el.querySelector('select[data-f="add"]');
+    if (add) add.onchange = () => { if (add.value) { mods.push(modId(add.value, 1)); saveShip(); render(); } };
+  }
+
+  // ---------- имя, класс, флот ----------
+  function renderIdent() {
+    const d = shipDesign(ship), st = Ship.stats(tbl, ship);
+    const name = $('f-name');
+    if (document.activeElement !== name) name.value = ship.name || '';
+    name.placeholder = ship.design + ' #' + ship.id;
+    $('sh-title').textContent = shipName(ship);
+    document.title = 'Уроборос · ' + shipName(ship);
+    $('sh-cls').textContent = (st.cls ? st.cls.name : shipClass(d.decks.length).name) + ' · чертёж «' + d.name + '»'
+      + (shipRole(ship) ? ' · ' + ROLE_NAME[shipRole(ship)] : '');
+    // Флоты — просто имена: корабль числится в том, что записан у него (ship.fleet).
+    const all = [...new Set(World.fleet().map(s => s.fleet).filter(Boolean))].sort();
+    $('f-fleet').innerHTML = '<option value="">— без флота —</option>' +
+      all.map(f => `<option value="${esc(f)}"${f === ship.fleet ? ' selected' : ''}>${esc(f)}</option>`).join('');
+    const home = ship.home ? World.colony(ship.home.star, ship.home.planet) : null;
+    $('sh-home').textContent = ship.home
+      ? 'Приписан к колонии: ' + (home ? World.galaxy().stars[ship.home.star].name + ', планета ' + ship.home.planet : 'колонии больше нет')
+      : 'К колонии не приписан.';
+  }
+
+  // ---------- характеристики ----------
+  function renderStats() {
+    const d = shipDesign(ship), st = Ship.stats(tbl, ship);
+    const tank = Ship.tankOf(ship), fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
+    const lt = Ship.lifeTicks(tbl, ship, st);
+    const rows = [
+      ['Масса (корпус и оборудование)', n0(st.mass) + ' т'],
+      ['Ускорение в системе', n2(st.accel) + ' ед./с²'],
+      ['Систему насквозь', fmtT(st.accel > 0 ? travelTime(st.accel, 2 * SYSTEM_RADIUS * AU) : Infinity)],
+      ['Трюм', n0(Ship.cargoUsed(ship)) + ' / ' + n0(st.capacity) + ' объёма'],
+      ['Груз', n0(Ship.cargoMass(ship)) + ' т · разгон × ' + n2(Ship.cargoK(tbl, ship, st))],
+      ['Запас Δv', isFinite(st.dv) ? n0(st.dv * fuel) + ' из ' + n0(st.dv) + ' ед./с' : 'двигатели кормит реактор'],
+      ['Бак', tank ? Math.round(fuel * 100) + ' % · ' + FUEL[tank.key].name.toLowerCase() : 'бака нет'],
+      ['Энергия', n0(st.energyGen || 0) + ' выработка · ' + n0(st.energyStore || 0) + ' запас'],
+      ['Экипаж и пассажиры', Ship.crew(ship) + ' + ' + (ship.pax || 0) + ' из ' + paxCap(d)],
+      ['Жизнеобеспечение', n0(Ship.lifeLeft(tbl, ship, st)) + ' пищи · ' + fmtT(lt * COL.TICK_MS / 1000)],
+      ['Прочность модулей', n0(st.durability || 0)],
+    ];
+    $('sh-stats').innerHTML = '<div class="kv">' +
+      rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('') + '</div>';
+  }
+
+  // ---------- трюм и склад ----------
+  const resName = k => {
+    const r = RAW_ALL.find(x => x.key === k);
+    if (r) return r.name;
+    if (k === 'food') return 'Пища';
+    if (FUEL[k]) return FUEL[k].name;
+    return Colony.compName(k.slice(0, -1), +k.slice(-1)) || k;
+  };
+  // Строка перегрузки: сколько есть, сколько взять и куда. Поле количества запоминать не нужно —
+  // по умолчанию в нём всё, что есть.
+  const moveRow = (key, qty, act, label, dis) =>
+    `<div class="tr"><span>${esc(resName(key))}</span><b>${n0(qty)}</b>` +
+    `<input type="number" min="0" step="1" value="${Math.floor(qty)}" data-q="${esc(key)}">` +
+    `<button data-${act}="${esc(key)}" ${dis ? 'disabled' : ''}>${label}</button></div>`;
+  const amount = (key, have) => {
+    const el = document.querySelector(`input[data-q="${CSS.escape(key)}"]`);
+    const v = el ? parseFloat(el.value.replace(',', '.')) : have;
+    return !isFinite(v) || v <= 0 ? 0 : Math.min(v, have);
+  };
+  const bar = (f, bad) => `<div class="bar-l${bad ? ' bad' : ''}"><i style="width:${Math.max(0, Math.min(1, f)) * 100}%"></i></div>`;
+
+  function renderHold() {
+    const st = Ship.stats(tbl, ship), used = Ship.cargoUsed(ship);
+    const hold = Object.entries(ship.cargo || {}).filter(e => e[1] > 0.5).sort((a, b) => b[1] - a[1]);
+    let html = `<div class="sub">${n0(used)} / ${n0(st.capacity)} объёма · ${n0(Ship.cargoMass(ship))} т</div>` +
+      bar(used / Math.max(1, st.capacity), Ship.cargoFree(tbl, ship, st) <= 0);
+    html += hold.length
+      ? hold.map(e => moveRow(e[0], e[1], 'put', '→ склад', !col)).join('')
+      : '<div class="note">Трюм пуст.</div>';
+    if (!col) html += '<div class="note">Колонии под рукой нет: выгружать можно, только когда корабль сел на планету со своей колонией.</div>';
+    else html += '<div class="row" style="margin-top:8px"><button data-act="unloadall" ' +
+      (used > 0 ? '' : 'disabled') + '>Выгрузить всё</button></div>';
+    // Колонисты — тем же местом, что и груз: они едут в трюме и расселяются по куполам сами.
+    const capPax = paxCap(shipDesign(ship));
+    // Свободные места в куполах — те же, по которым расселяет Colony.landPax: пустой колонии
+    // высаживать некуда, и кнопка об этом говорит прямо, а не молчит.
+    const domes = col && Colony.domeLoad ? Colony.domeLoad(col) : [];
+    const roomPax = domes.reduce((a, d) => a + Math.max(0, d.cap - d.n), 0);
+    html += '<div class="ph">Колонисты</div>' +
+      `<div class="sub">На борту ${ship.pax || 0} из ${capPax}` +
+      (col ? ' · мест в куполах ' + roomPax : '') + '</div>' +
+      (capPax > 0
+        ? '<div class="row"><button data-act="paxdown" ' + ((ship.pax > 0 && col && roomPax > 0) ? '' : 'disabled') + '>Высадить</button>' +
+          '<button data-act="paxup" ' + ((col && col.pop > 0 && (ship.pax || 0) < capPax) ? '' : 'disabled') + '>Взять на борт</button></div>' +
+          (col && ship.pax > 0 && roomPax <= 0
+            ? '<div class="note bad">Высаживать некуда: в куполах нет свободных мест. Постройте купол — колонисты сойдут сами.</div>' : '') +
+          '<div class="note">Высаженные расселяются по свободным местам в куполах сами; взять на борт можно только тех, кто не занят на стройке.</div>'
+        : '<div class="note">Нет колониального модуля — везти колонистов не в чем.</div>');
+    $('sh-hold').innerHTML = html;
+  }
+
+  function renderStore() {
+    if (!col) {
+      $('sh-store').innerHTML = '<div class="note">Корабль не на планете с колонией — склада рядом нет.</div>';
+      return;
+    }
+    const st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st);
+    const sum = Colony.summary(col, surfOf());
+    const goods = Ship.colonyGoods(col).sort((a, b) => b.qty - a.qty);
+    let html = `<div class="sub">${n0(sum.used)} / ${n0(sum.cap)} объёма</div>` + bar(sum.used / Math.max(1, sum.cap), sum.room <= 0);
+    html += goods.length
+      ? goods.map(g => moveRow(g.key, g.qty, 'take', '→ трюм', free <= 0)).join('')
+      : '<div class="note">Склад пуст.</div>';
+    $('sh-store').innerHTML = html;
+  }
+  // Поверхность нужна Colony.summary (вместимость склада считается по зданиям на карте).
+  let surfCache = null;
+  function surfOf() {
+    if (surfCache) return surfCache;
+    const gal = World.galaxy(), star = gal.stars.find(s => s.id === ship.star);
+    const sys = generateSystem(star), body = sysBody(sys, ship.planet);
+    surfCache = body ? generateSurface(body, star) : null;
+    return surfCache;
+  }
+
+  // ---------- низ: действия ----------
+  function renderFoot() {
+    const st = Ship.stats(tbl, ship), tank = Ship.tankOf(ship);
+    const fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
+    const lifeF = Ship.lifeShare(tbl, ship, st);
+    const here = ship.landed && ship.planet != null;
+    const keep = Ship.genKeep(ship);
+    $('sh-foot').innerHTML =
+      '<button data-act="planet">← В меню планеты</button>' +
+      '<button data-act="takeoff" class="primary" ' + (here ? '' : 'disabled') + '>Взлёт</button>' +
+      '<button data-act="routes">Авторейс и задания</button>' +
+      '<button data-act="repair" disabled title="Повреждений нет: боя в игре пока нет (План §0г)">Ремонт</button>' +
+      '<button data-act="refuel" ' + ((tank && fuel < 1 - 1e-6 && (col || (ship.cargo || {})[tank.key] > 0)) ? '' : 'disabled') + '>' +
+        'Заправить' + (tank ? ' · бак ' + Math.round(fuel * 100) + ' %' : '') + '</button>' +
+      '<button data-act="recharge" ' + ((col && lifeF < 1) ? '' : 'disabled') + '>Пополнить ЖО</button>' +
+      '<div class="keep"><label for="f-keep">Запас энергоносителей в трюме</label>' +
+      `<input id="f-keep" type="range" min="0" max="${SHIP_GEN_KEEP}" step="5" value="${keep}">` +
+      `<b id="f-keep-v">${keep}</b></div>`;
+    const kr = $('f-keep');
+    kr.oninput = () => { $('f-keep-v').textContent = kr.value; };
+    kr.onchange = () => { ship.keepFuel = +kr.value; saveShip(); render(); };
+  }
+
+  // ---------- действия ----------
+  document.addEventListener('click', e => {
+    const b = e.target.closest('button[data-act],button[data-put],button[data-take]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (b.dataset.put) {
+      const key = b.dataset.put, q = amount(key, (ship.cargo || {})[key] || 0);
+      if (q > 0 && col) { const r = Ship.unloadOne(ship, col, key, q); if (r.left > 0) note('Склад принял не всё: ' + n0(r.left) + ' осталось в трюме.'); }
+      return save();
+    }
+    if (b.dataset.take) {
+      const key = b.dataset.take;
+      const have = (col.stock[key] != null ? col.stock[key] : key === 'food' ? col.food : (col.comp || {})[key] || 0);
+      const q = amount(key, have);
+      if (q > 0) { const got = Ship.load(tbl, ship, col, key, q); if (got < q) note('В трюм вошло ' + n0(got) + ' из ' + n0(q) + '.'); }
+      return save();
+    }
+    if (act === 'planet') { location.href = World.planetUrl(ship.star, ship.planet); return; }
+    if (act === 'takeoff') { location.href = World.systemUrl(ship.star) + '&takeoff=1'; return; }
+    if (act === 'routes') { location.href = World.planetUrl(ship.star, ship.planet) + '&sect=route'; return; }
+    if (act === 'unloadall') { Ship.unload(ship, col); return save(); }
+    if (act === 'refuel') { Ship.refuel(ship, col); return save(); }
+    if (act === 'recharge') { Ship.recharge(tbl, ship, col); return save(); }
+    if (act === 'paxdown') { const r = Colony.landPax(col, ship); if (r.err) note(r.err); return save(); }
+    if (act === 'paxup') {
+      // ОБРАТНАЯ ПОСАДКА (План §0д, пункт 7). Берём только свободных жителей: занятые на стройке
+      // остаются — иначе площадка встанет. Расселение плотное, раскладку не храним (ТЗ §5.6),
+      // поэтому убыль населения — просто col.pop.
+      const freePop = Colony.freePop ? Colony.freePop(col, surfOf()) : col.pop;
+      const room = paxCap(shipDesign(ship)) - (ship.pax || 0);
+      const n = Math.max(0, Math.min(freePop, room, col.pop));
+      if (n <= 0) { note('Брать некого: все жители заняты или на борту нет места.'); return; }
+      col.pop -= n; ship.pax = (ship.pax || 0) + n;
+      Colony.note(col, 'На борт взято колонистов: ' + n);
+      return save();
+    }
+  });
+  $('f-name').addEventListener('change', () => {
+    const v = $('f-name').value.trim();
+    if (v) ship.name = v.slice(0, 40); else delete ship.name;
+    saveShip(); render();
+  });
+  $('f-fleet').addEventListener('change', () => {
+    const v = $('f-fleet').value;
+    if (v) ship.fleet = v; else delete ship.fleet;
+    saveShip(); render();
+  });
+  // Новый флот — ПОЛЕ НА СТРАНИЦЕ, а не окно браузера: модальный prompt тормозит экран и на
+  // телефоне выглядит чужим.
+  $('b-fleet-new').addEventListener('click', () => {
+    const el = $('f-fleet-name');
+    el.hidden = false; el.value = ''; el.focus();
+  });
+  $('f-fleet-name').addEventListener('change', () => {
+    const el = $('f-fleet-name'), name = el.value.trim();
+    if (name) ship.fleet = name.slice(0, 40);
+    el.hidden = true; el.value = '';
+    saveShip(); render();
+  });
+
+  // Ответ на действие держим на экране: иначе «ничего не произошло» и непонятно почему.
+  let noteT = 0;
+  function note(msg) {
+    const el = $('sh-note'); if (!el) return;
+    el.textContent = msg;
+    clearTimeout(noteT); noteT = setTimeout(() => { el.textContent = ''; }, 6000);
+  }
+  function save() { World.save(); render(); }
+
+  // ---------- сборка экрана ----------
+  function render() {
+    col = colonyHere();
+    fixCitadel(shipDesign(ship));
+    renderIdent(); renderStats(); renderGrid(); renderDeck(); renderHold(); renderStore(); renderFoot();
+    $('b-back').href = ship.planet != null ? World.planetUrl(ship.star, ship.planet) : World.systemUrl(ship.star);
+  }
+
+  (async () => {
+    ship = pickShip();
+    if (!ship) { location.href = 'menu.html'; return; }
+    World.setActive(ship.id);                      // открытое меню корабля делает его активным
+    const got = await Store.load('parts');
+    tbl = loadParts(got.data);
+    Colony.setHoldUnit(partParam(tbl, 'cargo', 'capSolid', 1) + partParam(tbl, 'cargo', 'capGas', 1));
+    Colony.setMasses(tbl);
+    Store.load('prices').then(r => { Colony.setPrices(r.data); render(); });
+    Ship.ensureStart(ship);
+    render();
+  })();
+})();

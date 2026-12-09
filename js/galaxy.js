@@ -20,8 +20,8 @@
   // до скачка корабль на карте почти не сдвигается — видно по панели скорости и линии маршрута.
   let travel = World.travel(), travelSave = 0, fuelBurn = 0;
   // С ГРУЗОМ (flightStats, colony.js): гружёный корабль разгоняется до c и тормозит дольше.
-  let myShip = flightStats(findDesign(World.design()), World.active());
-  addEventListener('ouro:hull', () => { myShip = flightStats(findDesign(World.design()), World.active()); });
+  let myShip = flightStats(shipDesign(World.active()), World.active());
+  addEventListener('ouro:hull', () => { myShip = flightStats(shipDesign(World.active()), World.active()); });
   const travelPos = () => { const f = gal.stars[travel.from], k = travel.along / UNITS_PER_KPC; return { x: f.x + travel.dx * k, y: f.y + travel.dy * k }; };
   function stepTravel(dt) {
     // МЕЖЗВЁЗДНЫЙ РЕЖИМ ТЯГИ (ships.js deep*): a — ускорение корабля В СИСТЕМЕ, усиление берут deep-функции.
@@ -63,7 +63,7 @@
       // Бак опустел — подпитка батареями из трюма (Ship.topUp), межзвёздно — сначала дорогие.
       if (World.fuel() <= 0.05) {
         const r = Ship.topUp(World.active(), 'deep');
-        if (r) { World.save(); if (r === 'switched') myShip = flightStats(findDesign(World.design()), World.active()); }
+        if (r) { World.save(); if (r === 'switched') myShip = flightStats(shipDesign(World.active()), World.active()); }
       }
       World.setTravel(T);
     }
@@ -594,7 +594,7 @@
         `<div><span>От центра</span>${fmt(s.r)} кпк</div>` +
         `<div><span>От корабля</span>${here ? 'здесь' : fmt(distKpc(s, cur)) + ' кпк'}</div>` +
         (here ? '' : (() => {
-          const st = flightStats(findDesign(World.design()), World.active());
+          const st = flightStats(shipDesign(World.active()), World.active());
           if (!(st.accel > 0)) return '<div><span>Перелёт</span>нет двигателей</div>';
           const m = x => x < 120 ? Math.round(x) + ' с' : x < 3600 ? (x / 60).toFixed(1).replace('.', ',') + ' мин' : fmtLong(x);
           const f = x => !isFinite(st.dv) || x === 0 ? 'не тратится (реактор)' : (x * 100 < 1 ? (x * 100).toFixed(2) : (x * 100).toFixed(1)).replace('.', ',') + '%';
@@ -622,12 +622,12 @@
       // Кнопка «Экономно» скрыта, когда экономить нечего (реактор кормит двигатели): полёт был бы
       // точно таким же, как по «Быстро» (warpEstimate ставит полную тягу). Тогда и у главной кнопки
       // имя без выбора — просто «Лететь».
-      const freeThrust = (st => st && st.accel > 0 && warpEstimate(st, 'fast').free)(flightStats(findDesign(World.design()), World.active()));
+      const freeThrust = (st => st && st.accel > 0 && warpEstimate(st, 'fast').free)(flightStats(shipDesign(World.active()), World.active()));
       $('b-jump').hidden = false;
       $('b-jump').textContent = here ? 'Открыть систему' : freeThrust ? 'Лететь' : 'Быстро';
       $('b-warp-eco').hidden = here || !!travel || freeThrust;
       // Быстро не тянет — «Быстро» неактивна, главной становится «Экономно».
-      const stW = flightStats(findDesign(World.design()), World.active());
+      const stW = flightStats(shipDesign(World.active()), World.active());
       const shortFast = !here && !freeThrust && stW.accel > 0 && isFinite(stW.dv) && warpEstimate(stW, 'fast').fuel > World.fuel() + 1e-9;
       const shortEco = !here && !freeThrust && stW.accel > 0 && isFinite(stW.dv) && warpEstimate(stW, 'eco').fuel > World.fuel() + 1e-9;
       $('b-jump').disabled = shortFast;

@@ -35,6 +35,9 @@ const PlanetUI = (() => {
         && ctxRef.planet.habitable && !lowOrbit) {
       found(World.active(), true);
     }
+    // ?sect=route — открыть раздел сразу: меню корабля (ship.html) шлёт сюда за настройкой авторейса.
+    const want = new URLSearchParams(location.search).get('sect');
+    if (want && SECTIONS.some(v => v[0] === want)) { view = want; sectOpen = true; }
     bind();
     tick();
     setInterval(tick, 1000); // раз в секунду: пища расходуется непрерывно, такт — раз в 10 минут
@@ -66,7 +69,8 @@ const PlanetUI = (() => {
     render();
   }
 
-  const shipName = s => (s.design || 'корабль') + ' #' + s.id;
+  // Имя корабля — своё, если игрок задал его в меню корабля (ships.js shipName), иначе дизайн с номером.
+  const shipName = s => s.name || (s.design || 'корабль') + ' #' + s.id;
   const n0 = v => Math.round(v).toLocaleString('ru');
   // Буры шахтёра в трюме (компонент «Оборудование» уровня шахтёров): 1 штука на съём.
   const drillCount = ship => Ship.miners(ship).filter((t, i, a) => a.indexOf(t) === i)
@@ -161,11 +165,11 @@ const PlanetUI = (() => {
       const st = Ship.stats(tbl, s);
       const cargo = st.capacity > 0 ? Math.min(1, Ship.cargoUsed(s) / st.capacity) : 0;
       const fuel = typeof s.fuel === 'number' ? s.fuel : 1;
-      const cls = (findDesign(s.design) ? shipClass(findDesign(s.design).decks.length).name : '—');
+      const cls = (shipDesign(s) ? shipClass(shipDesign(s).decks.length).name : '—');
       return '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '">' +
         '<span class="dot" style="background:' + (s.npc ? '#f0883e' : '#3fb950') + '" title="' +
         (s.npc ? 'чужой' : 'ваш') + '"></span>' +
-        '<span class="nm">' + (s.design || 'корабль') + ' #' + s.id + '<i>' + cls + '</i></span>' +
+        '<span class="nm">' + shipName(s) + '<i>' + cls + '</i></span>' +
         '<span class="gg">' +
         gauge(cargo, '#8fb4ff', 'трюм') + gauge(fuel, '#ffd48a', 'энергия') +
         (s.fleet ? '<span class="fl">#' + s.fleet + '</span>' : '') +
@@ -325,7 +329,10 @@ const PlanetUI = (() => {
         'но с гекса больше 100 % не снять — свободные в том же такте берут другие гексы. Съём стоит 1 бур ' +
         '(«Оборудование» уровня шахтёра) и энергию шахтёра из бака. Снятый гекс закрыт и для других кораблей до конца такта.</div>';
     }
-    return '<h4>' + shipName(ship) + '<span class="tag">' + (st.cls ? st.cls.name : '') + '</span></h4>' +
+    // МЕНЮ КОРАБЛЯ — ОТДЕЛЬНАЯ СТРАНИЦА (План §0д): сборка, имя, флот, перегрузка и заправка там.
+    // Здесь остаётся то, ради чего раздел и нужен на карте: съём добычи с выбранного гекса.
+    const menu = '<div class="actions"><button data-act="shipmenu" class="primary">Меню корабля</button></div>';
+    return '<h4>' + shipName(ship) + '<span class="tag">' + (st.cls ? st.cls.name : '') + '</span></h4>' + menu +
       '<div class="sub">' + (here ? 'Корабль ' + (lowOrbit ? 'на низкой орбите' : 'на поверхности') : 'Корабль в другом месте') +
       ' · экипаж ' + Ship.crew(ship) + ' (' + (ship.pax || 0) + ' пассажиров), ест ' + Ship.crew(ship) + ' пищи за такт</div>' +
       kv('Трюм', n0(used) + ' / ' + n0(st.capacity)) + bar(used / st.capacity) +
@@ -682,8 +689,9 @@ const PlanetUI = (() => {
         else if (b.dataset.go === 'takeoff') location.href = World.systemUrl(ctxRef.gstar.id) + '&takeoff=1';
         return;
       }
-      if (b.dataset.shipto) {                   // щелчок по кораблю — сделать активным и открыть его
-        World.setActive(+b.dataset.shipto); view = 'ship'; sectOpen = true; render(); return;
+      if (b.dataset.shipto) {                   // щелчок по кораблю — его МЕНЮ (ship.html, План §0д)
+        World.setActive(+b.dataset.shipto);
+        location.href = 'ship.html?ship=' + b.dataset.shipto; return;
       }
       if (b.dataset.raze && col) {              // снос здания из окна гекса
         const [q, r, kind] = b.dataset.raze.split(',');
@@ -738,6 +746,7 @@ const PlanetUI = (() => {
   }
 
   function act(a, ship, sel) {
+    if (a === 'shipmenu') { location.href = 'ship.html?ship=' + ship.id; return; }
     if (a === 'harvest' && sel) {
       const r = Ship.harvest(tbl, ship, sel, ctxRef.gstar.id, ctxRef.planet.index, Date.now());
       if (r.err) alert(r.err);

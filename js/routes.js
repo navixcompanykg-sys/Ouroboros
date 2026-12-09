@@ -65,7 +65,7 @@ const ROUTE_TARGETS = {
 const Routes = (() => {
   const TICK = COL.TICK_MS;
   const H2 = () => Ship.HARVEST_H2;
-  const fly = ship => shipStats(findDesign(ship.design), Ship.fuelKeyOf(ship));   // на том топливе, что в баке
+  const fly = ship => shipStats(shipDesign(ship), Ship.fuelKeyOf(ship));   // на том топливе, что в баке
 
   // ---------- время в пути ----------
   // Внутри системы — travelTime (разгон до середины, торможение) на СРЕДНЕЕ расстояние между
@@ -351,7 +351,7 @@ const Routes = (() => {
       ship.fuelKey = was;
       return (picks[k] = p || null);
     };
-    const units = k => { const p = tryKey(k), T = shipStats(findDesign(ship.design), k); return p ? p.fuelNeed * T.fuelUnits : Infinity; };
+    const units = k => { const p = tryKey(k), T = shipStats(shipDesign(ship), k); return p ? p.fuelNeed * T.fuelUnits : Infinity; };
     const k = pickFuel(ship, col, 'deep', units);
     let p = k ? picks[k] : (picks.energy3 || picks.energy2 || picks.energy1 || tryKey(Ship.fuelKeyOf(ship)));
     // Не хватает ни одного топлива — заказ генератору колонии: углеводородов столько, сколько нужно
@@ -364,7 +364,7 @@ const Routes = (() => {
     // ЧИСЛО СЪЁМОВ — ПО НАИБОЛЬШЕЙ ПРИБЫЛИ, не только под нужду: перелёт к соседу стоит десятки
     // тысяч токенов топлива, и рейс «за полусотней осмирида» уходил в минус. Пробуем нужду × 1…16.
     if (k) {
-      const base = Object.assign({}, ROUTE_CRIT_NEED), T = shipStats(findDesign(ship.design), k);
+      const base = Object.assign({}, ROUTE_CRIT_NEED), T = shipStats(shipDesign(ship), k);
       for (const m of [2, 4, 8, 16]) {
         ROUTE_CRIT_NEED = {}; for (const q in base) ROUTE_CRIT_NEED[q] = base[q] * m;
         const p2 = tryKey(k);
@@ -505,7 +505,7 @@ const Routes = (() => {
       for (const k of FUEL_PRIORITY.sys) {
         if (!(fuelAvail(ship, col, k) > 0)) continue;
         ship.fuelKey = k;
-        const p = fallback(), units = shipStats(findDesign(ship.design), k).fuelUnits;
+        const p = fallback(), units = shipStats(shipDesign(ship), k).fuelUnits;
         ship.fuelKey = was;
         if (p && !p.err && fuelAvail(ship, col, k) + ROUTE.FUEL_KEEP >= (p.fuelNeed || 0) * units) { Ship.setFuelKey(ship, k); return p; }
       }
@@ -735,7 +735,7 @@ const Routes = (() => {
     const was = ship.fuelKey;
     for (const k of FUEL_PRIORITY[deep ? 'deep' : 'sys']) {
       ship.fuelKey = k;
-      const L = legs(), units = shipStats(findDesign(ship.design), k).fuelUnits, need = (L.out + L.back) * units;
+      const L = legs(), units = shipStats(shipDesign(ship), k).fuelUnits, need = (L.out + L.back) * units;
       ship.fuelKey = was;
       if (!(fuelAvail(ship, col, k) >= need)) continue;
       Ship.setFuelKey(ship, k);
@@ -1001,7 +1001,7 @@ const Routes = (() => {
     let fuelNeed = null;
     for (const k of FUEL_PRIORITY[deep ? 'deep' : 'sys']) {
       ship.fuelKey = k;
-      const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = shipStats(findDesign(ship.design), k).fuelUnits;
+      const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = shipStats(shipDesign(ship), k).fuelUnits;
       ship.fuelKey = was;
       if (fuelAvail(ship, col, k) >= f * units) { Ship.setFuelKey(ship, k); fuelNeed = f; break; }
     }
@@ -1009,7 +1009,7 @@ const Routes = (() => {
       // Межзвёздному кругу — заказ генератору колонии на углеводороды (как у дальнего рейса, critPick).
       if (deep) {
         ship.fuelKey = 'energy2';
-        const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = shipStats(findDesign(ship.design), 'energy2').fuelUnits;
+        const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = shipStats(shipDesign(ship), 'energy2').fuelUnits;
         ship.fuelKey = was;
         if (isFinite(f)) col.wantEnergy = { 2: Math.ceil(f * units * 1.1) + ROUTE.FUEL_KEEP };
       }

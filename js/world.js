@@ -106,7 +106,7 @@ const World = (() => {
   function fixFlyable(s) {
     if (!s || s.fixed18 || typeof findDesign !== 'function' || typeof designModules !== 'function') return;
     s.fixed18 = true;
-    const d = s.design && findDesign(s.design);
+    const d = s.design && shipDesign(s);
     if (d && !designModules(d).some(k => isEngine(k)) && typeof START_DESIGN === 'string') {
       s.design = START_DESIGN; s.fuel = 1;
       if (state.design) state.design = START_DESIGN;

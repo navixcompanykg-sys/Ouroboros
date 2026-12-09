@@ -96,7 +96,7 @@
   }
   // С ГРУЗОМ: ускорение и запас Δv — с учётом массы трюма (flightStats, colony.js).
   function shipFromDesign() {
-    const d = findDesign(World.design()), st = flightStats(d, World.active());
+    const d = shipDesign(World.active()), st = flightStats(d, World.active());
     const fuelMax = st.dv, frac = World.fuel();
     return { design: d.name, stats: st, accel: st.accel, fuelMax, idleDv: st.idleDv || 0, fuel: isFinite(fuelMax) ? fuelMax * frac : Infinity };
   }
@@ -1229,7 +1229,7 @@
     // КОРПУС — ПО ПАЛУБАМ ИЗ КОНСТРУКТОРА (viewport.js drawShipBody): форма не выдумана, это те же
     // клетки сетки 5 × 7, что игрок занял в конструкторе. Треугольник остаётся запасным вариантом,
     // если дизайн почему-то не нашёлся.
-    const design = typeof findDesign === 'function' ? findDesign(World.design()) : null;
+    const design = typeof shipDesign === 'function' ? shipDesign(World.active()) : null;
     if (design && typeof drawShipBody === 'function') drawShipBody(ctx, design, L);
     else {
       ctx.fillStyle = '#e8f0ff';
