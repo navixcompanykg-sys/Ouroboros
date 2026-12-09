@@ -69,6 +69,17 @@ const COL = {
   // ЗДАНИЕ СТРОИТСЯ ОДИН ТАКТ (решение пользователя 2026-12-09: «время постройки сделай такт»).
   // Было 6 тактов — реальный час. Терраформирование со своим buildTicks этого не касается.
   BUILD_TICKS: 1,
+  // СКОРОСТЬ СТРОЙКИ — ОТ СВОБОДНЫХ РУК И ЧИСЛА СТРОЕК (решение пользователя 2026-12-10: «нужно
+  // учитывать все свободные рабочие силы, включая колонистов на кораблях, и количество строек.
+  // Если свободных рабочих сил 10, а стройка одна — построится за минуту; если строек 10 и
+  // колонистов 10 — за 10 минут»). Руки делятся между стройками поровну, и стройка получает за
+  // минуту столько человеко-минут, сколько рук на неё пришлось.
+  //   время стройки = работа ÷ (свободные руки ÷ число строек).
+  // Работа обычного здания — 10 человеко-минут: десять рук на одну стройку дают ту самую минуту.
+  BUILD_WORK: 10,
+  // СТРОЙКА ИДЁТ В РЕАЛЬНЫХ МИНУТАХ, А НЕ ПО ТАКТАМ. Такт колонии — 10 минут, и на такой сетке
+  // минутную стройку не показать: кружок прогресса стоял бы на месте, а здание появлялось рывком.
+  TICK_MIN: 10,
   // ТЕРРАФОРМИРОВАНИЕ (решение пользователя: «делает планету по условиям пригодной для жизни и делает на
   // ней посев жизни»). Пока здание стоит, условия планеты = норма расы колонии (все множители 1), а на
   // гексах, где биомассы меньше, чем в среднем на живой скалистой планете, она досевается до среднего
@@ -390,6 +401,18 @@ const HEX_CELLS = 6;
 const BUILDING_CELLS = { mine_s: 2, mine_c: 2, mine_e: 2, mine_b: 2, barracks: 2, prod: 3, port: 3, terraform: 6 };
 for (const B of COL_BUILDINGS) B.cells = BUILDING_CELLS[B.key] || 1;
 const COL_BUILDING = Object.fromEntries(COL_BUILDINGS.map(b => [b.key, b]));
+// КЛАССЫ ЗДАНИЙ — ТОЛЬКО ДЛЯ СПИСКА ПОСТРОЙКИ (решение пользователя 2026-12-10: «чтоб список не был
+// длинным, лучше сделать выпадающие списки зданий по классам»). На расчёт не влияют: это порядок
+// показа. Разбивка по роли: чем добывают, без чего колония не живёт, чем растёт и чем заканчивают.
+const COL_CLASSES = [
+  { key: 'mine', name: 'Добывающие',    keys: ['mine_s', 'mine_c', 'mine_e', 'mine_b'] },
+  { key: 'base', name: 'Базовые',       keys: ['gen', 'farm', 'dome', 'prod', 'mfarm'] },
+  { key: 'adv',  name: 'Передовые',     keys: ['port', 'eco', 'science', 'barracks', 'battery'] },
+  { key: 'top',  name: 'Прогрессивные', keys: ['terraform', 'elevator', 'observatory', 'robots', 'station', 'destroyer'] },
+];
+// Здание, не попавшее ни в один класс, уходит в «Прогрессивные» — так новое здание видно сразу,
+// а не пропадает из списка молча.
+const colClassOf = key => (COL_CLASSES.find(c => c.keys.includes(key)) || COL_CLASSES[COL_CLASSES.length - 1]).key;
 // Кого укомплектовывают первым, если населения или крипты не хватает на всех (правило v2).
 // Производство — раньше майнинг-фермы: без него нет планетарных единиц, а значит ни куполов, ни
 // ферм; когда жителей стало меньше мест, оно оставалось без рабочего, и колония не могла расти.
@@ -1115,22 +1138,11 @@ const Colony = (() => {
       if (col.prevStock) col.trend = tr;
       col.prevStock = Object.assign({}, col.stock);
     }
-    // 2. стройка
-    // Строек может идти несколько разом (buildSlots): шагаем по всем и закрываем готовые.
-    const S = sites(col);
-    for (let i = S.length - 1; i >= 0; i--) {
-      const st = S[i];
-      if (--st.left > 0) continue;
-      if (st.upgrade) {                                           // улучшение стоящего здания
-        const b = live(col).find(x => x.kind === st.kind && x.q === st.q && x.r === st.r);
-        if (b) { b.lvl++; note(col, 'Улучшено: ' + COL_BUILDING[b.kind].name + ' — уровень ' + b.lvl); }
-      } else {
-        col.buildings.push({ kind: st.kind, q: st.q, r: st.r, lvl: 1, missed: 0 });
-        note(col, 'Готово: ' + COL_BUILDING[st.kind].name);
-      }
-      S.splice(i, 1);
-    }
-    col.site = S[0] || null;
+    // 2. стройка — за такт это TICK_MIN минут работы (buildWork). Живой экран между тактами
+    // добавляет реальный остаток сам (advance), поэтому двойного счёта нет: часы стройки
+    // ведутся одни, col.bt.
+    buildWork(col, surf, col.ship || null, COL.TICK_MIN);
+    col.bt = (col.bt || col.t * COL.TICK_MS) + COL.TICK_MS;
 
     // Колонисты сходят с корабля колонии, как только построено жильё (ТЗ §8.35). У колонии игрока
     // своего корабля нет — там высаживает сам игрок кнопкой.
@@ -1264,6 +1276,11 @@ const Colony = (() => {
       step(col, surf);
     }
     col.t = target;
+    // ОСТАТОК ЖИВОГО ВРЕМЕНИ — только стройке: такт колонии идёт по десятиминутной сетке, а стройка
+    // по настоящим минутам, иначе кружок прогресса стоял бы и здание появлялось рывком раз в десять
+    // минут. Часы стройки свои (col.bt), так что такт и остаток не считают одно и то же дважды.
+    if (col.bt == null) col.bt = col.t * COL.TICK_MS;
+    if (now > col.bt) { buildWork(col, surf, col.ship || null, (now - col.bt) / 60000); col.bt = now; }
     return col;
   }
 
@@ -2210,6 +2227,27 @@ const Colony = (() => {
     col.growWhy = err ? 'набор не встал: ' + COL_BUILDING[kit[0].kind].name + ' — ' + err : 'строит набор колонии: ' + COL_BUILDING[kit[0].kind].name;
     return null;
   }
+  // ЧТО ПОСОВЕТОВАЛА БЫ АВТОСТРОЙКА (решение пользователя 2026-12-10: «показывать рекомендованное
+  // здание к строительству согласно логике, что следует NPC»). Своего правила НЕ заводим — гоняем
+  // настоящий autoStep на КОПИИ колонии и смотрим, какую стройку он бы начал. Копия затем, чтобы
+  // совет ничего не потратил и не поставил; колония — простые данные (её же пишут в сохранение),
+  // поэтому копия через JSON честная.
+  // Ответ кэшируется на такт: окно гекса перерисовывается раз в секунду, а совет меняется редко.
+  function advice(col, surf, ship) {
+    const key = col.t + ':' + sites(col).length + ':' + (col.pop || 0);
+    if (col.__advKey === key) return col.__adv || null;
+    col.__advKey = key; col.__adv = null;
+    try {
+      const c = JSON.parse(JSON.stringify(col));
+      delete c.__adv; delete c.__advKey;
+      c.auto = true;
+      const was = (c.sites || []).length;
+      autoStep(c, surf, ship || c.ship || null);
+      const S = c.sites || [];
+      if (S.length > was) { const st = S[S.length - 1]; col.__adv = { kind: st.kind, q: st.q, r: st.r, upgrade: !!st.upgrade }; }
+    } catch (_) { /* совет — дело необязательное, молчим */ }
+    return col.__adv;
+  }
   function autoStep(col, surf, ship) {
     if (!col.auto) return null;
     // СУБКОЛОНИЯ-СНАБЖЕНЕЦ (ТЗ §8.31) растёт не вширь, а под нужду базы: ставит шахты тех групп,
@@ -2752,7 +2790,7 @@ const Colony = (() => {
     const U = upgradeSpec(COL_BUILDING[b.kind], b.lvl + 1);
     for (const m in U.comp || {}) col.comp[m + U.tier] -= U.comp[m];
     for (const k in U.raw || {}) col.stock[k] -= U.raw[k];
-    sites(col).push({ kind: b.kind, q: b.q, r: b.r, left: COL.BUILD_TICKS, upgrade: true });
+    sites(col).push({ kind: b.kind, q: b.q, r: b.r, work: 0, need: siteWork(COL_BUILDING[b.kind] || {}), upgrade: true });
     col.site = sites(col)[0];
     note(col, 'Начато улучшение: ' + COL_BUILDING[b.kind].name + ' → уровень ' + (b.lvl + 1));
     return null;
@@ -2764,13 +2802,52 @@ const Colony = (() => {
   // них есть. Раньше площадка была ОДНА (col.site), и колония строилась по зданию за раз.
   //   Старое поле col.site осталось как окно в первую стройку — его читают сохранения и экраны.
   const sites = col => (col.sites = col.sites || (col.site ? [col.site] : []));
+  // КОЛОНИСТЫ С ЛЮБОГО КОРАБЛЯ, СТОЯЩЕГО НА ЭТОЙ ПЛАНЕТЕ, — тоже руки (слова пользователя: «включая
+  // колонистов на кораблях»). Раньше считались только переданный корабль и свой корабль колонии, а
+  // флот игрока мимо. Флот спрашиваем у World, если он есть: в прогонах его нет, и это не беда.
+  function paxHere(col, ship) {
+    let n = ship ? (ship.pax || 0) : 0;
+    if (col.ship && col.ship !== ship) n += col.ship.pax || 0;
+    if (typeof World === 'undefined' || !World.fleet) return n;
+    for (const s of World.fleet())
+      if (s !== ship && s !== col.ship && s.landed && s.star === col.star && s.planet === col.planet) n += s.pax || 0;
+    return n;
+  }
   function buildSlots(col, surf, ship) {
     const free = surf ? freePop(col, surf) : (col.pop || 0);
-    const pax = ship ? (ship.pax || 0) : 0;
-    // Пассажиры своего корабля колонии (col.ship) — тоже руки: они ещё не жители, но уже на месте.
-    const own = col.ship && col.ship !== ship ? (col.ship.pax || 0) : 0;
-    return Math.max(1, free + pax + own);
+    return Math.max(1, free + paxHere(col, ship));
   }
+  // Работа здания в человеко-минутах. У терраформирования свой срок (ТЗ §8.28, трое суток при
+  // десяти руках) — он задан полем buildWork, чтобы перевод стройки на руки его не сократил.
+  const siteWork = B => B.buildWork || (B.buildTicks ? B.buildTicks * COL.TICK_MIN * COL.BUILD_WORK
+    : COL.BUILD_TICKS * COL.BUILD_WORK);
+  // ПРОДВИНУТЬ ВСЕ СТРОЙКИ НА `minutes` МИНУТ. Единственное место, где стройка двигается: такт зовёт
+  // её на TICK_MIN, а живой экран — на реальный остаток между тактами, поэтому кружок идёт плавно
+  // и здание встаёт тогда же, когда кружок дошёл до конца.
+  function buildWork(col, surf, ship, minutes) {
+    const S = sites(col);
+    if (!S.length || !(minutes > 0)) return 0;
+    const per = buildSlots(col, surf, ship) / S.length * minutes;
+    let done = 0;
+    for (let i = S.length - 1; i >= 0; i--) {
+      const st = S[i];
+      if (st.need == null) st.need = siteWork(COL_BUILDING[st.kind] || {});   // стройки старых сохранений
+      st.work = (st.work || 0) + per;
+      if (st.work < st.need) continue;
+      if (st.upgrade) {
+        const b = live(col).find(x => x.kind === st.kind && x.q === st.q && x.r === st.r);
+        if (b) { b.lvl++; note(col, 'Улучшено: ' + COL_BUILDING[b.kind].name + ' — уровень ' + b.lvl); }
+      } else {
+        col.buildings.push({ kind: st.kind, q: st.q, r: st.r, lvl: 1, missed: 0 });
+        note(col, 'Готово: ' + COL_BUILDING[st.kind].name);
+      }
+      S.splice(i, 1); done++;
+    }
+    col.site = S[0] || null;
+    return done;
+  }
+  // Доля готовности стройки 0…1 — её показывают кружки на гексе и в окне гекса.
+  const siteDone = st => !st ? 0 : Math.max(0, Math.min(1, (st.work || 0) / (st.need || 1)));
 
   // МЕСТО НА ГЕКСЕ: подходит ли гекс САМ ПО СЕБЕ — секции, уже стоящая такая же шахта, местность и
   // есть ли что добывать. Денег и сырья на постройку здесь НЕТ: «свободный гекс» на экране планеты —
@@ -2845,10 +2922,31 @@ const Colony = (() => {
     col.uniq -= B.cost.uniq || 0;
     col.comp = col.comp || {};
     for (const m in B.comp || {}) col.comp[m + (B.compTier || 1)] -= B.comp[m];
-    const site = { kind: key, q: hex.q, r: hex.r, left: B.buildTicks || COL.BUILD_TICKS };
+    const site = { kind: key, q: hex.q, r: hex.r, work: 0, need: siteWork(B) };
     sites(col).push(site);
     col.site = sites(col)[0];                 // окно в первую стройку для старого кода и экранов
     note(col, 'Начата стройка: ' + B.name);
+    return null;
+  }
+  // ОТМЕНА СТРОЙКИ (решение пользователя 2026-12-10: «щёлкнув по нему, можно отменить, если
+  // случайно нажал»). Возвращаем ровно то, что списал build — по тем же полям цены; наказывать за
+  // промах нечем, поэтому возврат полный. Улучшение отменяется так же.
+  function cancelSite(col, key, q, r) {
+    const S = sites(col);
+    const i = S.findIndex(st => st.kind === key && st.q === q && st.r === r);
+    if (i < 0) return 'такой стройки здесь нет';
+    const st = S[i], B = COL_BUILDING[key] || {};
+    const spec = st.upgrade ? upgradeSpec(B, (live(col).find(x => x.kind === key && x.q === q && x.r === r) || { lvl: 1 }).lvl + 1) : null;
+    const cost = spec || B.cost || {};
+    for (const g of ['s', 'c', 'b', 'e']) if (cost[g]) add(col.stock, COL_GROUPS[g][0], cost[g]);
+    for (const k in cost.raw || {}) add(col.stock, k, cost.raw[k]);
+    col.uniq += (B.cost && B.cost.uniq) || 0;
+    col.comp = col.comp || {};
+    const comp = spec ? spec.comp : B.comp, tier = (spec ? spec.tier : B.compTier) || 1;
+    for (const m in comp || {}) col.comp[m + tier] = (col.comp[m + tier] || 0) + comp[m];
+    S.splice(i, 1);
+    col.site = S[0] || null;
+    note(col, 'Стройка отменена: ' + (B.name || key) + ', потраченное вернулось на склад');
     return null;
   }
 
@@ -3223,7 +3321,7 @@ const Colony = (() => {
       meal: { 1: (col.comp || {}).food1 || 0, 2: (col.comp || {}).food2 || 0, 3: (col.comp || {}).food3 || 0 } };
   }
 
-  return { blank, advance, step, build, canBuild, hexSpot, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
+  return { blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     startStock, inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,

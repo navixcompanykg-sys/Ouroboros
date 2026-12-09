@@ -124,9 +124,9 @@
     drawBackdrop(ctx, cam, bgStars);
     const mx = layer === 'terrain' ? 0 : maxOf(layer);
     const marks = (typeof PlanetUI !== 'undefined' ? PlanetUI.marks() : []).map(m => ({
-      q: m.q, r: m.r, text: m.text,
+      q: m.q, r: m.r, text: m.text, ring: m.ring,   // ring — доля готовности стройки, globe.js рисует кружок
       fill: m.kind === 'ship' ? 'rgba(255,205,120,0.92)' : m.kind === 'site' ? 'rgba(130,160,210,0.75)' : 'rgba(14,22,40,0.88)',
-      stroke: m.kind === 'ship' ? '#ffd48a' : '#8fb4ff',
+      stroke: m.ring != null ? '#ffb454' : m.kind === 'ship' ? '#ffd48a' : '#8fb4ff',
       ink: m.kind === 'ship' ? '#2a1c04' : '#dce7ff',
     }));
     Globe.draw(ctx, surf.hexes, surf.radius, globeView(),

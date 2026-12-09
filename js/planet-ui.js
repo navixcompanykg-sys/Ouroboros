@@ -14,6 +14,8 @@ const PlanetUI = (() => {
 
   // Раздел открыт поверх карты (sectOpen) и окно гекса (hexOpen) — состояние экрана планеты.
   let sectOpen = false, hexOpen = null;
+  // Подвкладка склада (решение пользователя 2026-12-10): что лежит, что добывается, что делают.
+  let whTab = 'have';
   const VIEWS = [['ship', 'Корабль'], ['wh', 'Склад'], ['build', 'Строительство'],
     ['prod', 'Производство'], ['route', 'Рейсы'], ['yard', 'Верфь'], ['fleet', 'Флот']];
 
@@ -249,22 +251,78 @@ const PlanetUI = (() => {
   function panelBuildings() {
     if (!col) return '<div class="ph">Здания на планете</div><div class="note">Колонии здесь нет.</div>';
     const live = Colony.live(col);
+    const S = Colony.sites(col);
     return '<div class="ph">Здания на планете</div><div class="wh bl-list">' +
       COL_BUILDINGS.map(B => {
         const mine = live.filter(b => b.kind === B.key);
         const lv = [...new Set(mine.map(b => b.lvl || 1))].sort().join('/');
-        return '<span' + (mine.length ? '' : ' class="zero"') + '>' + B.name + '</span>' +
-          '<span class="v">' + mine.length + '</span>' +
-          '<span class="' + (mine.length ? 'ok' : 'zero') + '">' +
-          (mine.length && lv !== '1' ? 'ур. ' + lv : '·') + '</span>';
+        // ЧТО СЕЙЧАС СТРОИТСЯ — «+1» и процент (решение пользователя 2026-12-10: «показывать +1 и
+        // прогресс в процентах, чтоб быстро видеть, что уже в процессе стройки, без текстовых
+        // подписей, что перегрузят интерфейс»). Несколько строек одного вида — берём самую готовую.
+        const own = S.filter(st => st.kind === B.key && !st.upgrade);
+        const up = S.filter(st => st.kind === B.key && st.upgrade);
+        const best = own.concat(up).reduce((m, st) => Math.max(m, Colony.siteDone(st)), -1);
+        const mark = own.length ? '+' + own.length : up.length ? '↑' + up.length : '';
+        return '<span' + (mine.length || mark ? '' : ' class="zero"') + '>' + B.name + '</span>' +
+          '<span class="v">' + mine.length + (mark ? '<i class="go">' + mark + '</i>' : '') + '</span>' +
+          '<span class="' + (mark ? 'go' : mine.length ? 'ok' : 'zero') + '">' +
+          (mark ? Math.round(best * 100) + ' %' : mine.length && lv !== '1' ? 'ур. ' + lv : '·') + '</span>';
       }).join('') + '</div>';
   }
 
   // Склад: сперва сырьё, потом компоненты по уровням A/B/C; рядом — сколько не хватает на содержание.
+  const WH_TABS = [['have', 'На складе'], ['mine', 'Добыча'], ['prod', 'Производство']];
+  // ДОБЫЧА ПРОТИВ СОДЕРЖАНИЯ (решение пользователя 2026-12-10: «сколько добывается, сколько нужно на
+  // содержание и разница — зелёным чего больше, красным чего меньше»). Добыча — Colony.summary.rate
+  // (за такт), содержание — Colony.upkeepGap.needRaw (за сутки), приводим к такту. Своих расчётов
+  // здесь нет: оба числа считает тот же код, что и такт колонии.
+  function whMine() {
+    const s = Colony.summary(col, ctxRef.surf), G = Colony.upkeepGap(col);
+    const per = k => (G.needRaw[k] || 0) / COL.DAY_TICKS;
+    const keys = RESOURCES.map(r => r.key).filter(k => (s.rate[k] || 0) > 0 || per(k) > 0)
+      .concat(RESOURCES.map(r => r.key).filter(k => !((s.rate[k] || 0) > 0 || per(k) > 0)));
+    const row = k => {
+      const got = s.rate[k] || 0, need = per(k), d = got - need;
+      const name = (RAW_ALL.find(r => r.key === k) || { name: k }).name;
+      return '<span' + (got || need ? '' : ' class="zero"') + '>' + name + '</span>' +
+        '<span class="v">' + n2(got) + ' / ' + n2(need) + '</span>' +
+        '<span class="' + (Math.abs(d) < 0.005 ? 'zero' : d > 0 ? 'ok' : 'need') + '">' +
+        (Math.abs(d) < 0.005 ? '·' : (d > 0 ? '+' : '−') + n2(Math.abs(d))) + '</span>';
+    };
+    return '<div class="note">Добыча / содержание за такт и разница</div>' +
+      '<div class="wh">' + keys.map(row).join('') + '</div>' +
+      '<div class="note">Энергия: нужно ' + n2(s.en) + ' за такт.</div>';
+  }
+  // ЧТО В ОЧЕРЕДИ НА ПРОИЗВОДСТВАХ (решение пользователя: «что в очереди на производствах и сколько
+  // производится — листы заказов; показ свободной производственной мощности»). Заказ ведёт
+  // автозаказ (Colony.autoOrder → col.order), выпуск за такт — col.made, предел — COL.PROD_RATE.
+  function whProd() {
+    const L = Colony.live(col).filter(b => b.kind === 'prod');
+    if (!L.length) return '<div class="note">Производства нет — строить компоненты некому.</div>';
+    const o = col.order || { kind: 'idle' };
+    const lim = L.reduce((a, b) => a + (COL.PROD_RATE[b.lvl] || COL.PROD_RATE[1]), 0);
+    const made = col.made || 0;
+    const what = o.kind === 'comp' ? Colony.compName(o.mat, o.tier) + ' · ' + o.tier + ' ур.'
+      : o.kind === 'uniq' ? 'Планетарная единица' : 'ничего — заказа нет';
+    const queue = o.kind === 'comp' && o.queue ? ' · очередь «' + o.queue + '»' : '';
+    return '<div class="wh">' +
+      '<span>Производств</span><span class="v">' + L.length + '</span><span class="zero">ур. ' +
+      [...new Set(L.map(b => b.lvl || 1))].sort().join('/') + '</span>' +
+      '<span>Делает</span><span class="v">' + what + '</span><span class="zero">' + (queue ? '·' : '·') + '</span>' +
+      '<span>Выпуск за такт</span><span class="v">' + n2(made) + ' / ' + n2(lim) + '</span>' +
+      '<span class="' + (lim - made > 0.005 ? 'need' : 'ok') + '">' +
+      (lim - made > 0.005 ? 'свободно ' + n2(lim - made) : 'полная') + '</span>' +
+      '</div>' + (queue ? '<div class="note">Сырьё берётся из пула' + queue + ' (ТЗ §8.10б).</div>' : '') +
+      (o.kind === 'idle' ? '<div class="note">Заказ ставит автозаказ колонии, когда появится, что делать.</div>' : '');
+  }
   function panelStock() {
     if (!col) return '<div class="ph">Склад</div><div class="note">Колонии здесь нет.</div>';
+    const tabs = '<div class="whtabs">' + WH_TABS.map(t =>
+      '<button class="vt' + (whTab === t[0] ? ' on' : '') + '" data-wh="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>';
+    if (whTab === 'mine') return '<div class="ph">Склад</div>' + tabs + whMine();
+    if (whTab === 'prod') return '<div class="ph">Склад</div>' + tabs + whProd();
     const G = Colony.upkeepGap(col);
-    let out = '<div class="ph">Склад</div><div class="wh">';
+    let out = '<div class="ph">Склад</div>' + tabs + '<div class="wh">';
     // ВЕСЬ ПЕРЕЧЕНЬ СЫРЬЯ, ДАЖЕ НУЛЕВОЙ (решение пользователя 2026-12-09: «склад должен показывать
     // весь список ресурсов, даже если их всех сейчас 0»): видно не только что есть, но и чего нет,
     // и строки не прыгают при каждой добыче. Старое сырьё (RESOURCES_OLD, экономика ещё переводится)
@@ -336,18 +394,61 @@ const PlanetUI = (() => {
         }).join('') + '</div></div>';
     }
 
-    // 3. что здесь можно построить
+    // 3. СТРОЙКИ НА ЭТОМ ГЕКСЕ — кружок прогресса прямо здесь, щелчок по нему отменяет
+    // (решение пользователя 2026-12-10: «пойдёт кружок прогресса сразу в этом же окне, и щёлкнув по
+    // нему можно отменить, если случайно нажал»).
+    const mine = col ? Colony.sites(col).filter(st => st.q === h.q && st.r === h.r) : [];
+    if (mine.length) {
+      out += '<div class="sect"><div class="rg-h">Строится здесь</div>' + mine.map(st => {
+        const p = Colony.siteDone(st);
+        return '<button class="bl site" data-cancel="' + st.kind + '" title="Отменить стройку">' +
+          ring(p) + '<span>' + (COL_BUILDING[st.kind] || {}).name + (st.upgrade ? ' · улучшение' : '') +
+          '<i>отменить</i></span></button>';
+      }).join('') + '</div>';
+    }
+
+    // 4. ЧТО ЗДЕСЬ МОЖНО ПОСТРОИТЬ — выпадающими списками по классам (решение пользователя: «чтоб
+    // список не был длинным»), щелчок СРАЗУ начинает стройку, без второго окна.
     if (col) {
-      const rows = COL_BUILDINGS.filter(B => !!B.orbital === lowOrbit).map(B => {
-        const err = Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
-        const n = Colony.live(col).filter(b => b.kind === B.key).length;
-        return '<button class="bl" data-open="' + B.key + '" ' + (err ? 'disabled' : '') + '><span>' +
-          B.name + (n ? ' · ' + n : '') + '<i>' + (err || B.desc || '') + '</i></span><span>' +
-          (err ? '' : 'можно') + '</span></button>';
-      }).join('');
-      out += '<div class="sect"><div class="rg-h">Построить здесь</div>' + rows + '</div>';
+      const adv = Colony.advice(col, ctxRef.surf, here ? ship : null);
+      out += '<div class="sect"><div class="rg-h">Построить здесь</div>';
+      for (const C of COL_CLASSES) {
+        const list2 = COL_BUILDINGS.filter(B => !!B.orbital === lowOrbit && colClassOf(B.key) === C.key);
+        if (!list2.length) continue;
+        const rows = list2.map(B => {
+          const err = Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
+          const n = Colony.live(col).filter(b => b.kind === B.key).length;
+          const tip = esc(B.name + ' — ' + costText(B) + (B.desc ? '. ' + B.desc : ''));
+          const best = adv && adv.kind === B.key && !err;
+          return '<button class="bl' + (best ? ' adv' : '') + '" data-build="' + B.key + '" ' +
+            (err ? 'disabled' : '') + ' title="' + tip + '"><span>' + B.name + (n ? ' · ' + n : '') +
+            '<i>' + (err || costText(B)) + '</i></span><span>' +
+            (best ? 'советуем' : err ? '' : 'строить') + '</span></button>';
+        }).join('');
+        // Класс, где есть что строить, открыт сразу; где всё закрыто — свёрнут.
+        const open = list2.some(B => !Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf));
+        out += '<details class="bcls"' + (open ? ' open' : '') + '><summary>' + C.name +
+          '<i>' + list2.length + '</i></summary>' + rows + '</details>';
+      }
+      out += '</div>';
     }
     return out;
+  }
+  // Подсказка уходит в атрибут title — кавычки и угловые скобки экранируем.
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  // Кружок прогресса: доля 0…1. Рисуется conic-gradient'ом — без картинок и без канваса.
+  const ring = p => '<span class="ring" style="--p:' + Math.round(Math.max(0, Math.min(1, p)) * 100) + '">' +
+    Math.round(Math.max(0, Math.min(1, p)) * 100) + '</span>';
+  // ЦЕНА ЗДАНИЯ ОДНОЙ СТРОКОЙ (решение пользователя 2026-12-10: «нельзя нигде увидеть, сколько
+  // спишется; нужно это отобразить при наведении на здание в списке построек»). Числа берутся у
+  // Colony.buildCost — тем же кодом, что списывает стройка.
+  function costText(B) {
+    const c = Colony.buildCost(B, 1);
+    const raw = Object.keys(c.raw || {}).map(k => resName(k) + ' ' + n0(c.raw[k]));
+    const comp = Object.keys(c.comp || {}).map(k =>
+      Colony.compName(k.slice(0, -1), +k.slice(-1)).toLowerCase() + ' ' + n0(c.comp[k]));
+    const all = raw.concat(comp).concat((B.cost || {}).uniq ? ['планетарная единица ' + B.cost.uniq] : []);
+    return all.length ? all.join(', ') : 'бесплатно';
   }
   const n2 = x => x >= 100 ? n0(x) : (Math.round(x * 10) / 10).toLocaleString('ru');
 
@@ -746,7 +847,8 @@ const PlanetUI = (() => {
         '#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
         '#sect-body [data-order],#sect-body [data-take],#sect-body [data-put],#sect-body [data-rgo],' +
         '#sect-body [data-rtarget],#sect-body [data-upg],#sect-body [data-shut],' +
-        '#hex-body [data-open],#hex-body [data-shut],' +
+        '#hex-body [data-open],#hex-body [data-shut],#hex-body [data-build],#hex-body [data-cancel],' +
+        '#p-rb [data-wh],' +
         '#colony [data-act],#colony [data-open],' +
         '#colony [data-ship],#colony [data-pick],#colony [data-order],#colony [data-take],' +
         '#colony [data-put],#colony [data-rgo],#colony [data-rtarget],#colony [data-upg],#colony [data-shut],#con-modal [data-act]');
@@ -770,6 +872,12 @@ const PlanetUI = (() => {
         World.save(); render(); return;
       }
       if (b.dataset.view) { sectOpen = !(sectOpen && view === b.dataset.view); view = b.dataset.view; }
+      // СТРОЙКА НАЧИНАЕТСЯ ПО ЩЕЛЧКУ, БЕЗ ВТОРОГО ОКНА (решение пользователя 2026-12-10):
+      // «проще просто сразу начать строить здание по нажатию». Окно гекса остаётся открытым —
+      // в нём тут же появляется кружок прогресса.
+      else if (b.dataset.wh) whTab = b.dataset.wh;          // подвкладка склада
+      else if (b.dataset.build) startBuild(b.dataset.build, ship);
+      else if (b.dataset.cancel) cancelBuild(b.dataset.cancel);
       else if (b.dataset.open) modal = b.dataset.open;
       else if (b.dataset.act) act(b.dataset.act, ship, sel);
       else if (b.dataset.ship) buildShip(b.dataset.ship);
@@ -814,6 +922,21 @@ const PlanetUI = (() => {
     World.save();
   }
 
+  // Начать стройку на открытом гексе. Проверки и списание — Colony.build, тот же код, что у
+  // автостройки; здесь только показ ошибки, если место не подошло.
+  function startBuild(key, ship) {
+    const h = hexOpen || ctxRef.selected(); if (!col || !h) return;
+    const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
+    const err = Colony.build(col, key, h, lowOrbit, here ? ship : null, ctxRef.surf);
+    if (err) alert(err);
+  }
+  // Отменить стройку: площадку убираем, потраченное возвращаем на склад — игрок мог нажать случайно
+  // (слова пользователя), и наказывать за промах нечем.
+  function cancelBuild(key) {
+    const h = hexOpen || ctxRef.selected(); if (!col || !h) return;
+    const r = Colony.cancelSite(col, key, h.q, h.r);
+    if (r) alert(r);
+  }
   function act(a, ship, sel) {
     if (a === 'shipmenu') { location.href = 'ship.html?ship=' + ship.id; return; }
     if (a === 'harvest' && sel) {
@@ -887,7 +1010,16 @@ const PlanetUI = (() => {
     if (!ctxRef) return out; // карта рисуется раньше, чем догрузится таблица компонентов
     if (col) {
       for (const b of Colony.live(col)) out.push({ q: b.q, r: b.r, text: COL_BUILDING[b.kind].name[0], kind: 'b' });
-      if (col.site) out.push({ q: col.site.q, r: col.site.r, text: '…', kind: 'site' });
+      // КРУЖОК ПРОГРЕССА НА ГЕКСЕ, ГДЕ ИДЁТ СТРОЙКА (решение пользователя 2026-12-10: «когда на гексе
+      // идёт стройка, этого не видно — сделай там кружок прогресса»). Строек на гексе может быть
+      // несколько; показываем самую готовую — она встанет первой. Раньше рисовалось многоточие и
+      // только у ПЕРВОЙ стройки колонии (col.site), а не у той, что на этом гексе.
+      const byHex = new Map();
+      for (const st of Colony.sites(col)) {
+        const k = st.q + ',' + st.r, p = Colony.siteDone(st);
+        if (!byHex.has(k) || byHex.get(k).p < p) byHex.set(k, { q: st.q, r: st.r, p });
+      }
+      for (const s of byHex.values()) out.push({ q: s.q, r: s.r, kind: 'site', ring: s.p, text: '' });
     }
     const ship = World.active();
     // Снятые в этом такте гексы — любым кораблём: они закрыты до конца такта.

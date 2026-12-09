@@ -160,6 +160,21 @@ const Globe = (() => {
       const w = Math.max(2.5, view.rad * 0.03 * (0.5 + cen.z * 0.5));
       c.beginPath(); c.moveTo(s.x, s.y); c.lineTo(up.x, up.y);
       c.strokeStyle = 'rgba(8,16,30,0.85)'; c.lineWidth = Math.max(1.5, w * 0.5); c.stroke();
+      // СТРОЙКА — КРУЖОК ПРОГРЕССА, а не коробка (решение пользователя 2026-12-10: «когда на гексе
+      // идёт стройка, этого не видно — сделай там кружок прогресса»). Дуга от 12 часов по часовой
+      // показывает долю готовности; подписи нет нарочно — на шаре она нечитаема и мешает.
+      if (m.ring != null) {
+        const p = Math.max(0, Math.min(1, m.ring));
+        c.beginPath(); c.arc(up.x, up.y, w * 1.15, 0, Math.PI * 2);
+        c.fillStyle = 'rgba(14,22,40,0.88)'; c.fill();
+        c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(1.5, w * 0.45); c.stroke();
+        if (p > 0) {
+          c.beginPath();
+          c.arc(up.x, up.y, w * 1.15, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2);
+          c.strokeStyle = m.stroke || '#ffb454'; c.lineWidth = Math.max(1.5, w * 0.45); c.stroke();
+        }
+        continue;
+      }
       c.beginPath(); c.rect(up.x - w, up.y - w, w * 2, w * 2);
       c.fillStyle = m.fill || 'rgba(14,22,40,0.92)'; c.fill();
       c.strokeStyle = m.stroke || '#8fb4ff'; c.lineWidth = Math.max(1, w * 0.3); c.stroke();
