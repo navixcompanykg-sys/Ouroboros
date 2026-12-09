@@ -202,7 +202,7 @@ function simulate(world, ticks, opts = {}) {
   // Colony.step высаживает колонистов в купола. Отвязывается, когда на борту никого не осталось.
   if (opts.fresh && !resume) col.ship = ship;
   // Где и отчего убывало население (opts.fresh — разбор смертей): такт, сколько, причина, что было на складе.
-  const losses = [];
+  const losses = resume && resume.losses ? resume.losses.slice() : [];
   const T1 = resume ? col.t : 0;                 // с какого такта продолжаем
 
   const rank = {}, used = {};
@@ -215,6 +215,8 @@ function simulate(world, ticks, opts = {}) {
   };
 
   const events = [], hist = [];
+  const subStat = (resume && resume.subStat) || {};
+  let labor = null, labDay = null;   // безработные и пища за последние полные сутки
   // Окружение авторейсов: галактика и поверхности из seed, колония — эта (других у прогона нет).
   const gal = galaxy(), surfs = {};
   // СУБКОЛОНИИ (ТЗ §8.31): в прогоне живут все колонии системы, а не одна. Ключ — «звезда:планета».
@@ -237,7 +239,7 @@ function simulate(world, ticks, opts = {}) {
   const groupStock = g => Colony.inGroup(col, g);
   const planDone = () => PLAN.every(k => col.buildings.some(b => b.kind === k));
   // ВЕХИ ПУТИ К КОСМОДРОМУ (миссия колонии, решение пользователя 2026-11-27): такт, когда достигнута.
-  const miles = {};
+  const miles = resume && resume.miles ? Object.assign({}, resume.miles) : {};   // вехи продолжаются из снимка мира
   const PORT = COL_BUILDING.port;
   const mark = (k, ok) => { if (ok && miles[k] == null) miles[k] = col.t; };
 
@@ -289,6 +291,23 @@ function simulate(world, ticks, opts = {}) {
     const uniqWas = col.uniq, deadWas = col.buildings.filter(b => b.dead).length;
     const foodWas = col.food, cryptoWas = col.crypto, popWas = col.pop, logWas = G.__log.length;
     Colony.step(col, surf);
+    // БЕЗРАБОТНЫЕ И ИЗБЫТОК ПИЩИ (просьба пользователя 2026-12-09: безработные понадобятся для расчёта цены
+    // колониста). Только наблюдение: за последние полные сутки — среднее безработных, загрузка ферм и
+    // запас мощности ферм в наборах купола за такт (свободные сборки × наборов на сборку).
+    {
+      const D = col.domes || {}, F = D.farm || {};
+      const w = labDay || (labDay = { n: 0, jobless: 0, ops: 0, made: 0, rawOps: 0, sets: 0, meals: 0, spare: 0 });
+      if (F.full) w.spare += (F.ops || 0) - (F.made || 0);   // простой фермы из-за полного запаса, а не нехватки сырья
+      w.n++; w.jobless += Colony.freePop(col, surf); w.ops += F.ops || 0; w.made += F.made || 0;
+      w.rawOps += F.rawOps || 0; w.sets += F.sets || 0;
+      w.meals += Colony.domeLoad(col).reduce((a, d) => a + (d.n > 0 ? d.lvl : 0), 0);
+      if (t % COL.DAY_TICKS === 0) {
+        const perOp = w.rawOps ? w.sets / w.rawOps : COL.FARM_FOOD_YIELD[1][0] / COL.DOME_MEAL[1].food;
+        labor = { pop: col.pop, jobless: w.jobless / w.n, farmLoad: w.ops ? w.made / w.ops : null,
+          spareSets: w.spare / w.n * perOp, meals: w.meals / w.n, foodDays: w.meals ? (F.stock || 0) / (w.meals / w.n) / COL.DAY_TICKS : null };
+        labDay = null;
+      }
+    }
     if (col.ship && !(col.ship.pax > 0)) delete col.ship;   // все сошли — корабль снова обычный
     if (opts.fresh && col.pop < popWas) {
       const notes = G.__log.slice(logWas).filter(l => !l.sup).map(l => l.text);
@@ -305,6 +324,19 @@ function simulate(world, ticks, opts = {}) {
       const [s2, i2] = key.split(':').map(Number);
       Colony.autoStep(subs[key], surfOf(s2, i2), null);
       Colony.step(subs[key], surfOf(s2, i2));
+      // УЧЁТ ВАХТ (вопрос пользователя 2026-12-09: «вырос ли кто до автономии, начал жить самостоятельно
+      // и научился ли сам создавать колонии 3 порядка»). Только наблюдение — в ход колонии не вмешивается.
+      const sb = subs[key], ss = subStat[key] || (subStat[key] = { born: t, parent: sb.parent ? sb.parent.star + ':' + sb.parent.planet : null, pops: [] });
+      if (sb.grown != null && ss.grown == null) ss.grown = t;
+      const L3 = Colony.live(sb);
+      for (const k of ['port', 'science']) if (ss[k] == null && L3.some(b => b.kind === k)) ss[k] = t;
+      if (t % COL.DAY_TICKS === 0) ss.pops.push(sb.pop || 0);
+      ss.pop = sb.pop || 0; ss.maxPop = Math.max(ss.maxPop || 0, ss.pop);
+      ss.domes = L3.filter(b => b.kind === 'dome').length; ss.blds = L3.length;
+      ss.need = !!(sb.growNeed && Object.keys(sb.growNeed).length) || (sb.lineNeed || []).length > 0;
+      ss.needWhat = ss.need ? Object.keys(sb.growNeed || {}).concat(sb.lineNeed || []).join(',') : '';
+      ss.port2 = L3.some(b => b.kind === 'port'); ss.goal = sb.buildGoal || null; ss.why = sb.growWhy || null;
+      ss.fleetSubs = Object.keys(sb.npcSubs || {}).length + (sb.subs || []).length;
     }
     {
       const L2 = Colony.live(col);
@@ -313,6 +345,7 @@ function simulate(world, ticks, opts = {}) {
       mark('prod2', L2.some(b => b.kind === 'prod' && b.lvl >= 2));
       mark('comps', Object.keys(PORT.comp).every(m => ((col.comp || {})[m + PORT.compTier] || 0) >= PORT.comp[m]));
       mark('port', L2.some(b => b.kind === 'port'));
+      mark('science', L2.some(b => b.kind === 'science'));
     }
     if (col.uniq > uniqWas && !firstUniq) { firstUniq = true; events.push([t, 'первая планетарная единица']); }
     const demolished = col.buildings.filter(b => b.dead).length - deadWas;
@@ -336,7 +369,7 @@ function simulate(world, ticks, opts = {}) {
 
     // СМЕРТЬ КОЛОНИИ — правилом игры (Npc.dead, js/npc.js): некому работать и на борту никого.
     if (opts.deadCheck && G.Npc.dead(col)) { hist.push({ t, pop: 0, paid: 0, jobs: 0, mined: 0, alive: Colony.live(col).length });
-      return { col, ship, ship2, shipSt, events, hist, auto, routeTrips, miles, subs, surfOf, losses, diedAt: t, more: fleet.filter(s => s !== ship && s !== ship2) }; }
+      return { col, ship, ship2, shipSt, events, hist, auto, routeTrips, miles, subs, subStat, surfOf, losses, labor, diedAt: t, more: fleet.filter(s => s !== ship && s !== ship2) }; }
     hist.push({ t, pop: col.pop, paid: sum.workers, jobs: sum.jobs,
       food: Math.round(col.food), crypto: Math.round(col.crypto), uniq: col.uniq,
       s: Math.round(groupStock('s')), c: Math.round(groupStock('c')), e: Math.round(groupStock('e')),
@@ -345,7 +378,7 @@ function simulate(world, ticks, opts = {}) {
       alive: Colony.live(col).length, powered: col.powered !== false, shipAt,
       hold: Math.round(Ship.cargoUsed(ship)), cap: Math.round(sum.cap), usedCap: Math.round(sum.used) });
   }
-  return { col, ship, ship2, shipSt, events, hist, auto, routeTrips, miles, subs, surfOf, losses, more: fleet.filter(s => s !== ship && s !== ship2) };
+  return { col, ship, ship2, shipSt, events, hist, auto, routeTrips, miles, subs, subStat, surfOf, losses, labor, more: fleet.filter(s => s !== ship && s !== ship2) };
 }
 
 const fmtT = t => { const m = t * 10, d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60); return String(d).padStart(2) + 'д ' + String(h).padStart(2) + 'ч'; };
@@ -511,11 +544,19 @@ if (argv.includes('--load') || argv.some(x => x.startsWith('--load='))) {
 // но на тысячах звёзд почти невероятно.
 //   node tools/colony.js --world --gseed=2 --ticks=4320          — 12 колоний, 30 суток, галактика #2
 //   --n=K — число ячеек (по умолчанию NPC_COLONIES), --seed — бросок звёзд, --slot=i — одна ячейка
+// СОХРАНЕНИЕ МИРА (просьба пользователя 2026-12-09: «делай сохранение и дальше мотаем ещё 30 дней»):
+//   --wsave[=файл] — в конце записать мир (живые колонии как есть, прожитые жизни, занятые звёзды);
+//   --wload[=файл] — продолжить с того такта ещё --ticks тактов (жизни и вехи — с начала мира).
+// Файл по умолчанию — tools/.world-save.json. Перерождения после загрузки берут звёзды из своего потока
+// случайных чисел (seed + 104729), занятые звёзды не повторяются.
+const WFILE = k => { const a = argv.find(x => x === '--' + k || x.startsWith('--' + k + '=')); return a ? path.resolve(ROOT, a.includes('=') ? a.split('=')[1] : 'tools/.world-save.json') : null; };
+const WSAVE = WFILE('wsave'), WLOAD = WFILE('wload');
 function worldSlot(slot) {
   G.__logCap = 400000;
   const W = G.RealWorld, gal = galaxy();
-  const rnd = G.mulberry32((arg('seed', 20261209) + slot * 7919) >>> 0);
-  const taken = new Set([W.startStarId()]);      // стартовая звезда игрока занята
+  const saved = WLOAD ? JSON.parse(fs.readFileSync(WLOAD, 'utf8')).slots[slot] : null;
+  const rnd = G.mulberry32((arg('seed', 20261209) + slot * 7919 + (saved ? 104729 : 0)) >>> 0);
+  const taken = new Set([W.startStarId()].concat(saved ? saved.taken : []));      // стартовая звезда игрока занята
   const spot = () => {
     for (let n = 0; n < 5000; n++) {
       const id = Math.floor(rnd() * gal.stars.length);
@@ -528,14 +569,23 @@ function worldSlot(slot) {
     }
     return null;
   };
-  const lives = [];
-  let t0 = 0;
-  while (t0 < TICKS) {
-    const w = spot(); if (!w) break;
+  const lives = saved ? saved.lives.filter(L => L.died != null) : [];
+  const END = (saved ? saved.t : 0) + TICKS;
+  let t0 = saved ? saved.t : 0, cont = saved && saved.alive ? saved.alive : null, state = null;
+  while (t0 < END) {
+    let w, prev = null;
+    if (cont) {
+      prev = cont.life; const st = gal.stars[prev.starId];
+      w = { st, p: G.generateSystem(st).planets[prev.planetIdx] };
+      t0 = prev.born;
+      const rel = {}; for (const k in prev.miles) if (prev.miles[k] != null) rel[k] = prev.miles[k] - prev.born;
+      state = Object.assign({}, cont.state, { miles: rel });
+    } else { w = spot(); if (!w) break; state = null; }
     G.__log.length = 0;
     const shipsWas = G.__built.length;
     const surf = G.generateSurface(w.p, w.st);
-    const r = simulate({ st: w.st, p: w.p, surf }, TICKS - t0, { fresh: true, deadCheck: true });
+    const r = simulate({ st: w.st, p: w.p, surf }, END - (cont ? saved.t : t0), { fresh: true, deadCheck: true, state });
+    cont = null;
     const abs = x => x == null ? null : t0 + x;
     const miles = {}; for (const k in r.miles) miles[k] = abs(r.miles[k]);
     // Причины: непосредственная — последняя убыль населения; корень — первый снос за долги
@@ -551,21 +601,68 @@ function worldSlot(slot) {
       root: dem[0] ? (dem[0].text.match(/не хватило: ([^)]*)/) || [, '?'])[1] + ' (снос ' + (abs(dem[0].t) / COL.DAY_TICKS).toFixed(1) + ' сут: '
         + dem[0].text.replace(/^Разобрано за долги: /, '').replace(/ \(.*$/, '') + ')' : null,
       demolished: dem.length, noPower: G.__log.some(l => !l.sup && /Не хватает энергии/.test(l.text)),
-      byCause, maxPop: Math.max(0, ...r.hist.map(h => h.pop || 0)), pop: r.col.pop, crypto: Math.round(r.col.crypto || 0),
-      buildings: Colony.live(r.col).length, ships: G.__built.length - shipsWas, routeTrips: r.routeTrips || 0,
-      ok: v ? v.ok : false, why: v ? v.why : null });
-    if (r.diedAt == null) break;
+      byCause, maxPop: Math.max(prev ? prev.maxPop : 0, ...r.hist.map(h => h.pop || 0)), pop: r.col.pop, crypto: Math.round(r.col.crypto || 0),
+      buildings: Colony.live(r.col).length, ships: G.__built.length - shipsWas + (prev ? prev.ships : 0), routeTrips: r.routeTrips || 0,
+      ok: v ? v.ok : false, why: v ? v.why : null, labor: r.labor,
+      // УЛУЧШЕНИЯ, начатые автостройкой (вопрос пользователя 2026-12-09: «шахты умеет наш бот улучшать?»).
+      ups: ['Шахт', 'Культиватор', 'Ферм', 'Купол', 'Производств'].reduce((m, k) => (m[k] = G.__log.filter(l => !l.sup && new RegExp('Автостройка: улучшение («)?' + k, 'i').test(l.text)).length + ((prev && prev.ups && prev.ups[k]) || 0), m), {}),
+      // ПОЛНАЯ СВОДКА ПО КОЛОНИИ (просьба пользователя 2026-12-09): здания с уровнями, склад, компоненты,
+      // экология, жители и безработные, флот, улучшения.
+      detail: colonyDetail(r, surf, w),
+      farms: Colony.live(r.col).filter(b => b.kind === 'farm').map(b => b.lvl).join(','),
+      subs: Object.entries(r.subStat || {}).map(([key, x]) => {
+        const p2 = x.pops, d1 = p2[p2.length - 1], d0 = p2[p2.length - 2];
+        // АВТОНОМИЯ вахты (критерий инструмента): выросла в колонию, купол заселён, население за
+        // последние сутки не убыло и у базы она ничего не просит (ни на набор, ни маршрутом).
+        const auto = x.grown != null && x.pop > 0 && x.domes > 0 && d1 != null && (d0 == null || d1 >= d0) && !x.need;
+        const notAuto = auto ? null : x.grown == null ? 'не выросла' + (x.why ? ': ' + x.why : '')
+          : !(x.pop > 0) ? 'жителей нет' : !(x.domes > 0) ? 'нет купола'
+          : d0 != null && d1 < d0 ? 'население убывает (' + d0 + ' → ' + d1 + ')' : x.need ? 'просит у базы: ' + x.needWhat : '?';
+        const base = w.st.id + ':' + w.p.index;
+        return { key, born: abs(x.born), grown: abs(x.grown), port: abs(x.port), science: abs(x.science),
+          pop: x.pop, maxPop: x.maxPop, blds: x.blds, auto, notAuto, goal: x.goal, own: x.fleetSubs || 0, order: x.parent === base ? 2 : 3 };
+      }) });
+    if (prev) {   // продолженная жизнь: прежний снос и нехватка энергии не забываются
+      const L = lives[lives.length - 1];
+      if (!L.root && prev.root) L.root = prev.root;
+      L.demolished += prev.demolished || 0; L.noPower = L.noPower || prev.noPower;
+      for (const k in prev.byCause || {}) L.byCause[k] = (L.byCause[k] || 0) + prev.byCause[k];
+    }
+    if (r.diedAt == null) {
+      if (WSAVE) state = { col: r.col, ship: r.ship, ship2: r.ship2 || null, more: r.more || [], subs: r.subs || {}, subStat: r.subStat || {},
+        losses: r.losses, purse: r.col.crypto };
+      break;
+    }
     t0 += Math.max(1, r.diedAt);
   }
-  return lives;
+  for (const L of lives) L.end = END;   // конец прогона — для возраста живых в сводке
+  const alive = lives.find(L => L.died == null);
+  const save = WSAVE ? { t: END, taken: [...taken], lives, alive: alive && state ? { life: alive, state } : null } : null;
+  return { lives, save };
+}
+// Сводка одной колонии к концу прогона — для отчёта «по колониям».
+function colonyDetail(r, surf, w) {
+  const col = r.col, L = Colony.live(col), by = {};
+  for (const b of L) (by[b.kind] = by[b.kind] || []).push(b.lvl);
+  const e = Colony.ecology(col, surf), sum = Colony.summary(col, surf);
+  const stock = {}; for (const k in col.stock) if (col.stock[k] >= 1) stock[k] = Math.round(col.stock[k]);
+  const comp = {}; for (const k in col.comp || {}) if (col.comp[k] >= 1) comp[k] = Math.round(col.comp[k]);
+  return { buildings: by, sites: (col.sites || []).map(x => x.kind + (x.upgrade ? '↑' : '')), stock, comp,
+    tox: e.tox, toxBase: e.base, radiation: e.radiation, pop: col.pop, workers: sum.workers, jobs: sum.jobs,
+    domeCap: Colony.domeRates(col, surf).slots, grow1: +Colony.domeRates(col, surf).grow1.toFixed(2),
+    crypto: Math.round(col.crypto || 0), goal: col.buildGoal || null, upGoal: col.upGoal || null,
+    fleet: [r.ship, r.ship2].concat(r.more || []).filter(Boolean).map(s => (s.design || s.name || '?') + (s.dead ? ' †' : '')),
+    lines: Object.keys(col.lines || {}).length, subs: Object.keys(r.subs || {}).length, hexes: surf.hexes.length,
+    planetType: w.p.type && (w.p.type.key || w.p.type), life: w.p.life, zone: w.st.zone, starType: w.st.type.key };
 }
 if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
-  const lives = worldSlot(arg('slot', 0));
-  if (process.send) process.send(lives, () => process.exit(0)); else { console.log(JSON.stringify(lives, null, 1)); process.exit(0); }
+  const res = worldSlot(arg('slot', 0));
+  if (process.send) process.send(res, () => process.exit(0)); else { console.log(JSON.stringify(res.lives, null, 1)); process.exit(0); }
 } else if (argv.includes('--world')) {
   const N = arg('n', G.NPC_COLONIES);
   const day = t => t == null ? '—' : (t / COL.DAY_TICKS).toFixed(1);
-  console.log('МИР: галактика #' + GSEED + ', ' + N + ' колоний, ' + TICKS + ' тактов (' + day(TICKS) + ' сут), старт «строю сам», путевой лист, '
+  const T_FROM = WLOAD ? JSON.parse(fs.readFileSync(WLOAD, 'utf8')).slots[0].t : 0, T_END = T_FROM + TICKS;
+  console.log('МИР: галактика #' + GSEED + ', ' + N + ' колоний, ' + (WLOAD ? 'продолжение с ' + day(T_FROM) + ' сут до ' + day(T_END) + ' сут' : TICKS + ' тактов (' + day(TICKS) + ' сут)') + ', старт «строю сам», путевой лист, '
     + 'гибель — правилом Npc.dead, погибшая перерождается на другой звезде');
   const { fork } = require('child_process');
   const jobs = [];
@@ -574,8 +671,12 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
     let got = null; ch.on('message', m => { got = m; }); ch.on('exit', c => got ? res(got) : rej(new Error('ячейка ' + i + ' упала, код ' + c)));
   }));
   Promise.all(jobs).then(all => {
-    const lives = all.flat();
-    const STAGES = [['base', 'база'], ['mfarm', 'майн.ферма'], ['prod2', 'произв.2'], ['comps', 'компоненты'], ['port', 'КОСМОДРОМ']];
+    const lives = all.flatMap(x => x.lives);
+    if (WSAVE) {
+      fs.writeFileSync(WSAVE, JSON.stringify({ made: new Date().toISOString().slice(0, 16), gseed: GSEED, seed: arg('seed', 20261209), slots: all.map(x => x.save) }));
+      console.log('СОХРАНЕНО: мир на ' + day(all[0].save.t) + ' сут → ' + path.relative(ROOT, WSAVE) + ' · продолжить: --world --wload --ticks=N');
+    }
+    const STAGES = [['base', 'база'], ['mfarm', 'майн.ферма'], ['prod2', 'произв.2'], ['comps', 'компоненты'], ['port', 'КОСМОДРОМ'], ['science', 'НАУЧ.ЦЕНТР']];
     console.log('\nЖИЗНИ (сутки от начала мира)');
     console.log('яч  планета              звезда  зона гексов  рожд   итог           ' + STAGES.map(x => x[1].padStart(11)).join('') + '  насел  крипта  кораб');
     for (const L of lives) {
@@ -585,7 +686,7 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
         + String(L.died != null ? L.maxPop + '↓' : L.pop).padStart(7) + String(L.crypto).padStart(8) + String(L.ships).padStart(7));
     }
     const dead = lives.filter(L => L.died != null), alive = lives.filter(L => L.died == null);
-    console.log('\nСМЕРТИ: ' + dead.length + ' за ' + day(TICKS) + ' сут (на ' + N + ' ячеек), всего жизней ' + lives.length);
+    console.log('\nСМЕРТИ: ' + dead.length + ' за ' + day(T_END) + ' сут (на ' + N + ' ячеек), всего жизней ' + lives.length);
     const tally = (arr, f) => { const m = {}; for (const x of arr) { const k = f(x); m[k] = (m[k] || 0) + 1; } return Object.entries(m).sort((a, b) => b[1] - a[1]); };
     if (dead.length) {
       console.log('  непосредственная причина (последняя убыль населения):');
@@ -607,9 +708,37 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
       + ' · погибли после космодрома ' + port.filter(L => L.died != null).length);
     console.log('В МИРЕ К КОНЦУ: ' + alive.length + ' живых, в порядке ' + alive.filter(L => L.ok).length
       + (alive.some(L => !L.ok) ? ' (плохо: ' + alive.filter(L => !L.ok).map(L => L.planet + ' — ' + L.why).join('; ') + ')' : ''));
+    // ВАХТЫ (субколонии) — сколько основано, выросли ли в колонии, живут ли сами, основали ли своих.
+    const subsAll = lives.flatMap(L => (L.subs || []).map(x => Object.assign({ life: L }, x)));
+    console.log('\nВАХТЫ: основано ' + subsAll.length + ' (у ' + lives.filter(L => (L.subs || []).length).length + ' жизней из ' + lives.length + ')'
+      + ' · выросли в колонию ' + subsAll.filter(x => x.grown != null).length
+      + ' · живут сами (автономия) ' + subsAll.filter(x => x.auto).length
+      + ' · с космодромом ' + subsAll.filter(x => x.port != null).length + ' · с научным центром ' + subsAll.filter(x => x.science != null).length
+      + ' · 3-го порядка (основаны вахтой) ' + subsAll.filter(x => x.order === 3).length);
+    for (const x of subsAll) console.log('    яч ' + x.life.slot + ' ' + x.life.planet.padEnd(20) + ' → ' + x.key.padEnd(11) + ' порядок ' + x.order
+      + ' · основана ' + day(x.born) + ' · выросла ' + day(x.grown) + ' · жителей ' + x.pop + ' (макс ' + x.maxPop + ') · зданий ' + x.blds
+      + (x.port != null ? ' · космодром ' + day(x.port) : '') + (x.science != null ? ' · науч.центр ' + day(x.science) : '')
+      + (x.auto ? ' · САМА' : ' · не сама: ' + x.notAuto) + (x.goal ? ' · цель стройки: ' + x.goal : '')
+      + (x.own ? ' · своих вахт ' + x.own : '') + (x.life.died != null ? ' · база погибла ' + day(x.life.died) : ''));
+    const sci = lives.filter(L => L.miles.science != null);
+    console.log('НАУЧНЫЙ ЦЕНТР: дошли ' + sci.length + ' из ' + lives.length
+      + (sci.length ? ' · медиана ' + day(sci.map(L => L.miles.science - L.born).sort((a, b) => a - b)[sci.length >> 1]) + ' сут от рождения' : ''));
+    // НАСЕЛЕНИЕ И ПИЩА у живых к концу (за последние полные сутки).
+    {
+      const A = alive.filter(L => L.labor), f1 = (x, d) => x == null ? '—' : x.toFixed(d);
+      console.log('\nНАСЕЛЕНИЕ И ПИЩА (живые к концу, средние за последние сутки): безработных ' + f1(A.reduce((a, L) => a + L.labor.jobless, 0), 0)
+        + ' из ' + A.reduce((a, L) => a + L.labor.pop, 0) + ' жителей · свободная мощность ферм ' + f1(A.reduce((a, L) => a + L.labor.spareSets, 0), 1) + ' наборов за такт');
+      console.log('    яч  планета              жит  безраб  куп.наб/такт  фермы  загрузка  запас пищи  своб. наборов/такт');
+      for (const L of A) console.log('    ' + String(L.slot).padStart(2) + '  ' + L.planet.padEnd(20) + String(L.labor.pop).padStart(4) + f1(L.labor.jobless, 1).padStart(8)
+        + f1(L.labor.meals, 1).padStart(14) + (L.farms || '—').padStart(7) + (L.labor.farmLoad == null ? '—' : Math.round(L.labor.farmLoad * 100) + '%').padStart(10)
+        + (L.labor.foodDays == null ? '—' : f1(L.labor.foodDays, 1) + ' сут').padStart(12) + f1(L.labor.spareSets, 1).padStart(20));
+    }
+    { const U = {}; for (const L of lives) for (const k in L.ups || {}) U[k] = (U[k] || 0) + L.ups[k];
+      console.log('УЛУЧШЕНИЯ АВТОСТРОЙКОЙ (все жизни): шахты ' + ((U['Шахт'] || 0) + (U['Культиватор'] || 0)) + ' · фермы ' + (U['Ферм'] || 0)
+        + ' · купола ' + (U['Купол'] || 0) + ' · производство ' + (U['Производств'] || 0)); }
     const avg = a => a.length ? (a.reduce((x, L) => x + L.hexes, 0) / a.length).toFixed(1) : '—';
     console.log('ГЕКСОВ НА ПЛАНЕТЕ: у погибших в среднем ' + avg(dead) + ', у живых ' + avg(alive) + ', у дошедших до космодрома ' + avg(port));
-    if (argv.includes('--json')) fs.writeFileSync(path.resolve(ROOT, argv.find(x => x.startsWith('--json=')) ? argv.find(x => x.startsWith('--json=')).slice(7) : 'tools/.world.json'), JSON.stringify(lives, null, 1));
+    if (argv.some(x => x === '--json' || x.startsWith('--json='))) fs.writeFileSync(path.resolve(ROOT, argv.find(x => x.startsWith('--json=')) ? argv.find(x => x.startsWith('--json=')).slice(7) : 'tools/.world.json'), JSON.stringify(lives, null, 1));
     process.exit(0);
   }).catch(e => { console.error(e.message); process.exit(1); });
 }

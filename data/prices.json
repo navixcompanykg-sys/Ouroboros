@@ -233,7 +233,24 @@
     "cryo": 50,
     "osmirid": 20
    },
-   "en": 20
+   "en": 20,
+   "maxLvl": 3,
+   "upgrades": {
+    "2": {
+     "tier": 1,
+     "comp": {
+      "struct": 700,
+      "equip": 200
+     }
+    },
+    "3": {
+     "tier": 2,
+     "comp": {
+      "struct": 200,
+      "equip": 30
+     }
+    }
+   }
   },
   "mfarm": {
    "s": 0,
@@ -268,7 +285,24 @@
     "cryo": 30,
     "osmirid": 50
    },
-   "en": 5
+   "en": 5,
+   "maxLvl": 3,
+   "upgrades": {
+    "2": {
+     "tier": 1,
+     "comp": {
+      "struct": 560,
+      "equip": 160
+     }
+    },
+    "3": {
+     "tier": 2,
+     "comp": {
+      "struct": 160,
+      "equip": 24
+     }
+    }
+   }
   },
   "port": {
    "s": 0,

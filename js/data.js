@@ -94,6 +94,12 @@ function compMix(key, tier) {
 // 2 уровня 70 %, 3 уровня 60 %»): чем сложнее передел, тем больше уходит в отходы.
 // Прежнее правило «20 % на каждом переделе» отменено. Массы округляются ДО ЦЕЛЫХ.
 const REDO_KEEP = { 1: 0.8, 2: 0.7, 3: 0.6 };
+// ВЫХОД ПИЩИ НА ФЕРМЕ ПО УРОВНЮ ФЕРМЫ (числа пользователя 2026-12-09): штук пищи с одной сборки на ферме
+// 1 / 2 / 3 уровня. Рецепт всегда 10 единиц (COMPONENTS.food) — растёт ВЫХОД, а не падает состав.
+//   пища 1 ур. (реголит) — 1 / 2 / 3;  пища 2 ур. (биомасса) — 2 / 3 / 4;  пища 3 ур. — 2 / 4 / 6.
+// Масса штуки — по выходу фермы 1 уровня: штука одна на всю игру, а ферма старше делает ту же штуку
+// из меньшего сырья (лучшая агрономия).
+const FARM_FOOD_YIELD = { 1: [1, 2, 3], 2: [2, 3, 4], 3: [2, 4, 6] };
 const COMPONENT_MASS = (() => {
   const m = {};
   const of = k => { const r = RESOURCES.find(x => x.key === k); return r ? r.mass : m[k]; };
@@ -105,7 +111,8 @@ const COMPONENT_MASS = (() => {
   for (const t of [1, 2, 3]) for (const c of COMPONENTS) {
     const pair = c.from[t - 1]; if (!pair) continue;
     const raw = pair.reduce((a, [k, n]) => a + of(k) * n, 0);
-    m[c.key + t] = Math.max(1, Math.round(raw * REDO_KEEP[t] / compOut(c.key, t)));
+    const out = c.key === 'food' ? FARM_FOOD_YIELD[t][0] : compOut(c.key, t);   // пища — по выходу фермы 1 ур.
+    m[c.key + t] = Math.max(1, Math.round(raw * REDO_KEEP[t] / out));
   }
   return m;
 })();

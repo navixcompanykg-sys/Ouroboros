@@ -18,3 +18,7 @@ data/*-[0-9]*.json
 
 # Копии data/prices.json перед записью инструментами — страховка, в историю не нужны
 data/prices.*.bak.json
+
+# Прогоны мира (tools/colony.js --world --wsave/--json) — сохранения и отчёты, пересоздаются прогоном
+tools/.world*.json
+tools/.world*.txt

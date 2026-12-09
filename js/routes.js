@@ -729,7 +729,11 @@ const Routes = (() => {
       if (!(fuelAvail(ship, col, k) >= need)) continue;
       Ship.setFuelKey(ship, k);
       Ship.refuel(ship, col);
-      const T = Ship.tankOf(ship), now = (typeof ship.fuel === 'number' ? ship.fuel : 1) * T.units;
+      // Бака нет (двигатели целиком кормит реактор, Ship.tankOf → null) — топливо на оборот не нужно.
+      // Без этой проверки прогон мира падал, как только такой корабль брал рейс снабжения (2026-12-09).
+      const T = Ship.tankOf(ship);
+      if (!T) return { k, L };
+      const now = (typeof ship.fuel === 'number' ? ship.fuel : 1) * T.units;
       const more = Math.ceil(need - now) - ((ship.cargo || {})[k] || 0);
       if (more > 0) { col.comp[k] -= more; ship.cargo = ship.cargo || {}; ship.cargo[k] = (ship.cargo[k] || 0) + more; }
       return { k, L };
@@ -1012,6 +1016,16 @@ const Routes = (() => {
       const there = env.colony(s.star, s.planet);
       if (there && there.role === 'supply') {
         env.advanceColony(there, s.star, s.planet, T);
+        // ВАХТА НА ОСТАНОВКЕ ДОБЫВАЕТ И ДЛЯ БАЗЫ (решение пользователя 2026-12-09: «и вахты основывать»):
+        // ресурс маршрута, которого базе мало, а вахта его не копает, — в её заказ (want); выросшая вахта
+        // ставит под него шахту (Colony.autoStep, ступень «заказ базы»). Новую вахту на ту же планету не
+        // поставить — колония на планете одна.
+        for (const k of s.keys) if (lineShort(col).includes(k) && !(there.want || []).includes(k)) {
+          there.want = (there.want || []).concat(k);
+          const rec = (col.subs || []).find(x => x.star === s.star && x.planet === s.planet);
+          if (rec) rec.want = (rec.want || []).concat(rec.want && rec.want.includes(k) ? [] : [k]);
+          Colony.note(col, 'Вахта ' + s.name + ' получила заказ базы: ' + rawLabel(k));
+        }
         const want = Colony.subGrant(col, there, Ship.cargoFree(tbl, ship, st), LINE.STOCK_DAYS), gave = {};   // провизия на столько же суток, сколько круг может не ходить
         for (const k of Object.keys(want)) { const q = Ship.load(tbl, ship, col, k, want[k]); if (q > 0) gave[k] = q; }
         L.gave[i] = gave;
@@ -1216,8 +1230,18 @@ const Routes = (() => {
     const a = s => s._a != null ? s._a : (planetAt(env, s.star, s.planet).p.a || 0);
     return stops.sort((x, y) => dist(x.star) - dist(y.star) || a(x) - a(y)).map(s => { const o = Object.assign({}, s); delete o._a; return o; });
   }
+  // ПОДВОЗ МАЛ — РЕСУРС НЕ «ЗАКРЫТ» (решение пользователя 2026-12-09: «космодром есть — можно корабли строить,
+  // чтоб подвозить, если не хватает»). Прежде ресурс считался закрытым, как только его возил хоть один маршрут:
+  // Кииль получал 520 криольда в сутки при нужде 1 417, и второй корабль за криольдом не шёл никогда.
+  // Теперь закрыт только ресурс, чей подвоз всех маршрутов (rate) покрывает сутки нужды (col.lineDay).
+  function lineShort(col) {
+    const rate = k => Object.values(lineOf(col)).reduce((a, x) => a + ((x.rate || {})[k] || 0), 0);
+    const day = col.lineDay || {};
+    return (col.lineNeed || []).filter(k => rate(k) < (day[k] || 0));
+  }
   function lineJob(tbl, ship, col, env, T) {
-    const busy = new Set([].concat(...Object.values(lineOf(col)).map(x => x.keys)));
+    const short = new Set(lineShort(col));
+    const busy = new Set([].concat(...Object.values(lineOf(col)).map(x => x.keys)).filter(k => !short.has(k)));
     const need = (col.lineNeed || []).filter(k => !busy.has(k));
     if (!need.length || !Ship.hasMiner(ship)) return false;
     const stops = lineSort(env, col, lineStops(ship, col, env, need, true));
