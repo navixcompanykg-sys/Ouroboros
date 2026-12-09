@@ -42,6 +42,7 @@
 
   const cam = createViewport(cvs, {
     onTap: handleTap,
+    onHover: (x, y) => hoverTip(x, y),
     // В режиме глобуса перетаскивание ВРАЩАЕТ планету: по горизонтали вокруг оси, по вертикали
     // наклоняет — «как вверх, так и вниз» (слова пользователя). Камера при этом стоит.
     onDrag: (dx, dy) => {
@@ -121,8 +122,12 @@
     side.forEach((list, si) => list.forEach((b, j) => {
       const r = Math.max(10, base * (b.moonOf == null ? 0.2 : 0.11));
       const step = r * 2 + 26;
-      const x0 = g.cx + (si ? -1 : 1) * (Math.min(g.rad, base * 1.1) + r + 18);
-      const x = Math.max(r + 6, Math.min(cam.W - r - 6, x0));
+      // Отступ — от НАСТОЯЩЕГО края шара вместе с ореолом (он идёт до 1,14 радиуса), а не от базового
+      // размера: раньше стояло min(g.rad, base × 1,1), и при приближении шар вырастал втрое, а соседние
+      // тела оставались на месте — планета с луной слипались (замечание пользователя 2026-12-09).
+      const gap = Math.max(26, base * 0.14);
+      const x0 = g.cx + (si ? -1 : 1) * (g.rad * 1.14 + r + gap);
+      const x = Math.max(r + 10, Math.min(cam.W - r - 10, x0));
       const y = g.cy + (j - (list.length - 1) / 2) * step;
       out.push({ b, x, y, r });
     }));
@@ -153,6 +158,33 @@
   function draw() { drawGlobe(); }
 
   // ---------- Ввод ----------
+  // НАВЕДЕНИЕ НА ГЕКС ПОКАЗЫВАЕТ СЫРЬЁ (решение пользователя 2026-12-09: «наведение на гекс должно
+  // показывать ресурсы на нём даже без щелчка по нему»). Своих расчётов нет: гекс под курсором ищется
+  // той же обратной проекцией, что и у щелчка (Globe.hexAt), строки сырья — те же resRows, постройки —
+  // у Colony.hexInfo, как в окне гекса. Подсказка перерисовывается, только когда сменился гекс или
+  // слой, — иначе innerHTML собирался бы на каждое движение мыши.
+  let hoverHex = null, hoverLayer = null;
+  function hoverTip(sx, sy) {
+    const tip = $('tip'); if (!tip) return;
+    const h = Globe.hexAt(sx, sy, surf.hexes, surf.radius, globeView());
+    if (!h || familyAt(sx, sy)) { tip.hidden = true; hoverHex = null; return; }
+    if (h !== hoverHex || layer !== hoverLayer) {
+      hoverHex = h; hoverLayer = layer;
+      const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
+      const bld = col && typeof Colony !== 'undefined' && Colony.hexInfo
+        ? Colony.hexInfo(col, surf, h.q, h.r).map(b => b.name + (b.lvl > 1 ? ' · ур. ' + b.lvl : '')) : [];
+      tip.innerHTML = `<b>${SURFACE_TYPES[h.type].name}</b>` +
+        `<div class="note">Гекс ${h.q}, ${h.r}` + (h.fresh ? ' · пресная вода' : '') +
+        (h.deposits ? ' · месторождение' : '') + ` · пустой породы ${f2(h.waste || 0)} из 100</div>` +
+        resRows(h.res, h.deposits) +
+        (bld.length ? `<div class="note">Постройки: ${bld.join(', ')}</div>` : '');
+    }
+    tip.hidden = false;
+    tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
+    tip.style.top = Math.min(sy + 16, cam.H - tip.offsetHeight - 8) + 'px';
+  }
+  cvs.addEventListener('pointerleave', () => { const t = $('tip'); if (t) { t.hidden = true; hoverHex = null; } });
+
   function handleTap(sx, sy) {
     const fb = familyAt(sx, sy);
     if (fb) { openBody(fb); return; }
@@ -195,7 +227,12 @@
   document.addEventListener('click', e => {
     if (!e.target.closest || !e.target.closest('#layers')) return;
     const b = e.target.closest('.chip'); if (!b) return;
-    layer = b.dataset.l; renderLayers(); renderCard();
+    // СМЕНА СЛОЯ ОКНО ГЕКСА НЕ ОТКРЫВАЕТ (замечание пользователя 2026-12-09: «щелчок по фильтрам
+    // почему-то открывает меню строительства на гексе»). Раньше здесь стоял renderCard(), а он зовёт
+    // PlanetUI.openHex(selected) — и выбранный когда-то гекс всплывал окном на каждый щелчок по слою.
+    // PlanetUI.render() только перерисовывает уже открытое окно, подсвечивая строку нового слоя.
+    layer = b.dataset.l; renderLayers();
+    if (typeof PlanetUI !== 'undefined') PlanetUI.render();
   });
 
   function resRows(res, deposits) {

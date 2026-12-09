@@ -228,6 +228,10 @@ body.planet #scr { position: fixed; inset: 0; display: block; }
 body.planet #maparea { position: absolute; inset: 0; }
 body.planet #view { position: static; width: 100%; height: 100%; display: block; }
 
+/* Подсказка гекса на экране планеты — ПОВЕРХ угловых панелей (у .pnl z-index 5): курсор
+   ходит по всему окну, и у края подсказка пряталась бы под панелью. */
+body.planet #tip { z-index: 6; }
+
 body.planet .pnl {
   position: absolute; z-index: 5; width: 290px; max-width: 42vw;
   max-height: calc(50vh - 34px); overflow-y: auto; overflow-x: hidden;

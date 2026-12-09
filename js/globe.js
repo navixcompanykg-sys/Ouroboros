@@ -39,20 +39,60 @@ const Globe = (() => {
     return L;
   }
 
+  // ТО, ЧТО ЗА ГОРИЗОНТОМ, НЕ РИСУЕТСЯ (2026-12-09). Раньше плита бралась целиком, если ХОТЬ ОДНА её
+  // вершина смотрит на зрителя, — и дальняя сторона шара проецировалась внутрь того же круга поверх
+  // ближней. У луны (12 ячеек) плита шириной в 63°, поэтому там это видно сразу: обратные грани лезли
+  // на лицевые. Теперь плита РЕЖЕТСЯ по кромке диска (z = 0), а разрыв закрывается дугой самой кромки.
+  // После среза плиты лицевой стороны не перекрываются, и порядок рисования больше не важен.
+  // Точка пересечения ребра с плоскостью z = 0: доля t даёт z = 0 точно, остаток кладём на кромку.
+  function cut(a, b) {
+    const t = a.z / (a.z - b.z);
+    const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+    const L = Math.hypot(x, y) || 1;
+    return { x: x / L, y: y / L, z: 0, limb: true };
+  }
+  // Между двумя точками среза идёт не хорда, а дуга кромки — иначе у плиты на краю срезан бок.
+  function arc(pts) {
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      out.push(a);
+      if (!a.limb || !b.limb) continue;
+      const a0 = Math.atan2(a.y, a.x);
+      let d = Math.atan2(b.y, b.x) - a0;
+      while (d > Math.PI) d -= 2 * Math.PI;
+      while (d < -Math.PI) d += 2 * Math.PI;
+      const n = Math.max(1, Math.ceil(Math.abs(d) / 0.18));
+      for (let k = 1; k < n; k++) {
+        const u = a0 + d * k / n;
+        out.push({ x: Math.cos(u), y: Math.sin(u), z: 0 });
+      }
+    }
+    return out;
+  }
+
   // Плита ячейки: её вершины, стянутые к центру на долю PLATE, — между плитами остаётся шов.
   function plate(cell, view) {
-    const pts = [];
-    let front = 0;
+    const vs = [];
+    let front = 0, back = 0;
     for (const v of cell.poly) {
       const m = [cell.p[0] + (v[0] - cell.p[0]) * PLATE,
                  cell.p[1] + (v[1] - cell.p[1]) * PLATE,
                  cell.p[2] + (v[2] - cell.p[2]) * PLATE];
       const L = Math.hypot(m[0], m[1], m[2]) || 1;
       const p = spin([m[0] / L, m[1] / L, m[2] / L], view.yaw, view.pitch);
-      pts.push(p);
-      if (p.z > 0) front++;
+      vs.push(p);
+      p.z >= 0 ? front++ : back++;
     }
-    return front > 0 ? pts : null;
+    if (!front) return null;                       // вся плита за горизонтом
+    if (!back) return vs;                          // вся на виду
+    const kept = [];                               // через горизонт: оставляем ближнюю часть
+    for (let i = 0; i < vs.length; i++) {
+      const a = vs[i], b = vs[(i + 1) % vs.length];
+      if (a.z >= 0) kept.push(a);
+      if ((a.z >= 0) !== (b.z >= 0)) kept.push(cut(a, b));
+    }
+    return kept.length > 2 ? arc(kept) : null;
   }
 
   // Щелчок: от экрана к ближайшей ячейке шара, от неё — к гексу карты.
@@ -102,7 +142,7 @@ const Globe = (() => {
       c.fill();
       // Притенение к краю диска: объём без расчёта освещения по нормали.
       const cen = spin(cell.p, view.yaw, view.pitch);
-      const shade = Math.max(0, 1 - cen.z);
+      const shade = Math.min(1, Math.max(0, 1 - cen.z));   // центр ячейки может уйти за горизонт — предел 1
       if (shade > 0.01) { c.fillStyle = 'rgba(0,0,0,' + (shade * 0.6).toFixed(3) + ')'; c.fill(); }
       c.strokeStyle = 'rgba(130,230,255,' + (0.12 + 0.28 * Math.max(0, cen.z)).toFixed(3) + ')';
       c.lineWidth = Math.max(1, view.rad * 0.005);
