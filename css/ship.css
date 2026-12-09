@@ -2,9 +2,16 @@
    сверху. Правила — docs/Интерфейс.md: три раскладки, а не две; подписи и плотность мельчают с
    шириной; полям во флекс-строке обязателен min-width: 0 (иначе выталкивают соседей, §8.30). */
 
-/* Страница листается, в отличие от карт: по умолчанию html/body стоят на overflow: hidden. */
-html, body.shipmenu { overflow: auto; height: auto; min-height: 100%;
+/* ЭКРАН ВО ВСЮ ВЫСОТУ, КОЛОНКИ ОДИНАКОВЫЕ (решение пользователя 2026-12-09). Страница не листается
+   целиком: шапка и лента действий стоят на месте, а длинный список внутри колонки прокручивается
+   в ней самой — иначе колонки разной длины и «ровно» не получается.
+   `100vh` перед `100dvh` — не дубль, а фолбэк (docs/Интерфейс.md §3): непонятое свойство браузер
+   игнорирует, а dvh пересчитывается, когда на телефоне появляется и исчезает адресная строка.
+   На телефоне всё это снимается — там страница снова одна длинная лента (см. @media ниже). */
+html, body.shipmenu { height: 100%; overflow: hidden;
   -webkit-user-select: auto; user-select: auto; }
+body.shipmenu { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+body.shipmenu .bar, body.shipmenu #sh-acts, body.shipmenu #sh-note { flex: 0 0 auto; }
 
 /* ШАПКА СТРАНИЦЫ. Осторожно: `.bar` в style.css — это ПОЛОСКА ЗАПОЛНЕНИЯ высотой 6 px, а не шапка;
    шапку с тем же именем класса каждая страница переопределяет у себя (так же в css/shipyard.css).
@@ -25,10 +32,15 @@ body.shipmenu #sh-acts input[type=range] { width: 130px; }
 body.shipmenu #sh-note { min-height: 15px; margin: 6px 22px 0; font-size: 12.5px; }
 body.shipmenu #sh-note:empty { min-height: 0; margin-top: 0; }
 
-/* ---------- четыре колонки ---------- */
-body.shipmenu #wrap { display: grid; gap: 10px; padding: 10px; align-items: start;
-  grid-template-columns: 300px minmax(0, 1fr) minmax(0, 300px) minmax(0, 300px); }
-body.shipmenu .panel { padding: 10px 12px; min-width: 0; }
+/* ---------- четыре колонки: равная ширина, равная высота ---------- */
+/* `repeat(4, minmax(0, 1fr))` — именно `minmax(0, 1fr)`, а не `1fr`: у `1fr` минимум auto, и
+   длинное название ресурса или широкий `select` раздули бы свою колонку шире соседних.
+   `grid-template-rows: minmax(0, 1fr)` даёт ряду ровно высоту сетки — без него ряд берётся по
+   самой высокой колонке и остальные стоят короче. */
+body.shipmenu #wrap { flex: 1 1 auto; min-height: 0; display: grid; gap: 10px; padding: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
+/* Колонка — столбик с собственной прокруткой: заголовок остаётся виден, список едет внутри. */
+body.shipmenu .panel { padding: 10px 12px; min-width: 0; min-height: 0; overflow-y: auto; }
 body.shipmenu .ph { color: var(--muted); font-size: 10.5px; text-transform: uppercase;
   letter-spacing: .06em; margin: 12px 0 6px; }
 body.shipmenu .ph:first-child { margin-top: 0; }
@@ -77,6 +89,20 @@ body.shipmenu .cell.built { background: rgba(80,130,220,.16); color: var(--text)
 body.shipmenu .cell.citadel { background: rgba(230,180,90,.18); border-color: rgba(230,180,90,.5); }
 body.shipmenu .cell.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
 body.shipmenu .cell i { font-style: normal; font-size: 10px; opacity: .75; }
+/* ПОЛОСКА ПРОЧНОСТИ ПАЛУБЫ (решение пользователя 2026-12-09): длина — доля от самой крепкой палубы
+   корабля, цвет по той же доле. Пороги цвета — допущение: в таблицах пользователя шкалы цвета нет. */
+body.shipmenu .cell .dur { display: block; width: 72%; height: 4px; margin-top: 3px;
+  border-radius: 2px; background: rgba(255,255,255,.14); overflow: hidden; }
+body.shipmenu .cell .dur i { display: block; height: 100%; opacity: 1; }
+body.shipmenu .cell .dur.ok i { background: #3fb950; }
+body.shipmenu .cell .dur.warn i { background: #d8a33c; }
+body.shipmenu .cell .dur.bad i { background: #e0503c; }
+/* Прочность выбранной палубы строкой под заголовком. */
+body.shipmenu .durline { display: flex; align-items: baseline; gap: 8px; margin: -2px 0 8px;
+  font-size: 12.5px; }
+body.shipmenu .durline span { color: var(--muted); }
+body.shipmenu .durline b { font-variant-numeric: tabular-nums; font-weight: 500; }
+body.shipmenu .durline i { font-style: normal; color: var(--muted); font-size: 11.5px; }
 body.shipmenu .nose { text-align: center; color: var(--muted); font-size: 11px; margin-bottom: 5px; }
 
 /* Оборудование выбранной палубы — под схемой. */
@@ -84,7 +110,7 @@ body.shipmenu .slot { display: flex; gap: 6px; align-items: center; margin-botto
 body.shipmenu .slot > span { flex: 0 0 auto; width: 16px; color: var(--muted); font-size: 12px;
   text-align: right; }
 body.shipmenu .slot select { flex: 1 1 auto; min-width: 0; font-size: 12px; }
-body.shipmenu .slot select.tier { flex: 0 0 auto; width: 128px; }
+body.shipmenu .slot select.tier { flex: 0 1 128px; min-width: 0; }   /* в узкой колонке сжимается вместе с названием */
 body.shipmenu .slot .lock { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 12px; }
 body.shipmenu .slot .x { flex: 0 0 auto; padding: 2px 8px; }
 body.shipmenu .slot .x-gap { flex: 0 0 auto; width: 25px; }   /* место снятого крестика у цитадели */
@@ -97,25 +123,43 @@ body.shipmenu .tr > span { overflow: hidden; text-overflow: ellipsis; white-spac
 body.shipmenu .tr b { font-variant-numeric: tabular-nums; font-weight: 500; }
 body.shipmenu .tr input { width: 100%; min-width: 0; font-size: 12px; padding: 2px 4px; text-align: right; }
 body.shipmenu .tr button { padding: 2px 7px; font-size: 11.5px; white-space: nowrap; }
-/* Список не растёт без края: иначе одна колонка вытягивает страницу на несколько экранов. */
-body.shipmenu .list { max-height: 46vh; overflow-y: auto; }
+/* Край списку больше не нужен: прокручивается вся колонка целиком. */
+body.shipmenu .list { min-width: 0; }
 body.shipmenu .bar-l { height: 6px; background: rgba(255,255,255,.07); border-radius: 3px;
   overflow: hidden; margin: 4px 0 6px; }
 body.shipmenu .bar-l i { display: block; height: 100%;
   background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
 body.shipmenu .bar-l.bad i { background: linear-gradient(90deg, #d8743c, #e0503c); }
 
+/* ТОЧКИ-УКАЗАТЕЛЬ листания. Элемент нужен ТОЛЬКО на телефоне, поэтому базовое `display: none`
+   обязательно (docs/Уроки.md §8.25: иначе обычный div виден везде); включается в @media ниже. */
+body.shipmenu #sh-dots { display: none; }
+
 /* ---------- раскладки (docs/Интерфейс.md §3: три, а не две) ---------- */
-/* Планшет и узкий ПК: четыре колонки не помещаются — складываем в две. */
+/* Планшет и узкий ПК: четыре колонки не помещаются — складываем в две по две. Обе строки
+   одинаковой высоты, каждая колонка по-прежнему прокручивается сама. */
 @media (max-width: 1240px) {
-  body.shipmenu #wrap { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  body.shipmenu #wrap { grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr)); }
 }
-/* Телефон: одна колонка, порядок тот же, что и слева направо на ПК. */
+/* ТЕЛЕФОН: ЧЕТЫРЕ ЭКРАНА, ЛИСТАЮТСЯ ВБОК (решение пользователя 2026-12-09).
+   Каждая колонка — отдельный экран во всю ширину и высоту, прокрутка горизонтальная с прилипанием
+   (scroll-snap, docs/Интерфейс.md §7). Листание — пальцем; точки внизу показывают, где ты и сколько
+   экранов всего, и по ним можно перейти (жест никогда не единственный способ, §6). */
 @media (max-width: 720px) {
-  body.shipmenu #wrap { grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  body.shipmenu #wrap { display: flex; padding: 8px; gap: 8px; overflow-x: auto; overflow-y: hidden;
+    scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; }
+  body.shipmenu #wrap::-webkit-scrollbar { display: none; }
+  body.shipmenu .panel { flex: 0 0 100%; scroll-snap-align: center; scroll-snap-stop: always; }
   body.shipmenu #sh-acts { margin: 8px 8px 0; }
   body.shipmenu #sh-acts .keep { margin-left: 0; width: 100%; }
   body.shipmenu #sh-acts input[type=range] { flex: 1 1 auto; width: auto; }
-  body.shipmenu .list { max-height: none; }   /* на телефоне страница и так одна длинная лента */
   body.shipmenu #f-name { font-size: 16px; }
+  /* Точки: по одной на экран, активная шире — видно и сколько всего, и который открыт. */
+  body.shipmenu #sh-dots { display: flex; flex: 0 0 auto; justify-content: center; gap: 7px;
+    padding: 7px 0 9px; }
+  body.shipmenu #sh-dots button { width: 8px; height: 8px; min-height: 0; padding: 0; border: 0;
+    border-radius: 4px; background: rgba(255,255,255,.22); transition: width .15s, background .15s; }
+  body.shipmenu #sh-dots button.on { width: 20px; background: var(--accent); }
 }

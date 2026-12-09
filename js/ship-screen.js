@@ -73,6 +73,34 @@
     }
   }
 
+  // ---------- ПРОЧНОСТЬ ПАЛУБЫ (решение пользователя 2026-12-09) ----------
+  // Прочность палубы — сумма прочности стоящих на ней модулей. Число берётся у `partDurability`
+  // (ТЗ §7.4.1, десять степеней) — ТОЙ ЖЕ функции, через которую `shipTotals` считает прочность
+  // всего корабля (роль 'dur'): второго расчёта прочности не заводим.
+  // В ВЫСТРЕЛАХ она и задана, поэтому рядом показываем, сколько попаданий палуба держит, — делим
+  // на урон кинетического орудия того же уровня (`damageTotal`, правило боя из components.js).
+  // ПОВРЕЖДЕНИЙ В ИГРЕ ПОКА НЕТ (боя нет, План §0г), поэтому полоска показывает не «сколько
+  // осталось», а насколько палуба крепка ОТНОСИТЕЛЬНО самой крепкой палубы этого корабля —
+  // так сразу видно слабое место. Появится урон — та же полоска покажет остаток.
+  const deckDur = mods => mods.reduce((s, x) =>
+    s + (SHIP_PART[modKey(x)] ? partDurability(modKey(x), modTier(x)) : 0), 0);
+  // Самый частый уровень модулей палубы — по нему и считаем попадания: палуба из модулей 2 уровня
+  // меряется орудием 2 уровня, иначе «держит 40 выстрелов» у любой тяжёлой сборки.
+  function deckTier(mods) {
+    const live = mods.filter(x => SHIP_PART[modKey(x)]);
+    if (!live.length) return 1;
+    const cnt = {};
+    for (const x of live) cnt[modTier(x)] = (cnt[modTier(x)] || 0) + 1;
+    return +Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a] || b - a)[0];
+  }
+  const deckHits = mods => {
+    const t = deckTier(mods), d = typeof damageTotal === 'function' ? damageTotal(tbl, 'gun_kinetic', t) : 0;
+    return d > 0 ? Math.ceil(deckDur(mods) / d) : 0;
+  };
+  // Цвет — ДОПУЩЕНИЕ (в таблицах пользователя шкалы цвета нет): треть и две трети от самой крепкой
+  // палубы корабля. Пороги те же, что у прочих полосок игры: слабое красным, среднее жёлтым.
+  const durTone = share => share < 1 / 3 ? 'bad' : share < 2 / 3 ? 'warn' : 'ok';
+
   // ---------- схема носом вверх ----------
   // Сетка конструктора — 5 рядов (поперёк корпуса) × 7 столбцов (вдоль, больший столбец ближе к носу).
   // Здесь она ПОВЁРНУТА: строка экрана — столбец корпуса от носа к корме, колонка экрана — ряд.
@@ -86,13 +114,19 @@
     let html = '<div class="nose">▲ нос</div>' +
       `<div id="sh-cells" style="grid-template-columns:repeat(${r1 - r0 + 1},1fr);` +
       `max-width:${Math.min(330, (r1 - r0 + 1) * 66)}px">`;
+    // Самая крепкая палуба задаёт шкалу полосок — сравнение идёт внутри одного корабля.
+    const best = Math.max(1, ...d.decks.map(dk => deckDur(ownDeck(dk[0], dk[1]))));
     for (let c = c1; c >= c0; c--) for (let r = r0; r <= r1; r++) {
       const dk = deckAt(d, r, c), sec = deckSector(r, c), key = r + ':' + c;
       if (!dk) { html += '<button class="cell void" disabled></button>'; continue; }
-      const u = deckUse(r, c, ownDeck(r, c));
+      const mods = ownDeck(r, c), u = deckUse(r, c, mods);
+      const dur = deckDur(mods), share = dur / best, hits = deckHits(mods);
       html += `<button class="cell built${sec === CITADEL_SECTOR ? ' citadel' : ''}${key === selDeck ? ' sel' : ''}"` +
-        ` data-r="${r}" data-c="${c}" title="${esc(SECTOR_NAMES[sec])}">` +
-        `${sec === CITADEL_SECTOR ? 'Ц' : sec}<i>${u.used}/${u.cap}</i></button>`;
+        ` data-r="${r}" data-c="${c}" title="${esc(SECTOR_NAMES[sec])} · прочность ${n0(dur)}` +
+        (hits ? ` · держит ${hits} попад. кинетики ${deckTier(mods)} ур.` : '') +
+        ` · слотов ${u.used} из ${u.cap}">` +
+        `${sec === CITADEL_SECTOR ? 'Ц' : sec}<i>${u.used}/${u.cap}</i>` +
+        `<b class="dur ${durTone(share)}"><i style="width:${Math.round(share * 100)}%"></i></b></button>`;
     }
     $('sh-grid').innerHTML = html + '</div>';
     $('sh-grid').querySelectorAll('.cell.built').forEach(b => b.onclick = () => {
@@ -109,7 +143,10 @@
     const mods = ownDeck(r, c), sec = deckSector(r, c), cit = sec === CITADEL_SECTOR;
     const u = deckUse(r, c, mods), engOk = engineOk(d, r, c);
     const live = mods.filter(x => SHIP_PART[modKey(x)]);
-    let html = `<div class="ph">Палуба ${r + 1}·${c + 1} — ${esc(SECTOR_NAMES[sec])} · слотов ${u.used} из ${u.cap}</div>`;
+    const dur = deckDur(mods), hits = deckHits(mods);
+    let html = `<div class="ph">Палуба ${r + 1}·${c + 1} — ${esc(SECTOR_NAMES[sec])} · слотов ${u.used} из ${u.cap}</div>` +
+      `<div class="durline"><span>Прочность палубы</span><b>${n0(dur)}</b>` +
+      (hits ? `<i>держит ${hits} попад. кинетического орудия ${deckTier(mods)} ур.</i>` : '') + '</div>';
     const tierOpts = (key, t) => [1, 2, 3].map(x => {
       const size = partSlotSize(x), fits = size <= u.free + partSlotSize(t);
       return `<option value="${x}"${x === t ? ' selected' : ''}${fits ? '' : ' disabled'}>` +
@@ -360,6 +397,36 @@
     saveShip(); render();
   });
 
+  // ---------- ТОЧКИ ЛИСТАНИЯ (телефон) ----------
+  // На телефоне колонки становятся четырьмя экранами, листаемыми вбок. Жест — не единственный способ
+  // (docs/Интерфейс.md §6): по точке можно перейти щелчком, и по ним же видно, где ты и сколько
+  // экранов всего. На ПК и планшете точки скрыты стилями, а эти обработчики просто ни на что не
+  // влияют — колонки стоят рядом, и прокручивать нечего.
+  const COLS = ['col-who', 'col-ship', 'col-hold', 'col-store'];
+  function buildDots() {
+    const el = $('sh-dots');
+    el.innerHTML = COLS.map((c, i) =>
+      `<button data-col="${i}" aria-label="Экран ${i + 1} из ${COLS.length}"></button>`).join('');
+    el.querySelectorAll('button').forEach(b => b.onclick = () => {
+      const p = document.querySelector('.' + COLS[+b.dataset.col]);
+      if (p) $('wrap').scrollTo({ left: p.offsetLeft - $('wrap').offsetLeft, behavior: 'smooth' });
+    });
+    markDot();
+  }
+  // Активная точка — по тому, какая колонка ближе к середине видимой области.
+  function markDot() {
+    const w = $('wrap'), dots = $('sh-dots').children;
+    if (!dots.length) return;
+    const mid = w.scrollLeft + w.clientWidth / 2;
+    let best = 0, bd = Infinity;
+    COLS.forEach((c, i) => {
+      const p = document.querySelector('.' + c); if (!p) return;
+      const d = Math.abs(p.offsetLeft - w.offsetLeft + p.offsetWidth / 2 - mid);
+      if (d < bd) { bd = d; best = i; }
+    });
+    for (let i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i === best);
+  }
+
   // Ответ на действие держим на экране: иначе «ничего не произошло» и непонятно почему.
   let noteT = 0;
   function note(msg) {
@@ -395,5 +462,10 @@
     Store.load('prices').then(r => { Colony.setPrices(r.data); render(); });
     Ship.ensureStart(ship);
     render();
+    // Точки строим ПОСЛЕ первой отрисовки: до неё колонок на месте ещё нет и мерить нечего
+    // (docs/Уроки.md §8.24 — вызов вёрстки раньше объявлений рушит весь скрипт).
+    buildDots();
+    $('wrap').addEventListener('scroll', markDot, { passive: true });
+    addEventListener('resize', markDot);
   })();
 })();
