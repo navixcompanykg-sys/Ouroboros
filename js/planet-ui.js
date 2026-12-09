@@ -99,10 +99,12 @@ const PlanetUI = (() => {
     $('p-lt').innerHTML = panelPlanet();
     $('p-lb').innerHTML = panelShips();
     $('p-rt').innerHTML = panelColony();
+    $('p-rm').innerHTML = panelBuildings();   // здания — свой блок, не часть сводки колонии
     $('p-rb').innerHTML = panelStock();
     $('vtabs').innerHTML = SECTIONS.map(v => '<button class="vt' + (view === v[0] && sectOpen ? ' on' : '') +
       '" data-view="' + v[0] + '">' + v[1] + '</button>').join('');
     if (PlanetUI.renderLayersHook) PlanetUI.renderLayersHook();   // кнопки слоёв живут в панели планеты
+    stackPanels();                                                // нижние панели — сразу под верхними
     // Раздел — поверх карты, открывается кнопкой снизу.
     $('sect-wrap').hidden = !sectOpen;
     if (sectOpen) {
@@ -129,6 +131,25 @@ const PlanetUI = (() => {
   // Строка «название — значение» внутри одной сетки .kv (у planet-ui есть свой kv, он оборачивает
   // каждую пару в свой блок — здесь это дало бы вложенные сетки).
   const row = (k, v) => '<span>' + k + '</span><b>' + v + '</b>';
+  // Температура, гравитация и атмосфера — числом, словом и цветом пригодности.
+  // Множители (× 0,82 и т. п.) — те же, что множат рост купола: цифра объясняет цвет.
+  function envRows(p, env) {
+    const H = typeof Habitat !== 'undefined' ? Habitat : null;
+    if (!H || !H.status) return row('Температура', Math.round(env.tempK || 0) + ' K');
+    const s = H.status(p, ctxRef.gstar);
+    const paint = (tone, text) => '<b style="color:' + H.COLORS[tone] + '">' + text + '</b>';
+    const f = x => x.toFixed(2).replace('.', ',');
+    // Множитель показываем, только когда он что-то значит: «×0,98» в узкой панели переносит строку
+    // ради числа, которое ни на что не влияет.
+    const mul = k => k <= 0 ? ' · смертельно' : k >= 0.95 ? '' : ' · ×' + f(k);
+    if (!s.solid) return row('Поверхность', paint('bad', 'твёрдой нет'));
+    const K = Math.round(s.env.tempK), t = H.tempTone(K, s.k.temp);
+    const gs = p.gSurf || 0;
+    return row('Температура', paint(t, K + ' K · ' + H.tempName[t] + mul(s.k.temp))) +
+      row('Гравитация', paint(H.gravTone(gs), f(gs / 9.81) + ' g · ' + gs.toFixed(1).replace('.', ',') + ' м/с²')) +
+      row('Атмосфера', paint(H.tone(s.k.press),
+        (s.env.pressure > 0 ? 'есть · ' + s.env.pressure + ' / 100' : 'нет') + mul(s.k.press)));
+  }
   function panelPlanet() {
     const p = ctxRef.planet, T = PLANET_TYPES[p.type];
     const env = ctxRef.surf.env || {};
@@ -138,7 +159,12 @@ const PlanetUI = (() => {
       '<div class="kv">' +
       row('Тип', big ? FIELD_NAMES[p.origin] : moon ? p.kindName : T.name + (p.moons && p.moons.length ? ' · лун ' + p.moons.length : '')) +
       row('Размер', ctxRef.surf.hexes.length + ' гексов') +
-      row('Температура', Math.round(env.tempK || 0) + ' K') +
+      // УСЛОВИЯ С ЦВЕТОМ ПРИГОДНОСТИ (просьба пользователя 2026-12-09: «не хватает гравитации и
+      // атмосферы с индикацией пригодности, и у температуры — как сделано при обзоре планеты в окне
+      // системы»). Цвет и множители берутся у Habitat — тем же кодом, что красит карточку системы и
+      // считает рост купола; своих порогов здесь нет. Исключение — гравитация: в модели расы её нет,
+      // и её цвет помечен в colony.js как допущение (на расчёт колонии он не влияет).
+      envRows(p, env) +
       row('Жизнь', LIFE_STATES[p.life].name) +
       '</div>' +
       // БАЛАНС ИГРОКА (просьба пользователя 2026-12-09). Кошелёк ОБЩИЙ на все колонии (ТЗ §8.31),
@@ -165,7 +191,7 @@ const PlanetUI = (() => {
       const st = Ship.stats(tbl, s);
       const cargo = st.capacity > 0 ? Math.min(1, Ship.cargoUsed(s) / st.capacity) : 0;
       const fuel = typeof s.fuel === 'number' ? s.fuel : 1;
-      const cls = (shipDesign(s) ? shipClass(shipDesign(s).decks.length).name : '—');
+      const cls = shipDesign(s) ? shipClassName(shipDesign(s)) : '—';
       return '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '">' +
         '<span class="dot" style="background:' + (s.npc ? '#f0883e' : '#3fb950') + '" title="' +
         (s.npc ? 'чужой' : 'ваш') + '"></span>' +
@@ -178,6 +204,24 @@ const PlanetUI = (() => {
   }
   const gauge = (v, color, title) => '<span title="' + title + '"><i style="width:' +
     Math.round(Math.max(0, Math.min(1, v)) * 100) + '%;background:' + color + '"></i></span>';
+
+  // НИЖНЯЯ ПАНЕЛЬ БОРТА — СРАЗУ ПОД ВЕРХНЕЙ (решение пользователя 2026-12-09: «чтоб пустоты между
+  // боковыми контейнерами не было, только пространство разграничения»). Высота верхней панели
+  // зависит от содержимого — перечня ресурсов слева и списка зданий справа, — поэтому положение
+  // нижней считается ПОСЛЕ отрисовки, а не задаётся в стилях. Низ прибит в CSS (bottom), так что
+  // панель растягивается ровно на остаток борта.
+  const GAP = 10;
+  function stackPanels() {
+    // Борт — ЦЕПОЧКА панелей сверху вниз: каждая следующая встаёт под предыдущей.
+    for (const col of [['p-lt', 'p-lb'], ['p-rt', 'p-rm', 'p-rb']]) {
+      let y = null;
+      for (const id of col) {
+        const E = $(id); if (!E) continue;
+        if (y != null) { E.style.top = y + 'px'; E.style.height = 'auto'; }
+        y = E.offsetTop + E.offsetHeight + GAP;
+      }
+    }
+  }
 
   function panelColony() {
     if (!col) return '<div class="ph">Колония</div><div class="note">Колонии здесь нет.</div>';
@@ -198,15 +242,38 @@ const PlanetUI = (() => {
       '</div>';
   }
 
+  // ПЕРЕЧЕНЬ ВСЕХ ЗДАНИЙ ПЛАНЕТЫ, ВКЛЮЧАЯ НУЛЕВЫЕ (решение пользователя 2026-12-09: «перечень всех
+  // зданий на планете, и даже если их ноль, пиши ноль»). Нулевая строка приглушена: список полный,
+  // но глаз цепляется за то, что построено. Рядом с числом — уровни, если здание улучшено.
+  // Своих списков не заводим: здания берутся из COL_BUILDINGS, живые — у Colony.live.
+  function panelBuildings() {
+    if (!col) return '<div class="ph">Здания на планете</div><div class="note">Колонии здесь нет.</div>';
+    const live = Colony.live(col);
+    return '<div class="ph">Здания на планете</div><div class="wh bl-list">' +
+      COL_BUILDINGS.map(B => {
+        const mine = live.filter(b => b.kind === B.key);
+        const lv = [...new Set(mine.map(b => b.lvl || 1))].sort().join('/');
+        return '<span' + (mine.length ? '' : ' class="zero"') + '>' + B.name + '</span>' +
+          '<span class="v">' + mine.length + '</span>' +
+          '<span class="' + (mine.length ? 'ok' : 'zero') + '">' +
+          (mine.length && lv !== '1' ? 'ур. ' + lv : '·') + '</span>';
+      }).join('') + '</div>';
+  }
+
   // Склад: сперва сырьё, потом компоненты по уровням A/B/C; рядом — сколько не хватает на содержание.
   function panelStock() {
     if (!col) return '<div class="ph">Склад</div><div class="note">Колонии здесь нет.</div>';
     const G = Colony.upkeepGap(col);
     let out = '<div class="ph">Склад</div><div class="wh">';
+    // ВЕСЬ ПЕРЕЧЕНЬ СЫРЬЯ, ДАЖЕ НУЛЕВОЙ (решение пользователя 2026-12-09: «склад должен показывать
+    // весь список ресурсов, даже если их всех сейчас 0»): видно не только что есть, но и чего нет,
+    // и строки не прыгают при каждой добыче. Старое сырьё (RESOURCES_OLD, экономика ещё переводится)
+    // показываем по-прежнему только когда оно есть, иначе список вдвое длиннее из одних нулей.
     for (const r of RAW_ALL) {
       const have = col.stock[r.key] || 0, gap = G.gapRaw[r.key] || 0;
-      if (!have && !gap && !G.needRaw[r.key]) continue;
-      out += '<span>' + r.name + '</span><span class="v">' + n0(Math.round(have)) + '</span>' +
+      const core = RESOURCES.some(x => x.key === r.key);
+      if (!core && !have && !gap && !G.needRaw[r.key]) continue;
+      out += '<span' + (have ? '' : ' class="zero"') + '>' + r.name + '</span><span class="v">' + n0(Math.round(have)) + '</span>' +
         '<span class="' + (gap > 0 ? 'need' : 'ok') + '">' + (gap > 0 ? '−' + n0(Math.ceil(gap)) : '·') + '</span>';
     }
     out += '</div><div class="ph" style="margin-top:8px">Компоненты (1/2/3 ур.)</div><div class="wh">';
@@ -332,7 +399,7 @@ const PlanetUI = (() => {
     // МЕНЮ КОРАБЛЯ — ОТДЕЛЬНАЯ СТРАНИЦА (План §0д): сборка, имя, флот, перегрузка и заправка там.
     // Здесь остаётся то, ради чего раздел и нужен на карте: съём добычи с выбранного гекса.
     const menu = '<div class="actions"><button data-act="shipmenu" class="primary">Меню корабля</button></div>';
-    return '<h4>' + shipName(ship) + '<span class="tag">' + (st.cls ? st.cls.name : '') + '</span></h4>' + menu +
+    return '<h4>' + shipName(ship) + '<span class="tag">' + (st.clsName || (st.cls ? st.cls.name : '')) + '</span></h4>' + menu +
       '<div class="sub">' + (here ? 'Корабль ' + (lowOrbit ? 'на низкой орбите' : 'на поверхности') : 'Корабль в другом месте') +
       ' · экипаж ' + Ship.crew(ship) + ' (' + (ship.pax || 0) + ' пассажиров), ест ' + Ship.crew(ship) + ' пищи за такт</div>' +
       kv('Трюм', n0(used) + ' / ' + n0(st.capacity)) + bar(used / st.capacity) +

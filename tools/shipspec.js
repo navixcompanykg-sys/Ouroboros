@@ -119,7 +119,7 @@ for (const extra of ['colonist', 'miner', 'cargo']) {
 console.log('\n8. СТАРТОВЫЙ КОРАБЛЬ И ЭТАЛОН КАЛИБРОВКИ');
 const show = d => {
   const st = G.shipStats(d), mods = G.designPlaced(d);
-  console.log('   ' + pad(d.name, 22) + st.cls.name + ', палуб ' + st.decks +
+  console.log('   ' + pad(d.name, 22) + (st.clsName || st.cls.name) + ', палуб ' + st.decks +
     ', слотов ' + st.used + ' из ' + st.slots + ', масса ' + f(st.mass) + ' т');
   console.log('      ' + mods.map(m => G.modName(G.modId(m.key, m.tier))).join(', '));
   console.log('      топливо ' + st.fuelName + ', ускорение ' + st.accel.toFixed(2) +

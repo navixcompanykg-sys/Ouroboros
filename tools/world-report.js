@@ -14,7 +14,7 @@ const RES = vm.runInContext('RESOURCES', ctx), COMPS = vm.runInContext('COMPONEN
 const DAY = 144, day = t => t == null ? '—' : (t / DAY).toFixed(1);
 const rawName = k => (RES.find(r => r.key === k) || {}).name || k;
 const compName = k => { const c = COMPS.find(x => x.key === k.replace(/\d$/, '')); return c ? c.name + ' ' + k.slice(-1) + ' ур.' : k; };
-const BNAME = { mine_s: 'Шахта наземная', mine_c: 'Шахта подводная', mine_e: 'Культиватор подводный', mine_b: 'Культиватор',
+const BNAME = { mine_s: 'Шахта наземная', mine_c: 'Шахта подводная', mine_e: 'Культиватор подводный', mine_b: 'Культиватор наземный',
   gen: 'Генератор', prod: 'Производство', farm: 'Ферма', mfarm: 'Майнинг-ферма', dome: 'Купол', port: 'Космодром',
   science: 'Научный центр', eco: 'Очистные', station: 'Станция', terraform: 'Терраформирование' };
 const STAGES = [['base', 'база'], ['mfarm', 'майнинг-ферма'], ['prod2', 'производство 2 ур.'], ['comps', 'компоненты космодрома'], ['port', 'космодром'], ['science', 'научный центр']];

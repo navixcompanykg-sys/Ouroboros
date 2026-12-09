@@ -26,6 +26,29 @@ const SHIP_CLASSES = [
   { decks: 60, name: 'Станция / Ковчег' },
 ];
 const shipClass = n => SHIP_CLASSES.find(c => c.decks >= Math.max(1, n)) || SHIP_CLASSES[SHIP_CLASSES.length - 1];
+// ВОЕННЫЙ ИЛИ ГРАЖДАНСКИЙ — ПО ЗАНЯТЫМ СЛОТАМ (решение пользователя 2026-12-09): «выбор зависит от
+// числа орудий по отношению к числу модулей грузовых и колониальных… раз гражданских секций палуб
+// больше занято, значит баржа». До этого показывали ОБА имени через косую черту — просто потому,
+// что выбор не делался.
+// Считаем СЛОТЫ, а не модули: модуль 3 уровня занимает вчетверо больше места, чем модуль 1 уровня,
+// и «две пушки против двух трюмов» — это не одно и то же.
+// Ничья и корабль, у которого нет ни того ни другого (разведчик, шахтёр), — ГРАЖДАНСКИЙ: военным
+// корабль делает оружие, а не его отсутствие.
+const CIVIL_PARTS = ['cargo', 'colonist'];
+function shipKind(design) {
+  let mil = 0, civ = 0;
+  for (const m of designPlaced(design)) {
+    if ((SHIP_PART[m.key] || {}).group === 'guns') mil += m.size;
+    else if (CIVIL_PARTS.includes(m.key)) civ += m.size;
+  }
+  return mil > civ ? 'mil' : 'civ';
+}
+// Имя класса — ОДНО слово. В таблице они парой «военное / гражданское», выбор делает shipKind.
+const classWords = cls => String((cls || {}).name || '').split('/').map(s => s.trim());
+function shipClassName(design) {
+  const w = classWords(shipClass((design.decks || []).length));
+  return shipKind(design) === 'mil' ? w[0] : (w[1] || w[0]);
+}
 // Слотов у палубы: цитадель шире прочих (CITADEL_SLOTS/DECK_SLOTS в data.js).
 const deckSlots = (r, c) => deckSector(r, c) === CITADEL_SECTOR ? CITADEL_SLOTS : DECK_SLOTS;
 const designSlots = d => d.decks.reduce((s, dk) => s + deckSlots(dk[0], dk[1]), 0);
@@ -323,7 +346,7 @@ function shipStatsFromParts(tbl, d, fuelKey) {
   const burnTime = burnPerCycle > 0 ? tankUnits / burnPerCycle * ENERGY_CYCLE : Infinity;
   const accel = st.accel;
   return {
-    cls: st.cls, decks: st.decks, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
+    cls: st.cls, clsName: st.clsName || shipClassName(d), decks: st.decks, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
     mass: st.mass, durability: st.durability, energyGen: reactor, energyPassive: st.energyPassive,
     energyDemand: st.energyDrive, energyCombat: st.energyCombat,
     reactor, supply: st.energySupply, ratio: st.energyRatio, thrust: st.thrust, accel,
@@ -368,7 +391,7 @@ function shipStatsBuiltin(d, fuelKey) {
   const burnTime = burnPerCycle > 0 ? fuelUnits / burnPerCycle * ENERGY_CYCLE : Infinity; // с полной тяги
   const dv = accel > 0 ? burnTime * accel : 0;
   return {
-    cls, decks: d.decks.length, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
+    cls, clsName: shipClassName(d), decks: d.decks.length, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
     mass, durability: dur, energyGen: gen, energyPassive: passive, energyDemand: demand, energyCombat: combat,
     reactor, supply, ratio, thrust, accel, fuelKey, fuelName: F.name, fuelUnits, burnPerCycle, burnIdle, burnTime, dv,
     // сколько Δv «стоит» секунда дрейфа: единица топлива = accel / burnPerCycle Δv

@@ -48,7 +48,7 @@
     $('lib-list').innerHTML = list.map((d, i) => {
       const st = shipStats(d);
       return `<button class="li${i === cur ? ' sel' : ''}" data-i="${i}"><b>${d.name === mine ? '★ ' : ''}${esc(d.name)}</b>` +
-        `<span>${st.cls.name} · ${st.decks} пал. · ${fmtN(st.mass)} т · система ${fmtT(travelTime(st.accel, 2 * SYSTEM_RADIUS))}</span></button>`;
+        `<span>${st.clsName || st.cls.name} · ${st.decks} пал. · ${fmtN(st.mass)} т · система ${fmtT(travelTime(st.accel, 2 * SYSTEM_RADIUS))}</span></button>`;
     }).join('');
   }
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -171,7 +171,7 @@
     // Ускорение в настоящих м/с²: 1 мировая ед./с² = 11,4 км/с за секунду игры (≈ 1,52 сут) ≈ 0,0865 м/с².
     const ms2 = st.accel * KMS_PER_UNIT * 1000 / (365.25 * 86400 / 240), g = ms2 / 9.81;
     const rows = [
-      ['Класс', st.cls.name],
+      ['Класс', st.clsName || st.cls.name],
       ['Палуб / слотов / модулей', `${st.decks} / ${st.used} из ${st.slots} / ${st.modules}`],
       ['Масса', `${fmtN(st.mass)} т`],
       ['Корпус', `${st.decks} × ${fmtN(deckMass())} т = ${fmtN(st.decks * deckMass())} т · ${(st.decks * deckPrice()).toLocaleString('ru-RU')} токенов`],

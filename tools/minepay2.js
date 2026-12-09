@@ -38,7 +38,7 @@ const SOLID = ['regolith', 'cryo', 'osmirid', 'rhodium'];
 const MINES = {
   mine_s: { sea: false, keys: SOLID, name: 'Шахта наземная' },
   mine_c: { sea: true,  keys: SOLID, name: 'Шахта подводная' },
-  mine_b: { sea: false, keys: ['biomass', 'hydrogen', 'water'], name: 'Культиватор' },
+  mine_b: { sea: false, keys: ['biomass', 'hydrogen', 'water'], name: 'Культиватор наземный' },
   mine_e: { sea: true,  keys: ['water', 'hydrogen', 'biomass'], name: 'Культиватор подводный' },
 };
 const isSea = h => h.type === 'water' || h.type === 'hsea';

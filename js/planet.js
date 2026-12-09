@@ -39,6 +39,31 @@
   // ПЛОСКОЙ КАРТЫ БОЛЬШЕ НЕТ (решение пользователя 2026-12-09): поверхность — ячейки шара.
   const mode = 'globe';
   const spin = { yaw: 0, pitch: 0.35 };          // поворот вокруг оси и наклон к зрителю
+  // ПЛАВНЫЙ ДОВОРОТ К ГЕКСУ (кнопка «свободный гекс» в перечне ресурсов). Объявлено здесь, рядом с
+  // самим поворотом, а не у кнопок: инициализация, дёргающая вёрстку и состояние, не должна стоять
+  // выше объявлений (docs/Уроки.md §8.24 — из-за этого однажды падал весь рендер).
+  let spinTween = null;
+  // Куда повернуть шар, чтобы ячейка смотрела на зрителя: после поворота её вектор должен стать
+  // (0, 0, 1). Из формул Globe.spin это даёт ровно yaw = atan2(x, z) и pitch = atan2(y, √(x²+z²)).
+  function faceHex(h) {
+    const L = Globe.sphereOf(surf.hexes, surf.radius);
+    const cell = L && L.first.get(h); if (!cell) return;
+    const p = cell.p, hxz = Math.hypot(p[0], p[2]);
+    const yaw = Math.atan2(p[0], p[2]);
+    const pitch = Globe.clampPitch(Math.atan2(p[1], hxz));   // за полюс не заваливаемся
+    let d = yaw - spin.yaw;                                   // поворачиваем короткой стороной
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    spinTween = { y0: spin.yaw, p0: spin.pitch, dy: d, dp: pitch - spin.pitch, t0: performance.now(), ms: 450 };
+  }
+  function stepSpin(now) {
+    if (!spinTween) return;
+    const k = Math.min(1, (now - spinTween.t0) / spinTween.ms);
+    const e = k < 0.5 ? 2 * k * k : 1 - 2 * (1 - k) * (1 - k);   // плавный разгон и торможение
+    spin.yaw = spinTween.y0 + spinTween.dy * e;
+    spin.pitch = spinTween.p0 + spinTween.dp * e;
+    if (k >= 1) spinTween = null;
+  }
 
   const cam = createViewport(cvs, {
     onTap: handleTap,
@@ -47,6 +72,7 @@
     // наклоняет — «как вверх, так и вниз» (слова пользователя). Камера при этом стоит.
     onDrag: (dx, dy) => {
       if (mode !== 'globe') return false;
+      spinTween = null;                       // рука игрока отменяет начатый доворот
       spin.yaw -= dx / Math.max(60, globeView().rad);
       spin.pitch = Globe.clampPitch(spin.pitch + dy / Math.max(60, globeView().rad));
       return true;
@@ -214,19 +240,58 @@
     $('h-bh').hidden = !gstar.bh;
     if (gstar.bh) $('h-bh').textContent = `Донор чёрной дыры · индекс ${String(gstar.bh.index).replace('.', ',')} — мир нестабилен`;
   }
-  function renderLayers() {
-    const present = RESOURCES.filter(r => surf.hexes.some(h => h.res[r.key]));
-    // Кнопки слоёв живут ВНУТРИ панели планеты, а её рисует planet-ui — при первом вызове
-    // контейнера может ещё не быть.
-    const box = $('layers'); if (!box) return;
-    box.innerHTML =
-      `<button class="chip${layer === 'terrain' ? ' on' : ''}" data-l="terrain">Местность</button>` +
-      present.map(r => `<button class="chip${layer === r.key ? ' on' : ''}" data-l="${r.key}">${r.name}</button>`).join('');
+  // ---------- ПЕРЕЧЕНЬ РЕСУРСОВ ПЛАНЕТЫ (решение пользователя 2026-12-09) ----------
+  // Вместо кнопок-фильтров — СПИСОК всех восьми ресурсов (даже нулевых: видно и чего на планете нет),
+  // у каждого — сколько его на планете и кнопка «лучший свободный гекс». Щелчок по названию
+  // по-прежнему красит шар по этому ресурсу, то есть прежний фильтр никуда не делся.
+  //
+  // СВОБОДНЫЙ ГЕКС — ТОТ, ГДЕ ВСТАНЕТ ШАХТА (слова пользователя). Проверку места даёт
+  // Colony.hexSpot — ТА ЖЕ функция, которой проверяет себя обычная стройка (canBuild зовёт её):
+  // секции гекса, уже стоящая такая же шахта, местность и есть ли что ей тут брать. Денег и сырья
+  // в проверке нет нарочно: вопрос «куда встанет», а не «на что хватает».
+  //
+  // Повторный щелчок по той же кнопке показывает следующий по добыче гекс, и так по кругу; щелчок
+  // по другой кнопке счёт сбрасывает.
+  const jump = { key: null, idx: 0 };
+  const resSum = key => surf.hexes.reduce((a, h) => a + (h.res[key] || 0), 0);
+  // Какие шахты берут этот ресурс на этом гексе (пусто — не та местность). Таблица шахт одна,
+  // COL_MINES/mineKeys из colony.js.
+  const minesFor = (key, h) => typeof COL_MINES === 'undefined' ? []
+    : Object.keys(COL_MINES).filter(m => mineKeys(m, h).includes(key));
+  function freeHexes(key) {
+    const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
+    return surf.hexes
+      .filter(h => (h.res[key] || 0) > 0)
+      .filter(h => minesFor(key, h).some(m => !col || !Colony.hexSpot(col, m, h)))
+      .sort((a, b) => (b.res[key] || 0) - (a.res[key] || 0));
   }
-  // Слушаем на документе: контейнер слоёв пересоздаётся вместе с панелью планеты.
+  function renderLayers() {
+    // Список живёт ВНУТРИ панели планеты, а её рисует planet-ui — при первом вызове контейнера
+    // может ещё не быть.
+    const box = $('layers'); if (!box) return;
+    // ОДНА КНОПКА НА РЕСУРС (решение пользователя 2026-12-09: «сама надпись „водород 168“ является
+    // кнопкой», отдельной кнопки со числом свободных гексов не надо). Кнопка делает сразу две вещи:
+    // красит шар по этому ресурсу и доворачивает планету к лучшему свободному гексу; ещё раз — к
+    // следующему. Сколько их всего, видно в подсказке и на самой кнопке, когда ресурс выбран.
+    box.innerHTML =
+      `<button class="chip wide${layer === 'terrain' ? ' on' : ''}" data-l="terrain">Местность</button>` +
+      '<div class="rlist">' + RESOURCES.map(r => {
+        const sum = resSum(r.key), free = sum > 0 ? freeHexes(r.key) : [];
+        const here = jump.key === r.key && free.length;
+        const tip = sum <= 0 ? 'На этой планете его нет'
+          : free.length ? `Свободных гексов ${free.length}: показать лучший, ещё раз — следующий`
+          : 'Есть на планете, но поставить шахту негде';
+        return `<button class="chip rl${layer === r.key ? ' on' : ''}${sum > 0 ? '' : ' zero'}" ` +
+          `data-j="${r.key}" title="${tip}"><span>${r.name}</span>` +
+          `<i>${here ? (jump.idx + 1) + '/' + free.length : sum > 0 ? f2(sum) : 'нет'}</i></button>`;
+      }).join('') + '</div>';
+  }
+  // Слушаем на документе: контейнер списка пересоздаётся вместе с панелью планеты.
   document.addEventListener('click', e => {
     if (!e.target.closest || !e.target.closest('#layers')) return;
-    const b = e.target.closest('.chip'); if (!b) return;
+    const j = e.target.closest('[data-j]');
+    if (j) { jumpTo(j.dataset.j); return; }        // кнопка ресурса: слой + доворот к гексу
+    const b = e.target.closest('.chip'); if (!b || !b.dataset.l) return;
     // СМЕНА СЛОЯ ОКНО ГЕКСА НЕ ОТКРЫВАЕТ (замечание пользователя 2026-12-09: «щелчок по фильтрам
     // почему-то открывает меню строительства на гексе»). Раньше здесь стоял renderCard(), а он зовёт
     // PlanetUI.openHex(selected) — и выбранный когда-то гекс всплывал окном на каждый щелчок по слою.
@@ -234,6 +299,19 @@
     layer = b.dataset.l; renderLayers();
     if (typeof PlanetUI !== 'undefined') PlanetUI.render();
   });
+  // Повернуть шар так, чтобы нужный гекс смотрел на зрителя, и выделить его.
+  function jumpTo(key) {
+    const free = freeHexes(key);
+    // Ресурса нет или шахту ставить негде — слой всё равно переключаем: карту посмотреть можно всегда.
+    if (!free.length) { layer = key; jump.key = null; renderLayers();
+      if (typeof PlanetUI !== 'undefined') PlanetUI.render(); return; }
+    if (jump.key !== key) { jump.key = key; jump.idx = 0; } else jump.idx = (jump.idx + 1) % free.length;
+    const h = free[jump.idx];
+    layer = key; selected = h;
+    faceHex(h);
+    renderLayers();
+    if (typeof PlanetUI !== 'undefined') PlanetUI.render();
+  }
 
   function resRows(res, deposits) {
     const rows = RESOURCES.filter(r => res[r.key]).sort((a, b) => res[b.key] - res[a.key]);
@@ -310,5 +388,6 @@
     } });
 
   renderHud(); renderLayers(); renderCard();
-  (function frame() { draw(); requestAnimationFrame(frame); })();
+  // Доворот к гексу идёт в общем кадре — отдельного таймера не заводим.
+  (function frame(now) { stepSpin(now || performance.now()); draw(); requestAnimationFrame(frame); })();
 })();

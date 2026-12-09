@@ -195,7 +195,7 @@
     name.placeholder = ship.design + ' #' + ship.id;
     $('sh-title').textContent = shipName(ship);
     document.title = 'Уроборос · ' + shipName(ship);
-    $('sh-cls').textContent = (st.cls ? st.cls.name : shipClass(d.decks.length).name) + ' · чертёж «' + d.name + '»'
+    $('sh-cls').textContent = (st.clsName || shipClassName(d)) + ' · чертёж «' + d.name + '»'
       + (shipRole(ship) ? ' · ' + ROLE_NAME[shipRole(ship)] : '');
     // Флоты — просто имена: корабль числится в том, что записан у него (ship.fleet).
     const all = [...new Set(World.fleet().map(s => s.fleet).filter(Boolean))].sort();
@@ -249,7 +249,7 @@
   // ПОЛЕ КОЛИЧЕСТВА ИЩЕТСЯ В СВОЁМ СТОЛБЦЕ: один и тот же ресурс лежит и в трюме, и на складе, и
   // поиск по всему документу брал бы чужое поле (вода на складе читалась из трюма).
   const moveRow = (side, key, qty, act, label, dis) =>
-    `<div class="tr"><span>${esc(resName(key))}</span><b>${n0(qty)}</b>` +
+    `<div class="tr${qty > 0.5 ? '' : ' zero'}"><span>${esc(resName(key))}</span><b>${n0(qty)}</b>` +
     `<input type="number" min="0" step="1" value="${Math.floor(qty)}" data-q="${side}:${esc(key)}">` +
     `<button data-${act}="${esc(key)}" ${dis ? 'disabled' : ''}>${label}</button></div>`;
   const amount = (side, key, have) => {
@@ -259,14 +259,22 @@
   };
   const bar = (f, bad) => `<div class="bar-l${bad ? ' bad' : ''}"><i style="width:${Math.max(0, Math.min(1, f)) * 100}%"></i></div>`;
 
+  // СКЛАД ПОКАЗЫВАЕТ ВЕСЬ ПЕРЕЧЕНЬ СЫРЬЯ, ДАЖЕ НУЛЕВОЙ (решение пользователя 2026-12-09): видно не
+  // только что есть, но и чего нет, и список не прыгает при каждой перегрузке. Компоненты и пища —
+  // только когда они есть: их видов втрое больше сырья, нулями они залили бы колонку.
+  const rawRows = have => RESOURCES.map(r => [r.key, have(r.key) || 0])
+    .sort((a, b) => b[1] - a[1]);
   function renderHold() {
     const st = Ship.stats(tbl, ship), used = Ship.cargoUsed(ship);
-    const hold = Object.entries(ship.cargo || {}).filter(e => e[1] > 0.5).sort((a, b) => b[1] - a[1]);
+    const cargo = ship.cargo || {};
+    const extra = Object.entries(cargo)
+      .filter(e => e[1] > 0.5 && !RESOURCES.some(r => r.key === e[0]))
+      .sort((a, b) => b[1] - a[1]);
+    const rows = rawRows(k => cargo[k]).concat(extra);
     let html = `<div class="sub">${n0(used)} / ${n0(st.capacity)} объёма · ${n0(Ship.cargoMass(ship))} т</div>` +
       bar(used / Math.max(1, st.capacity), Ship.cargoFree(tbl, ship, st) <= 0);
-    html += hold.length
-      ? '<div class="list">' + hold.map(e => moveRow('hold', e[0], e[1], 'put', '→ склад', !col)).join('') + '</div>'
-      : '<div class="note">Трюм пуст.</div>';
+    html += '<div class="list">' +
+      rows.map(e => moveRow('hold', e[0], e[1], 'put', '→ склад', !col || e[1] <= 0)).join('') + '</div>';
     if (!col) html += '<div class="note">Колонии под рукой нет: выгружать можно, только когда корабль сел на планету со своей колонией.</div>';
     else html += '<div class="row" style="margin-top:8px"><button data-act="unloadall" ' +
       (used > 0 ? '' : 'disabled') + '>Выгрузить всё</button></div>';
@@ -296,11 +304,16 @@
     }
     const st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st);
     const sum = Colony.summary(col, surfOf());
-    const goods = Ship.colonyGoods(col).sort((a, b) => b.qty - a.qty);
+    // Что есть на складе — у Colony.colonyGoods (свой перечень не заводим), а нулевое сырьё
+    // дописываем, чтобы перечень был полным.
+    const goods = Ship.colonyGoods(col);
+    const got = Object.fromEntries(goods.map(g => [g.key, g.qty]));
+    const extra = goods.filter(g => !RESOURCES.some(r => r.key === g.key))
+      .sort((a, b) => b.qty - a.qty).map(g => [g.key, g.qty]);
+    const rows = rawRows(k => got[k]).concat(extra);
     let html = `<div class="sub">${n0(sum.used)} / ${n0(sum.cap)} объёма</div>` + bar(sum.used / Math.max(1, sum.cap), sum.room <= 0);
-    html += goods.length
-      ? '<div class="list">' + goods.map(g => moveRow('store', g.key, g.qty, 'take', '→ трюм', free <= 0)).join('') + '</div>'
-      : '<div class="note">Склад пуст.</div>';
+    html += '<div class="list">' +
+      rows.map(e => moveRow('store', e[0], e[1], 'take', '→ трюм', free <= 0 || e[1] <= 0)).join('') + '</div>';
     if (free <= 0) html += '<div class="note bad">Трюм полон — брать некуда.</div>';
     $('sh-store').innerHTML = html;
   }
@@ -333,7 +346,9 @@
       `<input id="f-keep" type="range" min="0" max="${SHIP_GEN_KEEP}" step="5" value="${keep}">` +
       `<b id="f-keep-v">${keep}</b></div>`;
     const kr = $('f-keep');
-    kr.oninput = () => { $('f-keep-v').textContent = kr.value; };
+    const fill = () => kr.style.setProperty('--f', (kr.value / SHIP_GEN_KEEP * 100) + '%');
+    fill();
+    kr.oninput = () => { $('f-keep-v').textContent = kr.value; fill(); };
     kr.onchange = () => { ship.keepFuel = +kr.value; saveShip(); render(); };
   }
 

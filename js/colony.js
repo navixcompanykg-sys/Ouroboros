@@ -278,7 +278,7 @@ const COL_BUILDINGS = [
     desc: 'Море: твёрдое со дна — реголит, криолёд, осмирид, родий' },
   { key: 'mine_e', name: 'Культиватор подводный', group: 'e', cost: { s: 1000 }, upkeep: 'e', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
     desc: 'Море: вода, жидкий водород и биомасса' },
-  { key: 'mine_b', name: 'Культиватор', group: 'b', cost: { s: 1000 }, upkeep: 'b', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
+  { key: 'mine_b', name: 'Культиватор наземный', group: 'b', cost: { s: 1000 }, upkeep: 'b', up: 0, h2: 10, work: true, upgrades: { 2: { tier: 2, comp: { struct: 717, compute: 450, bio: 160, energy: 340 } }, 3: { tier: 3, comp: { struct: 1340, compute: 1500, bio: 700, energy: 460 } } }, maxLvl: 3,
     desc: 'Суша: биомасса, водород и вода' },
   { key: 'gen', name: 'Генератор', cost: { s: 1000 }, upkeep: 's', up: 20, h2: 0, work: true,
     desc: 'Сжигает тритий и антиматерию, а не только водород: единица трития идёт за три водорода, антиматерии — за восемь' },
@@ -2776,16 +2776,13 @@ const Colony = (() => {
     return Math.max(1, free + pax + own);
   }
 
-  function canBuild(col, key, hex, lowOrbit, ship, surf) {
-    if ((surf && surf.field) || (hex && hex.field)) return 'в поле астероидов строить нельзя — только добыча (садитесь на крупный астероид)';
+  // МЕСТО НА ГЕКСЕ: подходит ли гекс САМ ПО СЕБЕ — секции, уже стоящая такая же шахта, местность и
+  // есть ли что добывать. Денег и сырья на постройку здесь НЕТ: «свободный гекс» на экране планеты —
+  // это место, куда шахта встанет, а не «на что сейчас хватает» (решение пользователя 2026-12-09).
+  // canBuild зовёт эту же функцию — второй проверки места не заводим (docs/Уроки.md §3).
+  function hexSpot(col, key, hex) {
     const B = COL_BUILDING[key];
-    if (!B) return 'нет такой постройки';
-    if (B.todo) return 'ещё не работает — цену можно задать на странице «Расценки»';
-    if (!!B.orbital !== !!lowOrbit) return B.orbital ? 'только на низкой орбите газового гиганта' : 'нужна твёрдая поверхность';
-    const S2 = sites(col), slots2 = buildSlots(col, surf, ship);
-    if (S2.length >= slots2) return 'все свободные заняты стройкой: ' + S2.length + ' из ' + slots2;
-    if (B.unique && live(col).some(b => b.kind === key)) return 'на планете уже есть ' + B.name.toLowerCase();
-    if (!hex) return 'выберите гекс';
+    if (!B || !hex) return 'нет такой постройки';
     if (hexCells(col, hex) + B.cells > HEX_CELLS)
       return 'на гексе нет места: занято ' + hexCells(col, hex) + ' из ' + HEX_CELLS + ' секций, нужно ' + B.cells;
     // На гексе может стоять несколько зданий; нельзя только ДВЕ ШАХТЫ ОДНОГО ТИПА (решение
@@ -2796,6 +2793,20 @@ const Colony = (() => {
       return COL_MINES[key] && COL_MINES[key].sea !== SEA_HEX(hex)
         ? (COL_MINES[key].sea ? 'эта шахта ставится только на море' : 'эта шахта ставится только на суше')
         : 'на этом гексе нечего добывать этой шахте';
+    return '';
+  }
+  function canBuild(col, key, hex, lowOrbit, ship, surf) {
+    if ((surf && surf.field) || (hex && hex.field)) return 'в поле астероидов строить нельзя — только добыча (садитесь на крупный астероид)';
+    const B = COL_BUILDING[key];
+    if (!B) return 'нет такой постройки';
+    if (B.todo) return 'ещё не работает — цену можно задать на странице «Расценки»';
+    if (!!B.orbital !== !!lowOrbit) return B.orbital ? 'только на низкой орбите газового гиганта' : 'нужна твёрдая поверхность';
+    const S2 = sites(col), slots2 = buildSlots(col, surf, ship);
+    if (S2.length >= slots2) return 'все свободные заняты стройкой: ' + S2.length + ' из ' + slots2;
+    if (B.unique && live(col).some(b => b.kind === key)) return 'на планете уже есть ' + B.name.toLowerCase();
+    if (!hex) return 'выберите гекс';
+    const spot = hexSpot(col, key, hex);
+    if (spot) return spot;
     for (const g in COL_GROUPS)
       if (withShip(col, ship, g) < (B.cost[g] || 0)) return 'мало сырья: ' + COL_GROUP_NAME[g].toLowerCase();
     for (const k in B.cost.raw || {}) {
@@ -3216,7 +3227,7 @@ const Colony = (() => {
       meal: { 1: (col.comp || {}).food1 || 0, 2: (col.comp || {}).food2 || 0, 3: (col.comp || {}).food3 || 0 } };
   }
 
-  return { blank, advance, step, build, canBuild, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
+  return { blank, advance, step, build, canBuild, hexSpot, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     startStock, inGroup, spendIn, add, startKit, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
@@ -4011,5 +4022,14 @@ const Habitat = (() => {
       tempRow(Math.round(s.env.tempK), s.k.temp) +
       row('Давление', s.env.pressure + ' / 100', s.k.press);
   }
-  return { status, html, average, tone, classOf, COLORS, tempTone, tempName };
+  // ГРАВИТАЦИЯ — ТОЛЬКО ПОКАЗ, В РАСЧЁТ НЕ ВХОДИТ. В модели расы (raceFactors) её нет: пользователь
+  // задал четыре условия — токсичность, радиация, температура, давление, — и гравитации среди них
+  // не было. Пороги ниже — ДОПУЩЕНИЕ ради цвета в карточке (доля отклонения от земной 9,81 м/с²);
+  // на рост колонии и на k.all они НЕ влияют. Появится норма пользователя — считать отсюда.
+  const GRAV_GOOD = 0.2, GRAV_MID = 0.6;
+  function gravTone(gSurf) {
+    const d = Math.abs((gSurf || 0) / 9.81 - 1);
+    return d <= GRAV_GOOD ? 'good' : d <= GRAV_MID ? 'mid' : 'bad';
+  }
+  return { status, html, average, tone, classOf, COLORS, tempTone, tempName, gravTone };
 })();

@@ -538,7 +538,7 @@ function shipTotals(tbl, design, tier = 1, gun = null, fuelTier = tier, powerTie
   // Параметры без роли — отдельным списком, чтобы добавленное пользователем было видно в итогах.
   const extra = paramList(tbl).filter(p => !p.role && sum[p.key]).map(p => ({ ...p, value: sum[p.key] }));
   return {
-    name: design.name, cls: shipClass(decks), decks, modules: placed.length, count, tier, powerTier, gun, sum, extra,
+    name: design.name, cls: shipClass(decks), clsName: shipClassName(design), decks, modules: placed.length, count, tier, powerTier, gun, sum, extra,
     thrust,
     mass, durability: byRole('dur'), rad: byRole('rad'), heat: byRole('heat'), damage: byRole('dmg'),
     capacity: cargoCapacity(design), battery: byRole('enCap'), lifeSupport: byRole('life'),

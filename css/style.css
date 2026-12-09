@@ -59,8 +59,11 @@ button:disabled { opacity: .55; cursor: default; }
 #c-desc { color: #b4c1d9; font-size: 13px; margin-bottom: 10px; }
 #c-est { font-size: 12px; color: #cfd9ec; margin-bottom: 10px; display: grid; gap: 3px; }
 #c-est b { color: #ffd9a0; font-weight: 600; }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.actions button { flex: 1 1 auto; }
+/* КНОПКИ ОДНОГО КОНТЕЙНЕРА — ОДИНАКОВОГО РАЗМЕРА И ВО ВСЮ ЕГО ШИРИНУ (правило пользователя
+   2026-12-09, docs/Интерфейс.md §10, docs/Уроки.md §78). Сетка, а не flex-wrap: при флексе ширина
+   кнопки идёт от длины подписи и ряд получается рваным и прижатым влево. */
+.actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 6px; }
+.actions button { width: 100%; }
 #c-res { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
 .rg { margin-bottom: 8px; }
 .rg-h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); margin-bottom: 3px; }
@@ -239,9 +242,27 @@ body.planet .pnl {
   border-radius: 10px; backdrop-filter: blur(6px);
 }
 body.planet #p-lt { left: calc(10px + env(safe-area-inset-left)); top: calc(10px + env(safe-area-inset-top)); }
-body.planet #p-rt { right: calc(10px + env(safe-area-inset-right)); top: calc(10px + env(safe-area-inset-top)); }
+body.planet #p-rt { right: calc(10px + env(safe-area-inset-right)); top: calc(10px + env(safe-area-inset-top));
+  width: 272px; max-height: calc(34vh - 34px); }
+/* Здания — свой блок между сводкой колонии и складом (решение пользователя 2026-12-09). */
+body.planet #p-rm { right: calc(10px + env(safe-area-inset-right)); width: 272px; max-height: calc(36vh - 34px); }
 body.planet #p-lb { left: calc(10px + env(safe-area-inset-left)); bottom: calc(56px + env(safe-area-inset-bottom)); }
-body.planet #p-rb { right: calc(10px + env(safe-area-inset-right)); bottom: calc(56px + env(safe-area-inset-bottom)); }
+body.planet #p-rb { right: calc(10px + env(safe-area-inset-right)); bottom: calc(56px + env(safe-area-inset-bottom));
+  width: 272px; }
+/* Панели слева делят высоту неровно: вверху теперь ПЕРЕЧЕНЬ РЕСУРСОВ (восемь строк с кнопками),
+   внизу короткий список кораблей. Поровну по 50 vh список ресурсов не помещался и листался по две
+   строки. Сумма долей меньше единицы — панели не сходятся. */
+/* ШИРИНА — ПО ТЕКСТУ С НЕБОЛЬШИМ ЗАПАСОМ (решение пользователя 2026-12-09), а не «побольше»:
+ * слева от шара ещё встают луны и планета-соседка, и лишняя пустота съедает им место.
+ * Считано по самой длинной строке перечня — «Антиматерия» и число в два столбца. */
+body.planet #p-lt { width: 272px; max-height: calc(60vh - 34px); }
+/* «Корабли на планете» — ПОЛНОРАЗМЕРНАЯ панель, а не коробочка по содержимому: та же ширина, что
+   у панели планеты над ней, и своя доля высоты. С одним кораблём она съёживалась в огрызок.
+   Список внутри прокручивается (overflow у .pnl), поэтому флот любой длины помещается. */
+/* Нижние боковые панели прижаты К ВЕРХНИМ (решение пользователя 2026-12-09): между панелями одного
+ * борта остаётся только зазор-разделитель. Верх ставит planet-ui после отрисовки (высота верхней
+ * панели зависит от содержимого — перечня ресурсов и списка зданий), низ прибит здесь. */
+body.planet #p-lb { width: 272px; }
 
 body.planet #botbar {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 6;
@@ -249,17 +270,41 @@ body.planet #botbar {
   padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
   background: linear-gradient(to top, rgba(8,12,20,.92), rgba(8,12,20,0));
 }
-body.planet #vtabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+/* НИЖНИЕ ВКЛАДКИ — ОДИНАКОВОГО РАЗМЕРА (docs/Интерфейс.md §10, docs/Уроки.md §78). Сетка колонками:
+ * пока лента помещается, 1fr делит ширину поровну; не помещается — лента листается вбок (§7), и
+ * колонки держат свой минимум. Поэтому у ленты задана ширина — иначе делить 1fr было бы нечего. */
+body.planet #vtabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(96px, 1fr);
+  gap: 6px; width: min(720px, 100%); overflow-x: auto; scrollbar-width: none; }
 body.planet #vtabs::-webkit-scrollbar { display: none; }
-body.planet #vtabs .vt { flex: 0 0 auto; min-height: 34px; padding: 5px 12px; font-size: 12.5px; }
+body.planet #vtabs .vt { width: 100%; min-height: 34px; padding: 5px 8px; font-size: 12.5px;
+  white-space: nowrap; }
 
 /* заголовок панели и строки «название — значение» */
 body.planet .pnl .ph { color: var(--muted); font-size: 10.5px; text-transform: uppercase;
   letter-spacing: .05em; margin: 0 0 6px; }
 body.planet .pnl .kv { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; font-size: 12.5px; }
 body.planet .pnl .kv b { font-variant-numeric: tabular-nums; }
-body.planet .pnl .acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-body.planet .pnl .acts button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+/* ПЕРЕЧЕНЬ РЕСУРСОВ ПЛАНЕТЫ (решение пользователя 2026-12-09): слева список всех восьми ресурсов,
+   у каждого — сколько его на планете и кнопка «свободный гекс». Две равные колонки на всю ширину
+   панели (docs/Интерфейс.md §10: кнопки одного контейнера — одного размера и во всю ширину). */
+/* #layers носит класс .acts, а .acts — сетка кнопок. Поэтому ВЛОЖЕННЫЙ список попадал в неё одной
+   ячейкой и занимал 218 px из 318. Здесь сетка не нужна: внутри свои ряды, каждый на всю ширину. */
+body.planet .pnl #layers { display: block; }
+body.planet .pnl .rlist { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 6px;
+  width: 100%; }
+body.planet .pnl .chip.wide { width: 100%; margin-top: 8px; }
+body.planet .pnl .rlist .chip { width: 100%; min-height: 27px; padding: 2px 7px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 11.5px; }
+body.planet .pnl .rlist .rl span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.planet .pnl .rlist .rl i { font-style: normal; font-size: 11px; color: var(--muted);
+  font-variant-numeric: tabular-nums; }
+body.planet .pnl .rlist .rl.on i { color: #cfe0ff; }
+body.planet .pnl .rlist .rl.zero { opacity: .45; }          /* ресурса на планете нет — но строка есть */
+body.planet .pnl .rlist .rl i { margin-left: auto; }
+
+body.planet .pnl .acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 4px; margin-top: 8px; }
+body.planet .pnl .acts button { width: 100%; min-height: 30px; padding: 4px 6px; font-size: 12px; }
 
 /* список кораблей на планете */
 body.planet .shp { display: grid; grid-template-columns: 10px 1fr auto; gap: 6px; align-items: center;
@@ -297,7 +342,8 @@ body.planet #hexpop .rail-x, body.planet #sect .rail-x {
 
 /* телефон: панели уже и ниже, чтобы шар оставался виден */
 @media (max-width: 860px), (max-height: 520px) {
-  body.planet .pnl { width: 170px; max-width: 46vw; max-height: calc(44vh - 30px); padding: 6px 8px; font-size: 11.5px; }
+  body.planet .pnl, body.planet #p-lt, body.planet #p-lb, body.planet #p-rt, body.planet #p-rm, body.planet #p-rb {
+    width: 170px; max-width: 46vw; max-height: calc(44vh - 30px); padding: 6px 8px; font-size: 11.5px; }
   body.planet .pnl .kv, body.planet .wh, body.planet .shp { font-size: 11px; }
   body.planet #vtabs .vt { padding: 4px 8px; font-size: 11.5px; }
 }
@@ -311,5 +357,37 @@ body.planet #hexpop .rail-x, body.planet #sect .rail-x {
 .blh i.no { color: #d29922; }
 .blf { color: var(--muted); font-size: 11px; margin-top: 2px; }
 .bli .rr { grid-template-columns: 1fr 44px 52px; cursor: default; }
-.bli .acts { display: flex; gap: 4px; margin-top: 6px; }
-.bli .acts button { min-height: 28px; padding: 3px 8px; font-size: 11.5px; }
+.bli .acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 4px; margin-top: 6px; }
+.bli .acts button { width: 100%; min-height: 28px; padding: 3px 6px; font-size: 11.5px; }
+
+/* Нулевая строка склада приглушена: перечень полный, но глаз цепляется за то, что есть. */
+body.planet .wh span.zero { opacity: .4; }
+
+/* Нулевая строка перечня (склад, здания) приглушена: список полный, но видно то, что есть. */
+body.planet .wh .zero { opacity: .4; }
+
+/* ПОЛЗУНОК В ОБЩЕМ СТИЛЕ (замечание пользователя 2026-12-09: «ползунок более в стиль интерфейса,
+   а то выбивается из дизайна»). Браузерный вид — светлая дорожка и системный кружок — на тёмной
+   панели выглядит чужим. Дорожка как у полосок заполнения, бегунок — как акцентная кнопка.
+   Правила для -webkit- и -moz- обязаны стоять ОТДЕЛЬНЫМИ наборами: браузер, не понявший чужой
+   префикс, выбрасывает весь набор целиком. */
+/* --f — пройденная доля: у webkit нет своего «progress», поэтому заливку даём фоном дорожки,
+   а долю проставляет тот, кто ползунок рисует. */
+input[type=range] { -webkit-appearance: none; appearance: none; height: 18px; background: none;
+  cursor: pointer; --f: 0%; }
+input[type=range]:focus { outline: none; }
+input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent-2), var(--accent)) left / var(--f) 100% no-repeat,
+    rgba(255,255,255,.12); border: 1px solid var(--line); }
+input[type=range]::-moz-range-track { height: 6px; border-radius: 3px;
+  background: rgba(255,255,255,.12); border: 1px solid var(--line); }
+input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none;
+  width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--accent);
+  border: 2px solid #0b1220; box-shadow: 0 0 0 1px var(--accent); }
+input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%;
+  background: var(--accent); border: 2px solid #0b1220; box-shadow: 0 0 0 1px var(--accent); }
+input[type=range]:hover::-webkit-slider-thumb { background: #8fb4ff; }
+input[type=range]:hover::-moz-range-thumb { background: #8fb4ff; }
