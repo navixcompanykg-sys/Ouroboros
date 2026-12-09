@@ -81,8 +81,15 @@ const COL = {
   // АКТИВНАЯ ФАЗА: содержание — цена за activeDays суток («подними содержание, пока идёт активная фаза,
   // потом оно придёт к обычному»), дальше — обычное (upkeepDays). Числа rate и activeDays подобраны
   // под цель пользователя «30–50 % планет рентабельно» (tools/terrapay.js) — ДОПУЩЕНИЕ.
-  TERRA: { microbiota: 15.7, flora: 9.6, buildTicks: 432, activeDays: 2,
-    rate: { toxicity: 1, radiation: 1, tempK: 2, pressure: 0.5, microbiota: 0.5, flora: 0.25 } },
+  // ТЕРРАФОРМИРОВАНИЕ СЕЕТ БИОМАССУ (2026-12-10). До этого сеялись «микробиота» и «флора» — ресурсы
+  // СТАРОЙ ДЮЖИНЫ, которых на гексах новой экономики нет вовсе: их никто не добывает (COL_MINES) и
+  // никто не ест (рецепты пищи идут на биомассе), то есть терраформирование давало мёртвый груз.
+  // Цель 25,3 — это прежняя пара сложенной (15,7 + 9,6), и она же попадает в замер живой планеты
+  // (биомасса на гексе ≈ 24, CLAUDE.md). Скорость 0,65 подобрана так, чтобы СРОК остался прежним:
+  // раньше его задавала самая медленная флора (9,6 × 1,3 ÷ 0,25 ≈ 50 суток), теперь 25,3 × 1,3 ÷ 0,65
+  // ≈ 51 сутки. Под этот срок и выверена цель пользователя «30–50 % планет рентабельно».
+  TERRA: { biomass: 25.3, buildTicks: 432, activeDays: 2,
+    rate: { toxicity: 1, radiation: 1, tempK: 2, pressure: 0.5, biomass: 0.65 } },
   // СОДЕРЖАНИЕ КОМПОНЕНТАМИ — у зданий, не нужных для базового выживания (решение пользователя
   // 2026-11-28: «зданиям, что не нужны для базового выживания, — содержание в компонентах, так что они
   // потребляют примерно за месяц свою стоимость»). Раз в час — 1/720 компонентов цены (30 суток × 24),
@@ -1583,13 +1590,25 @@ const Colony = (() => {
   }
   // Ход терраформирования за dt тактов: каждый параметр — на rate в сутки к цели, посев — на rate в
   // сутки к своему уровню. Состояние в col.tf (сохраняется); здания нет — состояния нет.
+  // ЧТО СЕЕТ ТЕРРАФОРМИРОВАНИЕ — ОДИН СПИСОК на все четыре места (ход, срок, посев на гексы и
+  // признак завершения). Раньше пара ключей была вписана в каждое из них по отдельности.
+  const TF_BIO = ['biomass'];
   function tfState(col, surf) {
     if (!terraformed(col)) { if (col && col.tf) delete col.tf; return null; }
     if (!col.tf) {
-      const env = (surf && surf.env) || {}, tf = { bio: { microbiota: 0, flora: 0 }, done: false };
+      const env = (surf && surf.env) || {}, tf = { bio: {}, done: false };
+      for (const k of TF_BIO) tf.bio[k] = 0;
       for (const k of TF_KEYS) tf[k] = env[k] != null ? env[k] : (k === 'pressure' ? 0 : tfGoal(col, env)[k]);
       col.tf = tf;
     }
+    // СОХРАНЁННЫЕ КОЛОНИИ: до 2026-12-10 посев шёл микробиотой и флорой. Складываем их в биомассу —
+    // ход не обнуляется, и колония, терраформировавшая полгода, не начинает заново.
+    const b = col.tf.bio || (col.tf.bio = {});
+    if (b.microbiota != null || b.flora != null) {
+      b.biomass = (b.biomass || 0) + (b.microbiota || 0) + (b.flora || 0);
+      delete b.microbiota; delete b.flora;
+    }
+    for (const k of TF_BIO) if (b[k] == null) b[k] = 0;
     return col.tf;
   }
   function tfAdvance(col, surf, ticks) {
@@ -1603,8 +1622,8 @@ const Colony = (() => {
     // нормы. Так время до урожая зависит от того, насколько планета далека от нормы (ДОПУЩЕНИЕ под цель
     // пользователя «30–50 % планет рентабельно»).
     const ready = TF_KEYS.every(k => tf[k] === goal[k]);
-    if (ready) for (const k of ['microbiota', 'flora']) tf.bio[k] = Math.min(COL.TERRA[k] * 1.3, tf.bio[k] + R[k] * d);
-    tf.done = TF_KEYS.every(k => tf[k] === goal[k]) && ['microbiota', 'flora'].every(k => tf.bio[k] >= COL.TERRA[k] * 1.3);
+    if (ready) for (const k of TF_BIO) tf.bio[k] = Math.min(COL.TERRA[k] * 1.3, (tf.bio[k] || 0) + R[k] * d);
+    tf.done = TF_KEYS.every(k => tf[k] === goal[k]) && TF_BIO.every(k => (tf.bio[k] || 0) >= COL.TERRA[k] * 1.3);
     if (tf.done) note(col, 'Терраформирование завершено: планета в норме, содержание вернулось к обычному');
   }
   // Сколько суток ещё до нормы (самый медленный параметр).
@@ -1613,7 +1632,7 @@ const Colony = (() => {
     const R = COL.TERRA.rate, goal = tfGoal(col, (surf && surf.env) || {});
     let d = 0, e = 0;
     for (const k of TF_KEYS) d = Math.max(d, Math.abs(goal[k] - tf[k]) / R[k]);
-    for (const k of ['microbiota', 'flora']) e = Math.max(e, (COL.TERRA[k] * 1.3 - tf.bio[k]) / R[k]);   // посев — после условий
+    for (const k of TF_BIO) e = Math.max(e, (COL.TERRA[k] * 1.3 - (tf.bio[k] || 0)) / R[k]);   // посев — после условий
     d += e;
     return d;
   }
@@ -1633,13 +1652,13 @@ const Colony = (() => {
   function terraSurf(surf, col) {
     if (!surf || !surf.hexes) return surf;
     const tf = col && terraformed(col) && col.tf;
-    const key = tf ? tf.bio.microbiota.toFixed(3) + '/' + tf.bio.flora.toFixed(3) : '';
+    const key = tf ? TF_BIO.map(k => (tf.bio[k] || 0).toFixed(3)).join('/') : '';
     if ((surf.__terra || '') === key) return surf;
     for (const h of surf.hexes) {
-      if (!h.__res0) h.__res0 = { microbiota: h.res.microbiota || 0, flora: h.res.flora || 0 };
+      if (!h.__res0) { h.__res0 = {}; for (const k of TF_BIO) h.__res0[k] = h.res[k] || 0; }
       const x = Math.sin(h.q * 12.9898 + h.r * 78.233) * 43758.5453, w = 0.7 + 0.6 * (x - Math.floor(x));
-      for (const k of ['microbiota', 'flora']) {
-        const v = tf ? Math.max(h.__res0[k], Math.round(Math.min(tf.bio[k], COL.TERRA[k] * w) * 100) / 100) : h.__res0[k];
+      for (const k of TF_BIO) {
+        const v = tf ? Math.max(h.__res0[k], Math.round(Math.min(tf.bio[k] || 0, COL.TERRA[k] * w) * 100) / 100) : h.__res0[k];
         if (v > 0) h.res[k] = v; else delete h.res[k];
       }
     }

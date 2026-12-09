@@ -118,7 +118,11 @@ for (const k of ['gen', 'dome', 'farm', 'prod', 'mfarm', 'eco', 'port']) {
   const en = Colony.enOf({ kind: k, lvl: 1 }, null) * COL.DAY_TICKS;
   let give = '—', tot = '';
   if (k === 'mfarm') { const g = COL.MFARM[1].crypto * COL.DAY_TICKS; give = f(g); tot = f(g - up - en); }
-  if (k === 'gen') { const g = COL.GEN_BURN * ctx.FUEL.hydrogen.yield * COL.DAY_TICKS; give = f(g) + ' энергии'; tot = f(g - up); }
+  // Генератор жжёт GEN_BURN БАТАРЕЙ за такт (энергоносителей-компонентов), а не водород: водород
+  // перестал быть топливом 2026-12-06, и `FUEL.hydrogen.yield` здесь не находился — инструмент падал.
+  // Энергию на батарею берём оттуда же, откуда берёт колония, и по самой дешёвой: генератор жжёт
+  // дешёвую первой (ENERGY_PER_COMP[1]).
+  if (k === 'gen') { const g = COL.GEN_BURN * COL.ENERGY_PER_COMP[1] * COL.DAY_TICKS; give = f(g) + ' энергии'; tot = f(g - up); }
   console.log(pad(B(k).name, 24) + padl(f(up), 12) + padl(f(en), 10) + padl(give, 12) + padl(tot, 12) + padl('', 12));
 }
 

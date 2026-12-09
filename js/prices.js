@@ -88,6 +88,16 @@
   // Один компонент 1 уровня в условных единицах (RESOURCE_VALUE, data.js).
   const compValue = (mat, tier = 1) => Ship.valueComp(mat, tier);
   const rawValue = v => Object.keys(v.raw || {}).reduce((a, k) => a + v.raw[k] * (RESOURCE_VALUE[k] || 0), 0);
+  // ЦЕНА В ГРУППАХ СЫРЬЯ (v.s / v.c / v.b) — наследство старой экономики: в таблице пользователя
+  // таких цен уже нет ни у одного здания, всё лежит в v.raw и в компонентах. Поля оставлены ради
+  // старых сохранённых таблиц, но считать их ЦЕНАМИ СТАРЫХ РЕСУРСОВ (силикаты, кремний,
+  // микробиота) нельзя — их в экономике на восьми нет. Группа меряется самым дешёвым своим
+  // ресурсом: именно его колония тратит первым (Colony.spendIn идёт от самого обильного).
+  const groupMin = g => {
+    const ks = (COL_GROUPS[g] || []).filter(k => RESOURCE_VALUE[k] != null);
+    return ks.length ? Math.min(...ks.map(k => RESOURCE_VALUE[k])) : 0;
+  };
+  const groupValue = v => (v.s || 0) * groupMin('s') + (v.c || 0) * groupMin('c') + (v.b || 0) * groupMin('b');
   // Цена здания в ШТУКАХ сырья (мера пользователя): сырьё + сырьё внутри компонентов (CRAFT: 50 / 30 / 20).
   const unitsOf = v => (v.s || 0) + (v.c || 0) + (v.b || 0) + Object.values(v.raw || {}).reduce((a, x) => a + x, 0)
     + MAT_TYPES.reduce((a, m) => a + ((v.comp || {})[m.key] || 0) * CRAFT[(v.compTier || 1) - 1].need.reduce((x, y) => x + y, 0), 0);
@@ -165,8 +175,7 @@
   // небольшой примерно как шахта»). Пересчитывается на каждый ввод, как и всё остальное.
   function mineValue() {
     const v = prices.buildings.mine_s; if (!v) return 0;
-    return v.s * (RESOURCE_VALUE.silicates || 0) + v.c * (RESOURCE_VALUE.silicon || 0) +
-        (v.b || 0) * (RESOURCE_VALUE.microbiota || 0) +
+    return groupValue(v) +
       MAT_TYPES.reduce((a, m) => a + ((v.comp || {})[m.key] || 0) * compValue(m.key, v.compTier || 1), 0);
   }
   let mineRef = 0;
@@ -181,8 +190,7 @@
       for (const m of MAT_TYPES) if (v.comp[m.key] === undefined) v.comp[m.key] = 0;
       const num = (f, title) => `<td class="n"><input type="number" min="0" step="10" data-b="${B.key}" data-f="${f}" value="${v[f] || 0}" title="${title}"></td>`;
       const cnum = m => `<td class="n"><input type="number" min="0" step="10" data-b="${B.key}" data-cf="${m}" value="${v.comp[m] || 0}" title="компонентов типа «${(MAT_TYPE[m] || { name: m }).name}»"></td>`;
-      const val = v.s * (RESOURCE_VALUE.silicates || 0) + v.c * (RESOURCE_VALUE.silicon || 0) +
-        (v.b || 0) * (RESOURCE_VALUE.microbiota || 0) + rawValue(v) +
+      const val = groupValue(v) + rawValue(v) +
         MAT_TYPES.reduce((a, m) => a + (v.comp[m.key] || 0) * compValue(m.key, v.compTier || 1), 0);
       // Уровень компонентов в цене здания (решение пользователя: здания на компонентах 2–3 уровня).
       const tierSel = `<td class="n"><select data-b="${B.key}" data-tier="1" title="уровень компонентов в цене">` +
@@ -275,8 +283,7 @@
     for (const B of COL_BUILDINGS) {
       const v = prices.buildings[B.key]; if (!v) continue;
       v.comp = v.comp || {};
-      const val = v.s * (RESOURCE_VALUE.silicates || 0) + v.c * (RESOURCE_VALUE.silicon || 0) +
-        (v.b || 0) * (RESOURCE_VALUE.microbiota || 0) + rawValue(v) +
+      const val = groupValue(v) + rawValue(v) +
         MAT_TYPES.reduce((a, m) => a + (v.comp[m.key] || 0) * compValue(m.key, v.compTier || 1), 0);
       const cell = document.querySelector('[data-bval="' + B.key + '"]');
       if (cell) cell.innerHTML = totalCell(v, val);

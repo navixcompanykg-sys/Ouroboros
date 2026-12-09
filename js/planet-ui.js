@@ -450,7 +450,9 @@ const PlanetUI = (() => {
     const tfLine = !e.terra ? '' : kv('Терраформирование', tf && !tf.done ? 'идёт · до нормы ~' + Math.ceil(tdl) + ' сут' : 'завершено') +
       '<div class="note">' + (tf && !tf.done
         ? 'Температура ' + Math.round(tf.tempK) + ' K, давление ' + Math.round(tf.pressure) + ', токсичность ' + Math.round(tf.toxicity) + ', радиация ' + Math.round(tf.radiation) +
-          '; посев на гекс: микробиота ' + tf.bio.microbiota.toFixed(1).replace('.', ',') + ', флора ' + tf.bio.flora.toFixed(1).replace('.', ',') +
+          // Посев — биомасса (2026-12-10): микробиота и флора были ресурсами старой дюжины, их
+          // на гексах нет. Список сеемого один (Colony TF_BIO), здесь только показ.
+          '; посев на гекс: биомасса ' + ((tf.bio || {}).biomass || 0).toFixed(1).replace('.', ',') +
           '. Пока идёт — содержание за ' + COL.TERRA.activeDays + ' суток цены, потом за ' + COL_BUILDING.terraform.upkeepDays + '.'
         : 'Условия планеты — по норме расы, жизнь засеяна.') + ' Разберут за долги — планета вернётся к своим условиям.</div>';
     return tfLine +

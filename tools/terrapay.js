@@ -48,16 +48,49 @@ const B = G.COL_BUILDING, T = B.terraform;
 const craft = t => G.CRAFT[t - 1].need.reduce((a, b) => a + b, 0);
 const TF_COST = Object.values(T.comp).reduce((a, x) => a + x, 0) * craft(T.compTier);   // штук сырья
 const TF_DAY = TF_COST / (T.upkeepDays || 30);                                            // содержание в сутки
-const WORKER_DAY = COL.WAGE / COL.TOKEN_PER_EN / G.FUEL.hydrogen.yield * DAY;             // водород на рабочего в сутки
-const build = k => (B[k].cost.s || 0) + (B[k].cost.c || 0) + (B[k].cost.b || 0);
-const run = (k, work) => (B[k].up || 0) * HOURS + (B[k].h2 || 0) * DAY + (work ? WORKER_DAY : 0);   // в сутки
+// Водород на рабочего в сутки: жалованье (крипта) → энергия (TOKEN_PER_EN) → единицы водорода.
+// ВОДОРОД БОЛЬШЕ НЕ ТОПЛИВО (решение пользователя 2026-12-06: топливом стали энергоносители
+// energy1/2/3), поэтому `FUEL.hydrogen.yield` здесь и не нашёлся — инструмент падал. Энергия на
+// единицу водорода берётся оттуда же, откуда её берёт колония: ENERGY_PER_COMP[1] (тот же
+// пересчёт, что в COL.MFARM_H2). Сейчас жалованья нет (COL.WAGE = 0), и слагаемое равно нулю —
+// формула оставлена рабочей на случай, если пользователь вернёт жалованье.
+const WORKER_DAY = COL.WAGE / COL.TOKEN_PER_EN / COL.ENERGY_PER_COMP[1] * DAY;
+// ЦЕНА ПОСТРОЙКИ В ШТУКАХ СЫРЬЯ. Раньше складывались групповые поля цены (cost.s/c/b) — старая
+// экономика. В таблице пользователя (data/prices.json) их больше НЕТ ни у одного здания: цена
+// лежит в cost.raw и в компонентах, и build() молча возвращал ноль — разовая цена построек из
+// расчёта выпадала. Считаем тем же Colony.buildCost, что и игра, компоненты — в сырьё по CRAFT.
+const sum = o => Object.values(o || {}).reduce((a, x) => a + x, 0);
+const build = k => {
+  const c = Colony.buildCost(B[k], 1);
+  return sum(c.raw) + sum(c.comp) * craft(B[k].compTier || 1);
+};
+// Содержание здания в сутки, в штуках сырья. Раньше складывались поля B[k].up и B[k].h2 — старая
+// экономика: в таблице пользователя у всех зданий они нули, содержание считает Colony.upkeepOf
+// (10 % цены за сутки), а энергию — Colony.enOf. Со старыми полями ферма и шахта выходили
+// БЕСПЛАТНЫМИ, и терраформирование сравнивалось с бесплатной альтернативой.
+const upkeepUnits = k => {
+  const u = Colony.upkeepOf(B[k], { kind: k, lvl: 1 });
+  return sum(u.raw) + sum(u.comp) * craft(B[k].compTier || 1);
+};
+const run = (k, work) => upkeepUnits(k) + Colony.enOf({ kind: k, lvl: 1 }, null) * DAY + (work ? WORKER_DAY : 0);
 const DOME_DAY = run('dome', B.dome.work), FARM_DAY = run('farm', true), BIO_DAY = run('mine_b', true);
+
+// ПИЩА — ПО РЕЦЕПТАМ ФЕРМЫ, А НЕ ПО СТАРЫМ РЕСУРСАМ (ТЗ §5.4.1, числа пользователя):
+//   пища 1 ур. = вода 6 + реголит 4, выход 1  → сырья на единицу пищи;
+//   пища 2 ур. = вода 4 + биомасса 6, выход 1 → пищи с единицы биомассы.
+// Выход пищи из биомассы умножается на уровень фермы (FARM_FOOD_YIELD, числа пользователя):
+// на ферме 1 уровня из 6 биомассы выходит 2 пищи. Все числа — из игры, своих здесь нет.
+const RAW_PER_FOOD = sum(G.compMix('food', 1)) / G.compOut('food', 1);
+const FOOD_PER_BIO = COL.FARM_FOOD_YIELD[2][0] / (G.compMix("food", 2).biomass || 1);
 
 // Издержки колонии из P жителей в сутки (+ разовая цена построек) при ёмкости купола q и наличии биомассы.
 function costs(P, q, bio) {
   const domes = P / (COL.DOME_CAP * q);
   const farms = P / (bio ? COL.FARM_CAP : COL.FARM_ART_CAP);
-  const sil = bio ? 0 : P / G.COL.FOOD_YIELD.silicates * DAY;                    // силикаты на искусственную пищу
+  // Сырьё на ИСКУССТВЕННУЮ пищу — по рецепту фермы (ТЗ §5.4.1): пища 1 ур. = вода 6 + реголит 4,
+  // выход 1. Раньше здесь стояло COL.FOOD_YIELD.silicates — силикаты из старых 12 ресурсов, в
+  // экономике на восьми их нет вовсе.
+  const sil = bio ? 0 : P * RAW_PER_FOOD * DAY;
   return { day: domes * DOME_DAY + farms * FARM_DAY + sil + (bio ? BIO_DAY : 0),
     once: domes * build('dome') + farms * build('farm') + (bio ? build('mine_b') : 0), domes, farms };
 }
@@ -77,7 +110,10 @@ for (const s of gal.stars.slice(0, arg('stars', 1500))) for (const p of G.genera
   const col = Colony.blank(0, s.id, p.index);
   const k = Colony.birthEnv(col, surf);
   if (k.critical.length || k.all <= 0) { lethal++; continue; }
-  const bestBio = () => surf.hexes.reduce((m, h) => Math.max(m, (h.res.microbiota || 0) * COL.FOOD_YIELD.microbiota + (h.res.flora || 0) * COL.FOOD_YIELD.flora), 0);
+  // Пища с лучшего гекса: БИОМАССА, снятая культиватором за такт, по рецепту фермы. Раньше здесь
+  // стояли microbiota и flora — ресурсы старой дюжины, которых на гексах больше нет: bestBio всегда
+  // давал 0, и ВСЕ планеты до одной числились «мёртвыми», а обе строки «живых» были пустыми.
+  const bestBio = () => surf.hexes.reduce((m, h) => Math.max(m, (h.res.biomass || 0) * FOOD_PER_BIO), 0);
   const food0 = bestBio();
   col.buildings.push({ kind: 'terraform', q: 0, r: 0, lvl: 1, missed: 0 });
   const days = [];                                   // по суткам: q, пища с лучшего гекса, содержание
