@@ -343,14 +343,18 @@ function shipStatsFromParts(tbl, d, fuelKey) {
   const tankUnits = n('generator') > 0 ? F.tank : 0;
   const burnPerCycle = Math.max(0, Math.min(st.energyThrust, st.energySupply) - reactor) / F.yield;
   const burnIdle = Math.max(0, Math.min(st.energyPassive, st.energySupply) - reactor) / F.yield;
-  const burnTime = burnPerCycle > 0 ? tankUnits / burnPerCycle * ENERGY_CYCLE : Infinity;
+  // БАК В ШТУКАХ (решение пользователя 2026-12-10): сжигается штука целиком, излишек её энергии
+  // ложится в аккумуляторы (у генератора свой маленький — PART_CAP_VALUE). Поэтому полный запас
+  // энергии корабля = бак × энергоёмкость + ёмкость аккумуляторов, и тяга идёт на всё это.
+  const store = tankUnits > 0 ? (st.energyStore || 0) : 0;
+  const burnTime = burnPerCycle > 0 ? (tankUnits + store / F.yield) / burnPerCycle * ENERGY_CYCLE : Infinity;
   const accel = st.accel;
   return {
     cls: st.cls, clsName: st.clsName || shipClassName(d), decks: st.decks, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
     mass: st.mass, durability: st.durability, energyGen: reactor, energyPassive: st.energyPassive,
     energyDemand: st.energyDrive, energyCombat: st.energyCombat,
     reactor, supply: st.energySupply, ratio: st.energyRatio, thrust: st.thrust, accel,
-    fuelKey, fuelName: F.name, fuelUnits: tankUnits, burnPerCycle, burnIdle, burnTime,
+    fuelKey, fuelName: F.name, fuelUnits: tankUnits, store, burnPerCycle, burnIdle, burnTime,
     dv: accel > 0 ? burnTime * accel : 0,
     idleDv: burnPerCycle > 0 ? burnIdle * accel / burnPerCycle : 0,
     weapons: n('gun_kinetic') + n('gun_energy') + n('gun_missile'), engines: n('engine'),
@@ -388,16 +392,18 @@ function shipStatsBuiltin(d, fuelKey) {
   // По инерции двигатели молчат, но пассивные системы работают: чего не покрыл реактор — из бака.
   const burnIdle = Math.max(0, Math.min(passive, supply) - reactor) / F.yield;            // ед. топлива в секунду дрейфа
   const fuelUnits = tankUnits;
-  const burnTime = burnPerCycle > 0 ? fuelUnits / burnPerCycle * ENERGY_CYCLE : Infinity; // с полной тяги
+  // Аккумуляторы — те же числа по уровням, что у расчёта по таблице (PART_CAP_VALUE, data.js).
+  const store = tankUnits > 0 ? mods.reduce((a, m) => a + partCap(m.key, m.tier), 0) : 0;
+  const burnTime = burnPerCycle > 0 ? (fuelUnits + store / F.yield) / burnPerCycle * ENERGY_CYCLE : Infinity; // с полной тяги
   const dv = accel > 0 ? burnTime * accel : 0;
   return {
     cls, clsName: shipClassName(d), decks: d.decks.length, slots: designSlots(d), used: designUsedSlots(d), modules: mods.length, count,
     mass, durability: dur, energyGen: gen, energyPassive: passive, energyDemand: demand, energyCombat: combat,
-    reactor, supply, ratio, thrust, accel, fuelKey, fuelName: F.name, fuelUnits, burnPerCycle, burnIdle, burnTime, dv,
+    reactor, supply, ratio, thrust, accel, fuelKey, fuelName: F.name, fuelUnits, store, burnPerCycle, burnIdle, burnTime, dv,
     // сколько Δv «стоит» секунда дрейфа: единица топлива = accel / burnPerCycle Δv
     idleDv: burnPerCycle > 0 ? burnIdle * accel / burnPerCycle : 0,
     weapons: n('gun_kinetic') + n('gun_energy') + n('gun_missile'), engines: n('engine'),
-    battery: n('battery') * 10000, cargo: n('cargo'),
+    battery: store, cargo: n('cargo'),
   };
 }
 
@@ -754,6 +760,79 @@ function shipDesign(ship) {
   shipDesignCache.set(ship, { sig, src: d, out });
   return out;
 }
+// ---------- БАК В ШТУКАХ И ЗАРЯД АККУМУЛЯТОРОВ (решение пользователя 2026-12-10) ----------
+// «Сжигается штука, избыток энергии идёт в аккумуляторы; генератор имеет небольшой аккумулятор
+// в комплекте для сохранения излишков энергии». Корабль хранит:
+//   ship.tank   — штук энергоносителя в баке (вид — shipFuelKey), предел — st.fuelUnits (100);
+//   ship.charge — энергии в аккумуляторах, предел — st.store (ёмкость всех модулей, PART_CAP_VALUE).
+// Нужна энергия — она берётся из заряда; кончился — генератор сжигает ЦЕЛУЮ штуку из бака, её
+// энергия ложится в заряд, а следующая штука ждёт, пока заряд не израсходуют.
+// Доля «топлива» 0…1 для экранов и расчётов полёта — это энергия бака и заряда к полному запасу
+// (бак полон и аккумуляторы заряжены). Её отдают shipFuel / setShipFuel, а World.fuel — через них.
+// Прежнее поле ship.fuel (доля) переводится при первом обращении: штуки по доле, заряд полный
+// только у полного бака.
+function shipFuelKey(ship) { return ship.fuelKey && FUEL[ship.fuelKey] ? ship.fuelKey : designFuel(shipDesign(ship)); }
+// Бак корабля: null — бака нет (двигатели целиком кормит реактор). units — сколько ШТУК стоит полная
+// доля (бак + заряд в пересчёте на штуки): им пользуются расчёты «доля × штуки».
+function shipTank(ship) {
+  const d = shipDesign(ship); if (!d) return null;
+  const st = shipStats(d, shipFuelKey(ship));
+  if (!(st.burnPerCycle > 0 && st.fuelUnits > 0)) return null;
+  const Y = FUEL[st.fuelKey].yield, store = st.store || 0;
+  const T = { key: st.fuelKey, cap: st.fuelUnits, Y, store, full: st.fuelUnits * Y + store };
+  T.units = T.full / Y;
+  if (typeof ship.tank !== 'number') {
+    const f = typeof ship.fuel === 'number' ? Math.max(0, Math.min(1, ship.fuel)) : 1;
+    ship.tank = f >= 1 - 1e-9 ? T.cap : Math.min(T.cap, Math.round(f * T.full / Y));
+    ship.charge = f >= 1 - 1e-9 ? store : 0;
+    delete ship.fuel;
+  }
+  if (typeof ship.charge !== 'number') ship.charge = 0;
+  if (ship.charge > store) ship.charge = store;
+  return T;
+}
+// Энергии в баке и заряде (единицы энергии).
+function shipEnergy(ship, T) { T = T || shipTank(ship); return T ? ship.tank * T.Y + ship.charge : Infinity; }
+// Доля полного запаса 0…1; без бака — 1.
+function shipFuel(ship) {
+  const T = shipTank(ship); if (!T) return 1;
+  return Math.max(0, Math.min(1, shipEnergy(ship, T) / T.full));
+}
+// Потратить энергию E: сперва заряд, потом штука за штукой из бака. Возвращает, сколько не хватило.
+function shipSpend(ship, E, T) {
+  T = T || shipTank(ship); if (!T || !(E > 0)) return 0;
+  let need = E;
+  const fromCharge = Math.min(ship.charge, need); ship.charge -= fromCharge; need -= fromCharge;
+  while (need > 1e-9 && ship.tank > 1e-9) {
+    const unit = Math.min(1, ship.tank);           // штука целиком (дробь — только остаток старого бака)
+    ship.tank = Math.max(0, ship.tank - unit); if (ship.tank < 1e-9) ship.tank = 0;
+    ship.charge = Math.min(T.store > 0 ? Math.max(T.store, T.Y) : T.Y, unit * T.Y);
+    const t = Math.min(ship.charge, need); ship.charge -= t; need -= t;
+  }
+  if (ship.charge < 1e-9) ship.charge = 0;
+  return need;
+}
+// Поставить долю f: меньше нынешней — сжечь разницу; больше — добавить (сперва заряд, потом бак).
+function setShipFuel(ship, f) {
+  const T = shipTank(ship); if (!T) return;
+  const want = Math.max(0, Math.min(1, f)) * T.full, cur = shipEnergy(ship, T);
+  if (want < cur - 1e-9) { shipSpend(ship, cur - want, T); return; }
+  let add = want - cur;
+  const c = Math.min(add, T.store - ship.charge); if (c > 0) { ship.charge += c; add -= c; }
+  if (add > 0) ship.tank = Math.min(T.cap, ship.tank + add / T.Y);
+}
+// Бак словами для карточек: «37 из 100 шт. · заряд 1 400 / 5 000».
+function shipTankText(ship) {
+  const T = shipTank(ship); if (!T) return 'нет — реактор';
+  const n = x => Math.round(x).toLocaleString('ru-RU');
+  return n(Math.floor(ship.tank + 1e-9)) + ' из ' + n(T.cap) + ' шт. ' + FUEL[T.key].name.toLowerCase() +
+    ' · заряд ' + n(ship.charge) + ' / ' + n(T.store);
+}
+// Сколько штук стоит полная доля по итогу shipStats: бак плюс аккумуляторы в пересчёте на штуки.
+const statsFullUnits = st => (st.fuelUnits || 0) + (st.store || 0) / ((FUEL[st.fuelKey] || {}).yield || 1);
+// Полный бак и заряд (новый корабль, смена сборки).
+function fillShipFuel(ship) { delete ship.fuel; delete ship.tank; delete ship.charge; ship.fuel = 1; shipTank(ship); }
+
 // Снимок сборки корабля в его собственное поле: меню корабля правит уже ЕГО палубы, а не чертёж.
 function shipOwnMods(ship) {
   if (ship.mods) return ship.mods;

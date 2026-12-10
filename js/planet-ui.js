@@ -192,7 +192,7 @@ const PlanetUI = (() => {
     return '<div class="ph">Корабли на планете</div>' + here.map(s => {
       const st = Ship.stats(tbl, s);
       const cargo = st.capacity > 0 ? Math.min(1, Ship.cargoUsed(s) / st.capacity) : 0;
-      const fuel = typeof s.fuel === 'number' ? s.fuel : 1;
+      const fuel = shipFuel(s);
       const cls = shipDesign(s) ? shipClassName(shipDesign(s)) : '—';
       return '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '">' +
         '<span class="dot" style="background:' + (s.npc ? '#f0883e' : '#3fb950') + '" title="' +
@@ -469,8 +469,8 @@ const PlanetUI = (() => {
     let out = cell('Трюм', n0(used) + ' / ' + n0(st.capacity), used / st.capacity) +
       cell('Буры шахтёра', drillText(ship), Math.min(1, drillCount(ship) / 20), drillCount(ship) < 1) +
       cell('Жизнеобеспечение', hrs(Ship.lifeTicks(tbl, ship, st)), lifeF, lifeF <= COL.ALERT_LIFE) +
-      (Ship.tankOf(ship) ? cell('Бак', Math.round((typeof ship.fuel === 'number' ? ship.fuel : 1) * 100) + ' % · ' +
-        FUEL[Ship.tankOf(ship).key].name.toLowerCase(), typeof ship.fuel === 'number' ? ship.fuel : 1, (ship.fuel || 0) < 0.2) : '');
+      (Ship.tankOf(ship) ? cell('Бак', Math.round(shipFuel(ship) * 100) + ' % · ' + shipTankText(ship),
+        shipFuel(ship), shipFuel(ship) < 0.2) : '');
     if (col) {
       const s = Colony.summary(col, ctxRef.surf);
       out += cell('Склад', n0(s.used) + ' / ' + n0(s.cap), s.used / s.cap, s.room <= 0) +
@@ -541,7 +541,7 @@ const PlanetUI = (() => {
       '<button data-act="unload" ' + (Ship.cargoUsed(ship) > 0 ? '' : 'disabled') + '>Выгрузить всё</button>' +
       '<button data-act="recharge" ' + (col.food > 0 && lifeF < 1 ? '' : 'disabled') + '>Зарядить пищей</button>' +
       '<button data-act="holdfood" ' + ((ship.cargo || {}).food > 0 && lifeF < 1 ? '' : 'disabled') + '>Зарядить из трюма</button>' +
-      (Ship.tankOf(ship) ? '<button data-act="refuel" ' + ((ship.fuel ?? 1) < 1 - 1e-6 ? '' : 'disabled') + '>Заправить (' +
+      (Ship.tankOf(ship) ? '<button data-act="refuel" ' + (shipFuel(ship) < 1 - 1e-6 ? '' : 'disabled') + '>Заправить (' +
         FUEL[Ship.tankOf(ship).key].name.toLowerCase() + ': трюм, склад)</button>' : '') + '</div>'
       : '<div class="note">Перегрузка возможна, только когда корабль у этой планеты.</div>';
 

@@ -605,22 +605,19 @@ const BIOMASS = ['microbiota', 'flora', 'bitumen'];
 // Ранг редкости небиологических ресурсов — порядок как в реальной вселенной (утверждён пользователем).
 // Средняя по галактике распространённость ресурса ранга n ∝ 1/n² — условная «квадратичная лесенка»
 // вместо реального разброса в десятки порядков. Подгоняется инструментом tools/balance.js.
-// ЗАМЕР РЕДКОСТИ (tools/resource-stats.js, галактика #1, 32967 планет): avg — средняя
-// концентрация ресурса на планету, rel — во сколько раз это больше среднего по всем ресурсам
-// (2.417). Пересчитывать после правок генератора или таблицы ресурсов.
+// ЗАМЕР РЕДКОСТИ 8 видов сырья (node tools/resource-stats.js --write, галактика #1, 32 967 планет,
+// 3,5 млн гексов): avg — средний запас на гекс галактики, rel — запас к водороду (водород = 1).
+// Антиматерии на планетах нет — допущение «вдесятеро реже родия», как в цене. Руками не править,
+// пересчитывать после правок генератора или RES_DIST. Цена сырья — RESOURCE_VALUE ниже.
 const RESOURCE_STATS = {
-  silicates: { avg: 4.774, rel: 1.976 },
-  rareEarth: { avg: 1.194, rel: 0.494 },
-  superdense: { avg: 0.297, rel: 0.123 },
-  silicon: { avg: 2.122, rel: 0.878 },
-  niobium: { avg: 0.765, rel: 0.316 },
-  isotopes: { avg: 0.533, rel: 0.22 },
-  hydrogen: { avg: 17.475, rel: 7.231 },
-  tritium: { avg: 0.393, rel: 0.163 },
-  antimatter: { avg: 0.234, rel: 0.097 },
-  microbiota: { avg: 0.608, rel: 0.252 },
-  flora: { avg: 0.31, rel: 0.128 },
-  bitumen: { avg: 0.295, rel: 0.122 },
+  hydrogen: { avg: 27.33, rel: 1 },
+  regolith: { avg: 15.62, rel: 0.5714 },
+  water: { avg: 10.55, rel: 0.3858 },
+  cryo: { avg: 2.046, rel: 0.07485 },
+  biomass: { avg: 0.602, rel: 0.02202 },
+  osmirid: { avg: 0.3812, rel: 0.01395 },
+  rhodium: { avg: 0.01583, rel: 0.000579 },
+  antimatter: { avg: 0.001583, rel: 0.0000579 },
 };
 
 // ОТНОСИТЕЛЬНАЯ СТОИМОСТЬ СЫРЬЯ — универсальный эталон, ОДНА формула на все двенадцать, как
@@ -708,15 +705,15 @@ function raceFactors(env, tox, raceKey) {
 
 
 const RESOURCE_VALUE = {
-  // НОВЫЕ 8 — логарифм от редкости (tools/buildprice.js --write-values). Руками не править.
+  // НОВЫЕ 8 — степенная шкала от редкости, разлёт 1:100 (tools/buildprice.js --write-values). Руками не править.
   hydrogen: 7,
   regolith: 9,
   water: 11,
   cryo: 23,
-  biomass: 46,
-  osmirid: 65,
-  rhodium: 211,
-  antimatter: 671,
+  biomass: 42,
+  osmirid: 52,
+  rhodium: 232,
+  antimatter: 688,
   // СТАРЫЕ 12 — остаются ради складов сохранённых колоний (формула v2, прежний замер).
   silicates: 20, rareEarth: 75, superdense: 295,
   silicon: 40, niobium: 115, isotopes: 165,

@@ -1,0 +1,75 @@
+// СВОДНЫЕ ЧИСЛА ПО ВСЕМ КОЛОНИЯМ МИРА — среднее, минимум, максимум (просьба пользователя 2026-12-10:
+// «подробный отчёт по средним, минимальным и максимальным показателям по всем колониям в сумме»).
+// Читает сохранения прогона мира (tools/colony.js --world --wsave) и ставит их рядом столбцами.
+// Своих расчётов игры нет — только статистика по тому, что записал прогон.
+//   node tools/world-stats.js метка=файл.save.json [метка=файл …] > отчёт.md
+const fs = require('fs');
+const runs = process.argv.slice(2).map(a => { const i = a.indexOf('='); return { name: a.slice(0, i), f: JSON.parse(fs.readFileSync(a.slice(i + 1), 'utf8')) }; });
+const DAY = 144;
+const fmt = v => v == null || !isFinite(v) ? '—' : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('ru-RU').replace(/,/g, ' ') : (Math.round(v * 10) / 10).toString().replace('.', ',');
+const stat = xs => { xs = xs.filter(x => x != null && isFinite(x)); if (!xs.length) return null;
+  const s = xs.slice().sort((a, b) => a - b); return { n: xs.length, avg: xs.reduce((a, b) => a + b, 0) / xs.length, min: s[0], max: s[s.length - 1], med: s[Math.floor((s.length - 1) / 2)] }; };
+const cell = st => st ? fmt(st.avg) + ' · ' + fmt(st.min) + '…' + fmt(st.max) + (st.n ? ' (' + st.n + ')' : '') : '—';
+
+const data = runs.map(r => {
+  const lives = [].concat(...r.f.slots.map(s => s.lives));
+  const alive = lives.filter(L => L.died == null);
+  const age = L => ((L.died == null ? L.end : L.died) - L.born) / DAY;
+  const mile = (L, k) => L.miles && L.miles[k] != null ? (L.miles[k] - L.born) / DAY : null;
+  const det = L => L.detail || {};
+  const sumObj = o => Object.values(o || {}).reduce((a, b) => a + b, 0);
+  const nBld = L => sumObj(Object.fromEntries(Object.entries(det(L).buildings || {}).map(([k, v]) => [k, v.length])));
+  const count = (L, k) => ((det(L).buildings || {})[k] || []).length;
+  return { name: r.name, lives, alive, rows: {
+    'Жизней всего': { v: lives.length },
+    'Смертей': { v: lives.length - alive.length },
+    'Живых к концу': { v: alive.length },
+    'Дошли до космодрома (все жизни)': { v: lives.filter(L => mile(L, 'port') != null).length },
+    'Дошли до научного центра (все жизни)': { v: lives.filter(L => mile(L, 'science') != null).length },
+    'Возраст погибших, сут': { s: stat(lives.filter(L => L.died != null).map(age)) },
+    'Майнинг-ферма, сут от рождения': { s: stat(lives.map(L => mile(L, 'mfarm'))) },
+    'Компоненты на космодром, сут': { s: stat(lives.map(L => mile(L, 'comps'))) },
+    'Космодром, сут от рождения': { s: stat(lives.map(L => mile(L, 'port'))) },
+    'Производство 2 ур., сут': { s: stat(lives.map(L => mile(L, 'prod2'))) },
+    'Научный центр, сут': { s: stat(lives.map(L => mile(L, 'science'))) },
+    '— живые к концу —': { h: true },
+    'Население': { s: stat(alive.map(L => L.pop)) },
+    'Население, максимум за жизнь': { s: stat(alive.map(L => L.maxPop)) },
+    'Работники / места': { s: stat(alive.map(L => det(L).jobs ? det(L).workers / det(L).jobs * 100 : null)), unit: '%' },
+    'Зданий': { s: stat(alive.map(nBld)) },
+    'Шахт и культиваторов': { s: stat(alive.map(L => ['mine_s', 'mine_c', 'mine_e', 'mine_b'].reduce((a, k) => a + count(L, k), 0))) },
+    'Куполов': { s: stat(alive.map(L => count(L, 'dome'))) },
+    'Производств': { s: stat(alive.map(L => count(L, 'prod'))) },
+    'Кораблей во флоте': { s: stat(alive.map(L => (det(L).fleet || []).filter(x => !/†/.test(x)).length)) },
+    'Постоянных маршрутов': { s: stat(alive.map(L => det(L).lines)) },
+    'Вахт': { s: stat(alive.map(L => det(L).subs)) },
+    'Крипта': { s: stat(alive.map(L => L.crypto)) },
+    'Токсичность': { s: stat(alive.map(L => det(L).tox)) },
+    'Реголит на складе': { s: stat(alive.map(L => (det(L).stock || {}).regolith || 0)) },
+    'Осмирид на складе': { s: stat(alive.map(L => (det(L).stock || {}).osmirid || 0)) },
+    'Криолёд на складе': { s: stat(alive.map(L => (det(L).stock || {}).cryo || 0)) },
+    'Вода на складе': { s: stat(alive.map(L => (det(L).stock || {}).water || 0)) },
+    'Биомасса на складе': { s: stat(alive.map(L => (det(L).stock || {}).biomass || 0)) },
+    'Компонентов на складе (штук)': { s: stat(alive.map(L => sumObj(det(L).comp))) },
+    'Сносов за долги (все жизни)': { s: stat(lives.map(L => L.demolished || 0)) },
+  } };
+});
+
+console.log('# Сводка мира: среднее · мин…макс (число колоний)\n');
+console.log('Источники: ' + runs.map((r, i) => r.name).join(' | ') + '. Прогон `tools/colony.js --world --gseed=2 --ticks=8640 --route=need` — 12 колоний, 60 суток. Собрано `node tools/world-stats.js`.\n');
+console.log('| Показатель | ' + data.map(d => d.name).join(' | ') + ' |');
+console.log('|---|' + data.map(() => '---').join('|') + '|');
+for (const k of Object.keys(data[0].rows)) {
+  if (data[0].rows[k].h) { console.log('| **' + k.replace(/—/g, '').trim() + '** |' + data.map(() => '').join(' |') + ' |'); continue; }
+  console.log('| ' + k + ' | ' + data.map(d => { const x = d.rows[k]; return x.v != null ? String(x.v) : cell(x.s) + (x.unit && x.s ? ' ' + x.unit : ''); }).join(' | ') + ' |');
+}
+// Причины гибели
+console.log('\n## Причины гибели (последняя убыль населения)\n');
+const causes = new Set(); data.forEach(d => d.lives.forEach(L => L.cause && causes.add(L.cause)));
+console.log('| Причина | ' + data.map(d => d.name).join(' | ') + ' |'); console.log('|---|' + data.map(() => '---').join('|') + '|');
+for (const c of causes) console.log('| ' + c + ' | ' + data.map(d => d.lives.filter(L => L.cause === c).length).join(' | ') + ' |');
+console.log('\n## Корень гибели (первый снос за долги — чего не хватило)\n');
+const roots = new Set(); const rootOf = L => L.died == null ? null : L.root ? L.root.split(' (')[0] : 'сносов не было';
+data.forEach(d => d.lives.forEach(L => rootOf(L) && roots.add(rootOf(L))));
+console.log('| Корень | ' + data.map(d => d.name).join(' | ') + ' |'); console.log('|---|' + data.map(() => '---').join('|') + '|');
+for (const c of roots) console.log('| ' + c + ' | ' + data.map(d => d.lives.filter(L => rootOf(L) === c).length).join(' | ') + ' |');

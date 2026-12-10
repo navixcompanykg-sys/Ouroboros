@@ -119,8 +119,8 @@ const Routes = (() => {
   }
 
   // ---------- что даёт гекс за один съём ----------
-  // Без генератора колония жжёт только водород (Colony.step: burnH2) — тритий и антиматерия для
-  // цели «энергия» тогда ничего не стоят, сканер их не засчитывает.
+  // Без генератора у колонии нечем жечь тяжёлое топливо — для цели «энергия» тогда ценен только
+  // водород, сканер прочее не засчитывает.
   const weight = (target, gen) => target === 'e' && !gen ? (k => k === 'hydrogen' ? 1 : 0) : ROUTE_TARGETS[target].w;
   // share — доля гекса за съём шахтёрами корабля (Ship.mineShare): 50 / 70 / 100 % по уровню.
   function hexYield(hex, target, gen = true, share) {
@@ -323,7 +323,7 @@ const Routes = (() => {
   // видит), где гекс даёт хоть что-то из нужного. Нет критического или нигде его нет — null.
   // Сколько батарей вида k корабль может взять в рейс: трюм, бак (если залит этим) и излишек колонии.
   function fuelAvail(ship, col, k) {
-    const T = Ship.tankOf(ship), inTank = T && T.key === k ? (typeof ship.fuel === 'number' ? ship.fuel : 1) * T.units : 0;
+    const T = Ship.tankOf(ship), inTank = T && T.key === k ? shipEnergy(ship, T) / T.Y : 0;   // бак и заряд — в штуках
     return ((ship.cargo || {})[k] || 0) + inTank + Math.max(0, ((col.comp || {})[k] || 0) - ROUTE.FUEL_KEEP);
   }
   // Топливо под режим рейса (FUEL_PRIORITY): первое по приоритету, которого хватает на need(k)
@@ -417,7 +417,7 @@ const Routes = (() => {
     Ship.refuel(ship, col);
     // Сверх бака — батареи в трюм (их колония хранит в col.comp). Колонии оставляем FUEL_KEEP штук:
     // на них её генератор держит здания.
-    const fuelNow = typeof ship.fuel === 'number' ? ship.fuel : 1;
+    const fuelNow = shipFuel(ship);
     if ((pick.fuelNeed || 0) > fuelNow + 1e-9) {
       const T = Ship.tankOf(ship);
       const want = T ? Math.ceil((pick.fuelNeed - fuelNow) * T.units) : 0;
@@ -505,7 +505,7 @@ const Routes = (() => {
       for (const k of FUEL_PRIORITY.sys) {
         if (!(fuelAvail(ship, col, k) > 0)) continue;
         ship.fuelKey = k;
-        const p = fallback(), units = shipStats(shipDesign(ship), k).fuelUnits;
+        const p = fallback(), units = statsFullUnits(shipStats(shipDesign(ship), k));
         ship.fuelKey = was;
         if (p && !p.err && fuelAvail(ship, col, k) + ROUTE.FUEL_KEEP >= (p.fuelNeed || 0) * units) { Ship.setFuelKey(ship, k); return p; }
       }
@@ -598,14 +598,16 @@ const Routes = (() => {
   function burnFuel(ship, frac) {
     const T = Ship.tankOf(ship);
     if (!(frac > 0) || !T) return;
-    let cur = typeof ship.fuel === 'number' ? ship.fuel : 1;
-    // Бака не хватает — долив в полёте из батарей в трюме (их грузит prepare на дальний рейс).
-    if (frac > cur) {
+    // Энергия на перелёт — доля полного запаса; жжётся штуками из бака (shipSpend).
+    const E = frac * T.full;
+    // Бака не хватает — долив в полёте из штук в трюме (их грузит prepare на дальний рейс).
+    const short = E - shipEnergy(ship, T);
+    if (short > 0) {
       const have = (ship.cargo || {})[T.key] || 0;
-      const take = Math.min(have, Math.ceil((frac - cur) * T.units - 1e-9));
-      if (take > 0) { ship.cargo[T.key] -= take; if (ship.cargo[T.key] <= 1e-9) delete ship.cargo[T.key]; cur += take / T.units; }
+      const take = Math.min(have, Math.ceil(short / T.Y - 1e-9));
+      if (take > 0) { ship.cargo[T.key] -= take; if (ship.cargo[T.key] <= 1e-9) delete ship.cargo[T.key]; ship.tank += take; }
     }
-    ship.fuel = Math.max(0, Math.min(1, cur - frac));
+    shipSpend(ship, E, T);
   }
 
   // ---------- ПУТЕВОЙ ЛИСТ: облёт планет системы по нуждам колонии ----------
@@ -695,7 +697,7 @@ const Routes = (() => {
       const surf = env.surface(gs.id, p.index); if (!surf) continue;
       const b = bestHexAt(gs.id, p.index, surf, R.w, T, Ship.mineShare(ship), R.left); if (!b || b.v <= 0) continue;
       const sec = legSec(fsL, gs.id, cur, gs.id, p), f = legFuel(fsL, gs.id, cur, gs.id, p) + legFuel(fsL, gs.id, p, gs.id, hp);
-      if (!isFinite(sec) || f > (typeof ship.fuel === 'number' ? ship.fuel : 1) + 1e-9) continue;
+      if (!isFinite(sec) || f > shipFuel(ship) + 1e-9) continue;
       const score = b.v / (sec + 10);
       if (!best || score > best.score) best = { p, sec, f: legFuel(fsL, gs.id, cur, gs.id, p), score };
     }
@@ -744,7 +746,7 @@ const Routes = (() => {
       // Без этой проверки прогон мира падал, как только такой корабль брал рейс снабжения (2026-12-09).
       const T = Ship.tankOf(ship);
       if (!T) return { k, L };
-      const now = (typeof ship.fuel === 'number' ? ship.fuel : 1) * T.units;
+      const now = shipEnergy(ship, T) / T.Y;   // бак и заряд — в штуках
       const more = Math.ceil(need - now) - ((ship.cargo || {})[k] || 0);
       if (more > 0) { col.comp[k] -= more; ship.cargo = ship.cargo || {}; ship.cargo[k] = (ship.cargo[k] || 0) + more; }
       return { k, L };
@@ -977,7 +979,13 @@ const Routes = (() => {
     // пока на складе меньше LINE.STOCK_DAYS суток содержания по ресурсам маршрута (col.lineDay) или вахте
     // на остановке не хватает провизии на сутки. Иначе корабль стоит дома и топлива не жжёт.
     const day = col.lineDay || {}, keys = [].concat(...L.stops.map(s => s.keys));
-    const stocked = keys.every(k => day[k] > 0 && (col.stock[k] || 0) >= day[k] * LINE.STOCK_DAYS);
+    // ВЕХА ПРОСИТ ПОДВОЗ — ЛЕТИМ, ДАЖЕ ЕСЛИ СКЛАД «ПОЛОН» (2026-12-10). Проверка космодрома засчитывает
+    // склад как месяц подпитки (склад ÷ 30), а здесь склад полон уже на 10 сутках: между порогами маршрут
+    // стоял, подвоз по факту (rate) оставался нулём, и веха ждала, пока склад проедят. С трюмом доверху
+    // так Вемор-762 c получила космодром на 21-е сутки вместо 2,5-х. Колония сама просит ресурс маршрутом
+    // (col.lineNeed) — значит, ему и лететь.
+    const asked = keys.some(k => (col.lineNeed || []).includes(k));
+    const stocked = !asked && keys.every(k => day[k] > 0 && (col.stock[k] || 0) >= day[k] * LINE.STOCK_DAYS);
     const legs0 = lineLegs(tbl, ship, env, r, 0);
     if (legs0.some(l => !isFinite(l.sec))) return lineWait(ship, T, col, 'маршрут не проложен');
     // Вахта «голодна», только если колония ей ЕСТЬ что дать: иначе баржа летала порожняком (Бешар).
@@ -1001,7 +1009,7 @@ const Routes = (() => {
     let fuelNeed = null;
     for (const k of FUEL_PRIORITY[deep ? 'deep' : 'sys']) {
       ship.fuelKey = k;
-      const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = shipStats(shipDesign(ship), k).fuelUnits;
+      const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = statsFullUnits(shipStats(shipDesign(ship), k));
       ship.fuelKey = was;
       if (fuelAvail(ship, col, k) >= f * units) { Ship.setFuelKey(ship, k); fuelNeed = f; break; }
     }
@@ -1009,7 +1017,7 @@ const Routes = (() => {
       // Межзвёздному кругу — заказ генератору колонии на углеводороды (как у дальнего рейса, critPick).
       if (deep) {
         ship.fuelKey = 'energy2';
-        const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = shipStats(shipDesign(ship), 'energy2').fuelUnits;
+        const f = lineLegs(tbl, ship, env, r, 0).reduce((a, l) => a + l.fuel, 0), units = statsFullUnits(shipStats(shipDesign(ship), 'energy2'));
         ship.fuelKey = was;
         if (isFinite(f)) col.wantEnergy = { 2: Math.ceil(f * units * 1.1) + ROUTE.FUEL_KEEP };
       }

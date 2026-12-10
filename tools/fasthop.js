@@ -103,7 +103,7 @@ function runSystem(star) {
     const q = planets[i + dir];
     const fsL = Ship.loaded(fsEmpty, G.loadFactor(hull, Ship.cargoMass(ship)));
     const need = Routes.legFuel(fsL, star.id, p, star.id, q);
-    if (need > ship.fuel + 1e-9) {
+    if (need > G.shipFuel(ship) + 1e-9) {
       // Бака не хватает. ТОПЛИВО ТЕПЕРЬ ДЕЛАЕТ ГЕНЕРАТОР ИЗ СЫРЬЯ ТРЮМА (ТЗ §7.0): есть из чего —
       // ждём такт и доливаем; нет, но планета даёт нужное сырьё — ждём и снимаем ещё; совсем
       // нечего — застрял.
@@ -117,7 +117,7 @@ function runSystem(star) {
       end = 'застрял: бака нет, топлива тут нет'; break;
     }
     const sec = Routes.legSec(fsL, star.id, p, star.id, q);
-    ship.fuel -= need; fuelBurned += need * tank.units;
+    G.setShipFuel(ship, G.shipFuel(ship) - need); fuelBurned += need * tank.units;
     now += sec * 1000;
     i += dir;
   }
@@ -135,7 +135,7 @@ function runSystem(star) {
     name: star.name, type: star.type.key, zone: star.zone, planets: planets.length,
     fuelPlanets: fuelPerHarvest.filter(x => x > 0).length, maxFuel: Math.max(...fuelPerHarvest),
     harvests, hours, end: end || 'лимит шагов', vol, perHour: vol / hours, stayPerHour,
-    fuelBurned, fuelMined, tankLeft: ship.fuel,
+    fuelBurned, fuelMined, tankLeft: G.shipFuel(ship),
   };
 }
 

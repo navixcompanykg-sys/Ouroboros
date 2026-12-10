@@ -213,14 +213,14 @@
   // чисел, а группами — как паспорт корабля.
   function renderStats() {
     const d = shipDesign(ship), st = Ship.stats(tbl, ship);
-    const tank = Ship.tankOf(ship), fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
+    const tank = Ship.tankOf(ship), fuel = shipFuel(ship);
     const lt = Ship.lifeTicks(tbl, ship, st);
     const rows = [
       ['grp', 'Полёт'],
       ['Ускорение', n2(st.accel) + ' ед./с²'],
       ['Систему насквозь', fmtT(st.accel > 0 ? travelTime(st.accel, 2 * SYSTEM_RADIUS * AU) : Infinity)],
       ['Запас Δv', isFinite(st.dv) ? n0(st.dv * fuel) + ' / ' + n0(st.dv) : 'от реактора'],
-      ['Бак', tank ? Math.round(fuel * 100) + ' % · ' + FUEL[tank.key].name.toLowerCase() : 'нет'],
+      ['Бак', tank ? Math.round(fuel * 100) + ' % · ' + shipTankText(ship) : 'нет'],
       ['grp', 'Корпус'],
       ['Масса', n0(st.mass) + ' т'],
       ['Прочность модулей', n0(st.durability || 0)],
@@ -330,7 +330,7 @@
   // ---------- ВЕРХНЯЯ ЛЕНТА ДЕЙСТВИЙ (решение пользователя 2026-12-09: кнопки наверх) ----------
   function renderActs() {
     const st = Ship.stats(tbl, ship), tank = Ship.tankOf(ship);
-    const fuel = typeof ship.fuel === 'number' ? ship.fuel : 1;
+    const fuel = shipFuel(ship);
     const lifeF = Ship.lifeShare(tbl, ship, st);
     const here = ship.landed && ship.planet != null;
     const keep = Ship.genKeep(ship);

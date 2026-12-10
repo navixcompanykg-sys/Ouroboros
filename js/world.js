@@ -124,7 +124,7 @@ const World = (() => {
     s.fixed18 = true;
     const d = s.design && shipDesign(s);
     if (d && !designModules(d).some(k => isEngine(k)) && typeof START_DESIGN === 'string') {
-      s.design = START_DESIGN; s.fuel = 1;
+      s.design = START_DESIGN; delete s.tank; delete s.charge; s.fuel = 1;
       if (state.design) state.design = START_DESIGN;
     }
     save();
@@ -166,11 +166,24 @@ const World = (() => {
     if (!landed) a.mine = null; // взлетел — добыча прекращается
     save();
   }
-  // Корабль игрока — имя дизайна из конструктора (ships.js); топливо — доля полного бака (0…1).
+  // Корабль игрока — имя дизайна из конструктора (ships.js). Топливо — ДОЛЯ полного запаса энергии
+  // (0…1): бак в штуках и заряд аккумуляторов живут у корабля (ship.tank/ship.charge, ships.js
+  // shipFuel/setShipFuel), доля из них выводится. Экраны полёта по-прежнему считают в доле.
   const design = () => active().design || null;
-  function setDesign(name) { const a = active(); a.design = name; a.fuel = 1; state.design = name; save(); }
-  const fuel = () => { const f = active().fuel; return typeof f === 'number' ? f : 1; };
-  function setFuel(f) { active().fuel = Math.max(0, Math.min(1, Math.round(f * 1e6) / 1e6)); save(); }
+  function setDesign(name) {
+    const a = active(); a.design = name; delete a.tank; delete a.charge; a.fuel = 1; state.design = name; save();
+  }
+  const fuel = () => {
+    const a = active();
+    if (typeof shipFuel === 'function') return shipFuel(a);
+    return typeof a.fuel === 'number' ? a.fuel : 1;
+  };
+  function setFuel(f) {
+    const a = active();
+    if (typeof setShipFuel === 'function' && shipTank(a)) setShipFuel(a, f);
+    else if (typeof shipTank !== 'function') a.fuel = Math.max(0, Math.min(1, Math.round(f * 1e6) / 1e6));
+    save();
+  }
   // КОГДА ПО КОРАБЛЮ ПОСЛЕДНИЙ РАЗ ПОПАЛИ — настенные миллисекунды (Date.now). Запрет посадки и ухода
   // из системы длится COMBAT_LOCK_T секунд (ТЗ §5.5), а часы системы идут 1:1 с настоящими, поэтому
   // одного числа хватает. Храним у КОРАБЛЯ, а не у экрана: иначе запрет снимался бы уходом на карту

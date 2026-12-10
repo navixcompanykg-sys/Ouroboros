@@ -172,7 +172,6 @@ function simulate(world, ticks, opts = {}) {
   Colony.resetPurse(resume ? (resume.purse != null ? resume.purse : +resume.col.crypto || 0) : 0);
   const col = resume ? Colony.wallet(resume.col) : Colony.blank(nowAt(0), gstar.id, p.index);
   if (!resume) {
-    col.floraBase = Math.round((p.composition.find(x => x.key === 'flora') || {}).value || 0);
     // СТАРТ «СТРОЮ САМ» (opts.fresh, ТЗ §8.35, как у игрока и NPC с 2026-12-09): колония пустая,
     // колонисты — пассажиры корабля, весь запас в его трюме; лагерь разворачивает автостройка.
     col.pop = opts.fresh ? 0 : G.START_LOAD.pax;
@@ -890,8 +889,6 @@ console.log('ЦЕНЫ: шахта ' + (COL_BUILDING.mine_s.cost.s || 0) + ' ст
 console.log('ЭНЕРГИЯ: шахта ' + COL_BUILDING.mine_s.h2 + ' водорода за такт, купол ' + COL_BUILDING.dome.h2
   + ', производство ' + COL_BUILDING.prod.h2 + '; содержание сырьём: купол ' + COL_BUILDING.dome.up
   + ', ферма ' + COL_BUILDING.farm.up + ', генератор ' + COL_BUILDING.gen.up + ', шахты ' + COL_BUILDING.mine_s.up);
-console.log('БАЗА НАСЕЛЕНИЯ по дикой флоре (§8.3): ' + (r.col.floraBase || 0)
-  + ((r.col.floraBase || 0) === 0 ? ' — своей жизни нет, пища только искусственная' : ''));
 
 console.log('\nГЕКСЫ ПОД ПЕРВЫЕ ШАХТЫ (следующие садятся на следующие по ценности):');
 for (const g in GROUPS) {

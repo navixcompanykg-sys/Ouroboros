@@ -83,10 +83,17 @@ const DOME_DAY = run('dome', B.dome.work), FARM_DAY = run('farm', true), BIO_DAY
 const RAW_PER_FOOD = sum(G.compMix('food', 1)) / G.compOut('food', 1);
 const FOOD_PER_BIO = COL.FARM_FOOD_YIELD[2][0] / (G.compMix("food", 2).biomass || 1);
 
+// СКОЛЬКО ЖИТЕЛЕЙ КОРМИТ ОДНА ФЕРМА 1 УРОВНЯ — из чисел игры, а не своим числом. Прежде стояли
+// COL.FARM_CAP 60 / FARM_ART_CAP 10 из старой экономики (люди на ферму); ферма давно работает
+// сборками (COL.FARM_OPS за такт, выход FARM_FOOD_YIELD), а купол ест набор DOME_MEAL на 10 мест.
+// С биомассой ферма делает пищу 2 ур., без неё — 1 ур.
+const farmFeeds = bio => { const f = bio ? 2 : 1;
+  return COL.FARM_OPS * COL.FARM_FOOD_YIELD[f][0] / COL.DOME_MEAL[f].food * COL.DOME_CAP; };
+
 // Издержки колонии из P жителей в сутки (+ разовая цена построек) при ёмкости купола q и наличии биомассы.
 function costs(P, q, bio) {
   const domes = P / (COL.DOME_CAP * q);
-  const farms = P / (bio ? COL.FARM_CAP : COL.FARM_ART_CAP);
+  const farms = P / farmFeeds(bio);
   // Сырьё на ИСКУССТВЕННУЮ пищу — по рецепту фермы (ТЗ §5.4.1): пища 1 ур. = вода 6 + реголит 4,
   // выход 1. Раньше здесь стояло COL.FOOD_YIELD.silicates — силикаты из старых 12 ресурсов, в
   // экономике на восьми их нет вовсе.

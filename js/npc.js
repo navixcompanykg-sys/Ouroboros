@@ -51,7 +51,6 @@ const Npc = (() => {
   function born(now, spot, surf) {
     const col = Colony.blank(now, spot.star, spot.planet);
     ownPurse(col, COL.CRYPTO_START);
-    col.floraBase = Math.round((spot.p.composition.find(x => x.key === 'flora') || {}).value || 0);
     // ЖИТЕЛЕЙ ПОКА НЕТ: колонисты сидят на СВОЁМ КОРАБЛЕ (решение пользователя 2026-12-09: «у него же
     // есть корабль на старте с колониальным модулем»). Сойдут, когда автостройка поставит купол —
     // ровно как у игрока. Без этого их убивает правило «Нет жилья: население −1 за такт».
@@ -70,6 +69,7 @@ const Npc = (() => {
     const stock = Colony.startStock();
     for (const k in stock) Colony.add(ship.cargo, k, stock[k]);
     for (const k in START_LOAD) if (k !== 'pax') Colony.add(ship.cargo, k, START_LOAD[k]);
+    fillStartHold(ship);                 // трюм доверху — тем же кодом, что у игрока
     col.fleet = [ship, { id: id0 + 1, design: SUPPLY_DESIGN, star: spot.star, planet: spot.planet, landed: true,
       at: now, fuel: 1, cargo: {}, pax: 0, seeded: true, npc: true }];
     col.nextShip = id0 + 2;

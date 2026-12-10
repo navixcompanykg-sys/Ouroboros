@@ -41,3 +41,27 @@ for (const r of ctx.RESOURCES) {
 }
 console.log(`\nпустая порода в среднем ${f(waste / hexes)} на гекс; пустых гексов ${f(100 * empty / hexes)} %, ` +
   `бедных (порода > 60) ${f(100 * poor / hexes)} %; водородных морей ${hsea} гексов`);
+
+// ---------- --write: ТАБЛИЦА РЕДКОСТИ RESOURCE_STATS В js/data.js ----------
+// avg — средний запас сырья на ГЕКС галактики (по всем гексам, а не только где оно есть): ею колония
+// взвешивает сырьё по редкости (склад кладёт редкое вперёд, выбор гекса). rel — запас к водороду.
+// Антиматерии на планетах нет (§5.2) — её редкость та же, что в цене (tools/buildprice.js AM_RARER):
+// вдесятеро реже родия. Иначе avg = 0 и деление на ноль.
+if (process.argv.includes('--write')) {
+  const fs = require('fs'), path = require('path');
+  const AM_RARER = 10;
+  const avg = {}, rel = {};
+  for (const k of keys) { avg[k] = st[k].sum / hexes; rel[k] = st[k].sum / ref; }
+  if (!(avg.antimatter > 0)) { avg.antimatter = avg.rhodium / AM_RARER; rel.antimatter = rel.rhodium / AM_RARER; }
+  const r4 = x => +x.toPrecision(4);
+  const dp = path.join(__dirname, '..', 'js', 'data.js');
+  const d0 = fs.readFileSync(dp, 'utf8'); let d = d0.replace(/\r\n/g, '\n');
+  const from = d.indexOf('const RESOURCE_STATS = {');
+  if (from < 0) throw new Error('RESOURCE_STATS не найден');
+  const to = d.indexOf('};', from) + 2;
+  const block = 'const RESOURCE_STATS = {\n' +
+    keys.map(k => `  ${k}: { avg: ${r4(avg[k])}, rel: ${r4(rel[k])} },`).join('\n') + '\n};';
+  d = d.slice(0, from) + block + d.slice(to);
+  fs.writeFileSync(dp, d0.includes('\r\n') ? d.replace(/\n/g, '\r\n') : d);
+  console.log('\nRESOURCE_STATS в js/data.js обновлён (8 видов сырья, галактика #1).');
+}

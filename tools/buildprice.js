@@ -213,7 +213,7 @@ if (WRITE_VALUES) {
   if (from < 0) throw new Error('RESOURCE_VALUE не найден');
   const nw = ctx.RESOURCES.map(r => '  ' + r.key + ': ' + price[r.key] + ',').join('\n');
   const block = 'const RESOURCE_VALUE = {\n' +
-    '  // НОВЫЕ 8 — логарифм от редкости (tools/buildprice.js --write-values). Руками не править.\n' +
+    '  // НОВЫЕ 8 — степенная шкала от редкости, разлёт 1:100 (tools/buildprice.js --write-values). Руками не править.\n' +
     nw + '\n' +
     '  // СТАРЫЕ 12 — остаются ради складов сохранённых колоний (формула v2, прежний замер).\n' +
     '  silicates: 20, rareEarth: 75, superdense: 295,\n' +
@@ -221,7 +221,7 @@ if (WRITE_VALUES) {
     '  tritium: 220, microbiota: 145, flora: 280, bitumen: 295,\n};';
   d = d.slice(0, from) + block + d.slice(to);
   fs.writeFileSync(dp, d0.includes('\r\n') ? d.replace(/\n/g, '\r\n') : d);
-  console.log('\nRESOURCE_VALUE в js/data.js обновлён по логарифмической шкале.');
+  console.log('\nRESOURCE_VALUE в js/data.js обновлён по степенной шкале.');
 }
 
 // ---------- ДОМНОЖИТЬ СОСТАВЫ ПОД ЗАДУМАННЫЕ МНОЖИТЕЛИ ----------

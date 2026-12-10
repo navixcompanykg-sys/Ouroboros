@@ -616,7 +616,9 @@
     const s = ship;
     // Пассивные системы едят энергию каждую секунду в космосе; на тяге это уже в расходе двигателя
     // (burnPerCycle), в дрейфе — здесь. На поверхности корабль на земле — не тратит (заправка).
-    if (!s.thrust && s.idleDv > 0 && !['landed', 'landing', 'takeoff', 'jumping'].includes(s.state)) useFuel(s.idleDv * dt);
+    // ОРБИТА БЕСПЛАТНА (решение пользователя 2026-12-10: «пусть вращение вокруг планеты будет
+    // бесплатным»): стоянка на орбите не ест энергию, как и стоянка на поверхности.
+    if (!s.thrust && s.idleDv > 0 && !['landed', 'landing', 'takeoff', 'jumping', 'orbit'].includes(s.state)) useFuel(s.idleDv * dt);
     s.thrust = false;
     if (s.hidden > 0) s.hidden -= dt;
     if (s.burnT > 0) { s.burnT -= dt; s.thrust = true; }
@@ -1516,6 +1518,10 @@
     $('g-speed').innerHTML = `<span>Скорость</span><b>${Math.round(kms).toLocaleString('ru-RU')} км/с</b>` +
       `<i>${pc >= 0.1 ? pc.toFixed(pc < 10 ? 1 : 0).replace('.', ',') + '% c' : '&lt;0,1% c'}</i>`;
     $('g-fuel').innerHTML = `<span>Топливо</span><b>${isFinite(ship.fuelMax) ? fuelPct(ship.fuel) : 'реактор'}</b>`;
+    // Радиация космоса в точке корабля — излучение звезды без экрана (starRadiationAt, surface.js),
+    // та же формула, что у планет до атмосферы. Звезда — в начале координат.
+    const rad = Math.round(starRadiationAt(sys.gstar, sys.star, Math.hypot(ship.x, ship.y)));
+    $('g-rad').innerHTML = `<span>Радиация</span><b>${rad}</b>`;
   }
 
   let lastCardKey = '';
