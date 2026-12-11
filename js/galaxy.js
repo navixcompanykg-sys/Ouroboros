@@ -204,6 +204,56 @@
   const DOT = { red: 0.9, yellow: 1.2, white: 1.2, blue: 1.7, neutron: 1, protostar: 1.4, blackhole: 1.6, nebula: 1.4 };
   const MAP_COLOR = { nebula: '#d08cff' }; // у туманности на карте свой цвет, а не цвет звезды внутри
 
+  // ЛИНИИ ПОРТАЛОВ (решение пользователя 2026-12-11: «звёзды, соединённые порталами, — линии, чтоб показывать,
+  // что между ними можно пройти через портал; такие маршруты видны всем игрокам вселенной»). Пара — станции
+  // с порталом у одного хозяина (у игрока все свои, у NPC — колония и её станции), расстояние не больше
+  // меньшей дальности из двух (Colony.portalLink — то же правило для кораблей). Пересчёт раз в 5 с.
+  const PORTAL_LY = (typeof Colony !== 'undefined' && Colony.PORTAL_LY) || [0, 2000, 5000, 10000];
+  let portalLinks = [], portalSig = '', portalAt = -1;
+  function portalScan() {
+    const owners = [];
+    const lvlOf = col => {
+      if (!col || !col.station || col.unpaid) return 0;
+      const b = (col.buildings || []).find(x => x.kind === 'portal' && !x.dead && !x.off);
+      return b ? (b.lvl || 1) : 0;
+    };
+    const mine = [];
+    for (const e of (World.colonyList ? World.colonyList() : [])) { const l = lvlOf(e.col); if (l) mine.push({ star: e.star, l }); }
+    owners.push(mine);
+    for (const e of (World.npcList ? World.npcList() : [])) {
+      const own = [];
+      for (const k in (e.col && e.col.npcSubs) || {}) { const l = lvlOf(e.col.npcSubs[k]); if (l) own.push({ star: +k.split(':')[0], l }); }
+      owners.push(own);
+    }
+    const out = [], seen = new Set();
+    for (const L of owners) for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+      const a = L[i], b = L[j]; if (a.star === b.star) continue;
+      const A = gal.stars[a.star], B = gal.stars[b.star]; if (!A || !B) continue;
+      if (Math.hypot(A.x - B.x, A.y - B.y) * LY_PER_KPC > Math.min(PORTAL_LY[a.l] || 0, PORTAL_LY[b.l] || 0)) continue;
+      const key = Math.min(a.star, b.star) + '-' + Math.max(a.star, b.star); if (seen.has(key)) continue;
+      seen.add(key); out.push({ a: A, b: B });
+    }
+    portalLinks = out; portalSig = [...seen].sort().join();
+  }
+  function drawPortalLinks() {
+    if (!portalLinks.length) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const { a, b } of portalLinks) {
+      const p = starPos(a), q = starPos(b);
+      ctx.strokeStyle = 'rgba(170,120,255,0.18)'; ctx.lineWidth = 5;            // мягкое сияние
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+      ctx.strokeStyle = 'rgba(200,170,255,0.85)'; ctx.lineWidth = 1.2; ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+      ctx.setLineDash([]);
+      for (const e of [p, q]) {                                                   // кольцо портала у звезды
+        ctx.strokeStyle = 'rgba(200,170,255,0.9)'; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(e.x, e.y, 6, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   const layer = document.createElement('canvas');
   let layerKey = '';
   function renderLayer() {
@@ -267,6 +317,7 @@
 
     drawStreams(scale);
     drawHoles(holes);
+    drawPortalLinks();
 
     // Подписи при сильном приближении.
     if (zr > 9) {
@@ -288,7 +339,8 @@
 
     // Неподвижная часть (свечение, сетка, звёзды) кэшируется и перерисовывается,
     // только когда сдвинулась камера или сменилось выделение сектора.
-    const key = [cam.x, cam.y, cam.zoom, cam.W, cam.H, cam.DPR, showGrid, selSector && selSector.key].join();
+    if (portalAt < 0 || t - portalAt > 5) { portalAt = t; portalScan(); }
+    const key = [cam.x, cam.y, cam.zoom, cam.W, cam.H, cam.DPR, showGrid, selSector && selSector.key, portalSig].join();
     if (key !== layerKey) { layerKey = key; renderLayer(); }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(layer, 0, 0);

@@ -223,7 +223,14 @@ function simulate(world, ticks, opts = {}) {
   const subs = resume && resume.subs ? resume.subs : {};
   for (const k in subs) Colony.wallet(subs[k]);
   const colAt = (s2, i2) => (s2 === gstar.id && i2 === p.index) ? col : subs[s2 + ':' + i2] || null;
-  const surfOf = (s2, i2) => surfs[s2 + ':' + i2] || (surfs[s2 + ':' + i2] = (pl => pl ? G.generateSurface(pl, gal.stars[s2]) : null)(G.sysBody(G.generateSystem(gal.stars[s2]), i2)));
+  const surfOf = (s2, i2) => {
+    if (surfs[s2 + ':' + i2]) return surfs[s2 + ':' + i2];
+    const sf = (pl => pl ? G.generateSurface(pl, gal.stars[s2]) : null)(G.sysBody(G.generateSystem(gal.stars[s2]), i2));
+    if (sf && sf.station && sf.host != null) sf.hostSurf = surfOf(s2, sf.host);   // шахта станции берёт газ с гиганта
+    return (surfs[s2 + ':' + i2] = sf);
+  };
+  // МИР ДЛЯ СТАНЦИЙ (ТЗ §8.36): кто где стоит — для порталов, ускорителей, занятых орбит и гексов под постройками.
+  Colony.setWorld({ galaxy: () => gal, colonies: () => [col].concat(Object.values(subs)), colonyAt: colAt });
   const routeEnv = {
     galaxy: () => gal,
     surface: surfOf,
@@ -256,6 +263,9 @@ function simulate(world, ticks, opts = {}) {
         + ' | склад суб=' + (k0 ? JSON.stringify(subs[k0].stock).slice(0, 90) : 'нет')
         + ' | дал=' + (ship.route && ship.route.gave ? JSON.stringify(ship.route.gave).slice(0, 60) : '—'));
     }
+    const SL = process.env.STOCKLOG && t >= +process.env.STOCKLOG, slog = w => { if (process.env.TRACE && t >= +process.env.TRACE) G.__trace = m => require('fs').writeSync(2, '  [' + t + ' ' + m + ']\n'); if (process.env.TRACE && t >= +process.env.TRACE) require('fs').writeSync(2, '[TR ' + t + ' ' + w + ' ' + Date.now() % 100000 + ']\n'); if (SL) (G.__pop = G.__pop || []).push('[STK ' + t + ' ' + w + '] рег ' + Math.round(col.stock.regolith || 0) + ' крио ' + Math.round(col.stock.cryo || 0) + ' вода ' + Math.round(col.stock.water || 0) + ' e1 ' + Math.round((col.comp || {}).energy1 || 0) + ' f1 ' + Math.round((col.comp || {}).food1 || 0) + ' трюм-вода ' + Math.round(((col.ship || ship || {}).cargo || {}).water || 0)); };
+    slog('начало');
+    if (process.env.PROGRESS && t % 72 === 0) process.stderr.write('[PROG ' + (t / COL.DAY_TICKS).toFixed(1) + ' сут ' + ((Date.now() - (G.__t0 || (G.__t0 = Date.now()))) / 1000).toFixed(0) + ' с] ' + col.buildings.filter(b => !b.dead).length + ' зд, маршр ' + Object.keys(col.lines || {}).length + ', флот ' + fleet.length + ', вахт ' + Object.keys(subs).length + '\n');
     {
       const pr = G.Npc.pilot(tbl, col, surf, now, routeEnv, {
         fleet,
@@ -265,6 +275,7 @@ function simulate(world, ticks, opts = {}) {
       shipAt = pr.route ? 'route' : pr.pick;
     }
 
+    slog('после пилота');
     // ── АВТОСТРОЙКА — настоящий Colony.autoStep (тот же, что в игре при включённой автостройке):
     // заказ производству и стройка. Своей логики стройки у прогона больше нет. Корабль у колонии
     // даёт на стройку свой трюм, как у игрока.
@@ -287,9 +298,10 @@ function simulate(world, ticks, opts = {}) {
       if (routeTrips <= 3 || routeTrips % 10 === 0) events.push([t, 'авторейс #' + routeTrips + ' с ' + ship.route.last.from + ': '
         + Math.round(ship.route.last.brought || 0) + ' (' + ((G.ROUTE_TARGETS[ship.route.target] || {}).unit || ship.route.target) + ')']);
     }
+    slog('после автостройки');
     const uniqWas = col.uniq, deadWas = col.buildings.filter(b => b.dead).length;
     const foodWas = col.food, cryptoWas = col.crypto, popWas = col.pop, logWas = G.__log.length;
-    Colony.step(col, surf);
+    Colony.step(col, surf); slog("после такта");
     // БЕЗРАБОТНЫЕ И ИЗБЫТОК ПИЩИ (просьба пользователя 2026-12-09: безработные понадобятся для расчёта цены
     // колониста). Только наблюдение: за последние полные сутки — среднее безработных, загрузка ферм и
     // запас мощности ферм в наборах купола за такт (свободные сборки × наборов на сборку).
@@ -317,6 +329,11 @@ function simulate(world, ticks, opts = {}) {
         : food < 1 ? 'неполный набор: нет пищи' : (col.stock.water || 0) < 1 ? 'неполный набор: нет воды'
         : 'убыль сытого купола (условия хуже нормы)';
       losses.push({ t, n: popWas - col.pop, cause });
+      if (process.env.POPLOG) {   // отладка: откуда убыль жителей
+        const dl = Colony.domeLoad(col).map(d => d.n + '/' + (d.cap || '?') + (d.fed === false ? '!' : '')).join(' ');
+        const fl = fleet.length, crew = fleet.reduce((a, x) => a + (x.pax || 0), 0) + ' (' + fleet.map(x => x.pax || 0).join(',') + ') вахты ' + Object.values(subs).reduce((a, c) => a + (c.pop || 0), 0) + ' (' + Object.keys(subs).length + ')';
+        (G.__pop = G.__pop || []).push('[POP ' + (t / COL.DAY_TICKS).toFixed(2) + '] ' + popWas + '→' + col.pop + ' ' + cause + ' | купола ' + dl + ' | флот ' + fl + ' экипажи ' + crew + ' | grow ' + (col.grow || 0).toFixed(2) + ' | tox ' + Math.round((Colony.ecology ? (Colony.ecology(col, surf) || {}).tox : 0) || 0) + ' | ' + G.__log.slice(logWas).map(l => l.text).filter(x => /жител|купол|Купол|экипаж/.test(x)).join(' ; ').slice(0, 200));
+      }
     }
     // Такт субколоний — тем же настоящим кодом (ТЗ §8.31).
     for (const key in subs) {
@@ -586,6 +603,8 @@ function worldSlot(slot) {
     const r = simulate({ st: w.st, p: w.p, surf }, END - (cont ? saved.t : t0), { fresh: true, deadCheck: true, state });
     cont = null;
     const abs = x => x == null ? null : t0 + x;
+    if (process.env.POPLOG) for (const x of G.__pop || []) console.error(x.replace('[POP ', '[POP яч ' + slot + ' +' + (t0 / COL.DAY_TICKS).toFixed(1) + ' '));
+    if (process.env.LOGGREP) { const re = new RegExp(process.env.LOGGREP); for (const l of G.__log) if (re.test(l.text)) console.error('[яч ' + slot + ' ' + ((t0 + (l.t || 0)) / COL.DAY_TICKS).toFixed(2) + '] ' + l.text); }
     const miles = {}; for (const k in r.miles) miles[k] = abs(r.miles[k]);
     // Причины: непосредственная — последняя убыль населения; корень — первый снос за долги
     // (чего не хватило) и нехватка энергии.
@@ -650,8 +669,12 @@ function colonyDetail(r, surf, w) {
     tox: e.tox, toxBase: e.base, radiation: e.radiation, pop: col.pop, workers: sum.workers, jobs: sum.jobs,
     domeCap: Colony.domeRates(col, surf).slots, grow1: +Colony.domeRates(col, surf).grow1.toFixed(2),
     crypto: Math.round(col.crypto || 0), goal: col.buildGoal || null, upGoal: col.upGoal || null,
+    money: { income: col.income, wage: col.wage, crypto: col.crypto, mfBurn: col.mfBurn },
+    fp: (() => { try { const p = Colony.fleetPlan(col); const keep = {}; for (const k of ["struct1","equip1","compute1","energy1","food1","weapon1"]) keep[k] = Math.round(Colony.upkeepKeep(col, k)); return { keep, order: col.order, upkeep: p.upkeep, nAll: (Colony.fleetOf(col)||[]).length, now: p.now, afford: p.afford, miners: p.miners, lines: p.lines, pay: p.pay, yard: col.yard || null, shipGoal: col.shipGoal || null }; } catch (e) { return String(e); } })(),
+    ledger: (() => { try { return Colony.ledger(col, surf); } catch (e) { return { err: String(e && e.stack || e).slice(0, 300) }; } })(),
+    prodLoad: col.prodLoad, farmTight: col.farmTight, mined: col.minedNow || null, daughterWhy: col.daughterWhy || null, subWhy: col.subWhy || null, order: col.order || null, queues: col.queues ? { build: col.queues.pool && col.queues.pool.build, upkeep: col.queues.pool && col.queues.pool.upkeep } : null, plan: col.plan || null, energy: col.energy, enNeed: col.enNeed, enGot: col.enGot, genRes: col.gen || null, keepE1: Colony.upkeepKeep ? Colony.upkeepKeep(col, "energy1") : null, keepF1: Colony.upkeepKeep(col, "food1"), dayE1: Colony.dayUpkeep ? Colony.dayUpkeep(col).comp.energy1 : null, growth: (() => { const g = Colony.growthView(col); return g && { m: g.m.name, bottleneck: g.bottleneck, kind: g.kind, limit: g.limit, after: g.after, eta: g.eta, prodDays: g.prodDays, days: g.days, need: g.need, supply: g.supply, use: g.use }; })(),
     fleet: [r.ship, r.ship2].concat(r.more || []).filter(Boolean).map(s => (s.design || s.name || '?') + (s.dead ? ' †' : '')),
-    lines: Object.keys(col.lines || {}).length, subs: Object.keys(r.subs || {}).length, hexes: surf.hexes.length,
+    lines: Object.keys(col.lines || {}).length, linesFull: col.lines || null, routes: [r.ship, r.ship2].concat(r.more || []).filter(Boolean).map(s => s.route && s.route.line ? { stops: s.route.line.stops, i: s.route.line.i, fieldLast: s.fieldLast || null, phase: s.route.phase, note: s.route.note || s.route.why || null } : { id: s.id, target: s.route && s.route.target, phase: s.route && s.route.phase, why: s.route && (s.route.note || s.route.why), landed: s.landed, planet: s.planet, star: s.star, tank: s.tank, charge: s.charge, burnU: s.burnU, e1: (s.cargo || {}).energy1, home: s.home }), subs: Object.keys(r.subs || {}).length, hexes: surf.hexes.length,
     planetType: w.p.type && (w.p.type.key || w.p.type), life: w.p.life, zone: w.st.zone, starType: w.st.type.key };
 }
 if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {

@@ -161,9 +161,60 @@ function generateSystem(gstar) {
 const moonIndex = (pi, k) => 10 * (pi + 1) + k;
 const sectorIndex = (pi, k) => 100 + FIELD.sectors * pi + k;
 const isMoonIndex = i => i >= 10 && i < 100;
-const isSectorIndex = i => i >= 100;
+const isSectorIndex = i => i >= 100 && i < 1000;
+// СТАНЦИИ (ТЗ §8.36, решения пользователя 2026-12-10…11): станция обращается вокруг планеты, как луна, и
+// занимает одну из 6 орбит лун (луны и станции вместе — не больше STATION_ORBITS). Номер станции —
+// 1000 + 10 × планета + место; место = номер орбиты луны (0…5), свободной от настоящих лун. Тело станции
+// ВЫВОДИТСЯ из номера (seed не нужен, бросков нет — мир не сдвигается); есть ли станция на этом месте,
+// знает мир (колонии), а не генератор.
+const STATION_ORBITS = 6;
+const stationIndex = (pi, slot) => 1000 + 10 * pi + slot;
+const isStationIndex = i => i >= 1000;
+// СТАНЦИИ НА ОРБИТЕ ЗВЕЗДЫ (решение пользователя 2026-12-11: «порталы строить только на станциях,
+// вращающихся на орбитах вокруг солнца, и только на дальних орбитах, иначе будут прям с планеты на планету
+// телепортироваться»). Номер 2000 + место; орбита — дальняя, за последней планетой (последняя орбита —
+// PLANET_MAX_A радиуса системы): STATION_FAR_A радиуса, мест STATION_FAR_SLOTS, разнесены по фазе (ДОПУЩЕНИЕ).
+const STATION_FAR_A = 0.97, STATION_FAR_SLOTS = 6;
+const farStationIndex = slot => 2000 + slot;
+const isFarStationIndex = i => i >= 2000;
+function farStationBody(sys, i) {
+  const slot = i - 2000; if (slot < 0 || slot >= STATION_FAR_SLOTS) return null;
+  const a = STATION_FAR_A * SYSTEM_RADIUS, p0 = sys.planets[0];
+  const omega = p0 ? p0.omega * Math.pow(p0.a / a, 1.5) : 0;
+  return { index: i, station: true, starOrbit: true, slot, name: (sys.star && sys.star.name ? sys.star.name : 'Звезда') + ' — дальняя станция ' + (slot + 1),
+    type: 'station', a, d: a / AU, phase: slot * 2 * Math.PI / STATION_FAR_SLOTS, omega, period: omega ? 2 * Math.PI / omega : Infinity,
+    tempK: p0 ? Math.round(p0.tempK * Math.sqrt(p0.a / a)) : 30, r: 0.5, clearR: 1, orbitR: 0.9,
+    radiusKm: 0, massE: 0, gSurf: 0, mu: 0, rReal: 0, habitable: false, life: 'none', composition: {}, hexRadius: 0 };
+}
+function farStationSlots(busy) {
+  const out = [];
+  for (let k = 0; k < STATION_FAR_SLOTS; k++) { const i = farStationIndex(k); if (!(busy || []).includes(i)) out.push(i); }
+  return out;
+}
+function stationBody(sys, i) {
+  if (isFarStationIndex(i)) return farStationBody(sys, i);
+  const host = sys.planets[Math.floor((i - 1000) / 10)], slot = (i - 1000) % 10;
+  if (!host || slot >= STATION_ORBITS || slot < (host.moons || []).length) return null;
+  const lo = host.orbitR + 2.5, hi = host.clearR - 1.5;
+  const ma = lo + (hi - lo) * (slot + 0.5) / STATION_ORBITS;
+  const period = MOONS.period0 * Math.pow(Math.max(1, ma) / Math.max(1, lo), 1.5);
+  return { index: i, moonOf: host.index, station: true, slot, name: host.name + ' — станция ' + (slot + 1),
+    type: 'station', a: host.a, d: host.d, phase: host.phase, omega: host.omega, period: host.period, tempK: host.tempK,
+    ma, mphase: slot * 1.047, momega: 2 * Math.PI / period, r: 0.5, clearR: 1, orbitR: 0.9,
+    radiusKm: 0, massE: 0, gSurf: 0, mu: 0, rReal: 0, habitable: false, life: 'none', composition: {}, hexRadius: 0 };
+}
+// Свободные места станций у планеты: орбиты лун, не занятые лунами, минус занятые станциями (busy — номера).
+function stationSlots(sys, pi, busy) {
+  const host = sys.planets[pi]; if (!host || host.moonOf != null) return [];
+  const out = [];
+  for (let k = (host.moons || []).length; k < STATION_ORBITS; k++) {
+    const i = stationIndex(pi, k); if (!(busy || []).includes(i)) out.push(i);
+  }
+  return out;
+}
 function sysBody(sys, i) {
   if (!sys || i == null) return null;
+  if (isStationIndex(i)) return stationBody(sys, i);
   if (isSectorIndex(i)) {
     const p = sys.planets[Math.floor((i - 100) / FIELD.sectors)];
     return (p && p.sectors && p.sectors[(i - 100) % FIELD.sectors]) || null;
@@ -288,6 +339,12 @@ function generateField(gstar, star, p) {
       const r = RS[key];
       if (r.ice && !ice) continue;
       probs[key] = { p: Math.min(1, r.p * rand(0.6, 1.4)), v: [Math.max(1, Math.round(r.v[0] * rich)), Math.max(1, Math.round(r.v[1] * rich))] };
+    }
+    // Нижний порог улова (FIELD.floor, решение 2026-12-11) — без бросков rng.
+    const ex = r => r ? r.p * (r.v[0] + r.v[1]) / 2 : 0;
+    for (const key in FIELD.floor || {}) {
+      const f = FIELD.floor[key], fv = [Math.max(1, Math.round(f.v[0] * rich)), Math.max(1, Math.round(f.v[1] * rich))];
+      if (ex(probs[key]) < f.p * (fv[0] + fv[1]) / 2) probs[key] = { p: f.p, v: fv };
     }
     const dphi = (k + 0.5) * 2 * Math.PI / n;
     p.sectors.push({

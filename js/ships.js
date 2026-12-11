@@ -508,7 +508,9 @@ function warpFuelK(st, p) {
 // Прикидка межзвёздного перелёта: время разгона до c, торможения и доля бака. Топливо идёт по ВРЕМЕНИ
 // работы двигателя (запас st.dv = время горения × a₀): секунда тяги на мощности p стоит a₀·p·fuelK.
 // kpc — длина перелёта: для «Экономно» по ней считается время полёта по инерции (cruise, с).
-function warpEstimate(st, mode, kpc) {
+// u0 — скорость, с которой корабль уже выходит из системы (ускоритель станции, ТЗ §8.36): разгон
+// начинается с неё, торможение — как обычно.
+function warpEstimate(st, mode, kpc, u0) {
   // ЕСЛИ ДВИГАТЕЛИ ЦЕЛИКОМ КОРМИТ РЕАКТОР — экономить нечего: «Экономно» летит как «Быстро».
   const free = warpFuelK(st, 1) === 0;
   const p = 1, a = st.accel, fk = warpFuelK(st, 1);
@@ -516,7 +518,8 @@ function warpEstimate(st, mode, kpc) {
   const eco = u < WARP_JUMP_U - 1e-6;   // цена скорости 10 — «Экономно» = «Быстро», со скачком
   // Межзвёздный участок: разгон от скорости выхода из системы, торможение до скорости входа в систему.
   const ve = Math.min(v, edgeSpeed(a));
-  const ta = Math.max(0, deepTimeTo(a, v) - deepTimeTo(a, ve)), tb = Math.max(0, deepTimeTo(AP_BRAKE * a, v) - deepTimeTo(AP_BRAKE * a, ve));
+  const va = Math.min(v, Math.max(ve, (u0 || 0) * SHIP_LIGHT));
+  const ta = Math.max(0, deepTimeTo(a, v) - deepTimeTo(a, va)), tb = Math.max(0, deepTimeTo(AP_BRAKE * a, v) - deepTimeTo(AP_BRAKE * a, ve));
   let cruise = 0;
   if (eco && kpc != null) cruise = Math.max(0, kpc * UNITS_PER_KPC - 2 * SYSTEM_RADIUS - (deepStop(v, a, 1) - deepStop(ve, a, 1)) - (deepStop(v, a, AP_BRAKE) - deepStop(ve, a, AP_BRAKE))) / v;
   return { accel: ta, brake: tb, fuelK: fk, p, free, jumpU: u, noJump: eco, cruise,
@@ -622,8 +625,9 @@ const SHIP_LIBRARY = [
     [3, 3, ["armor", "armor", "armor", "gun_kinetic"]],
     [1, 3, ["armor", "armor", "shield", "gun_missile"]],
     [2, 3, ["life_support", "radar", "engine", "generator", "generator", "generator"]]] },
-  //   Дальний полёт — «через несколько звёзд, слабо вооружены»: АТОМНЫЙ РЕАКТОР кормит оба двигателя,
-  //     топливо на тягу не тратится (Δv ∞, warpEstimate.free) — полёт в очень отдалённые системы;
+  //   Дальний полёт — «через несколько звёзд, слабо вооружены»: МИНИ-РЕАКТОР (с 2026-12-12, 55 энергии/с) держит
+  //     пассивное навсегда — экипаж не гибнет без топлива; тягу кормит генератор на топливе, как у всех (до мини-реактора
+  //     реактор кормил оба двигателя и Δv была бесконечной);
   //     3 жизнеобеспечения, трюм 14 000, одно орудие, ШАХТЁР вместо РЭБ (2026-12-08: дальний корабль
   //     возит сырьё, которого нет у соседей, — постоянный маршрут к далёкой звезде, Routes.lineJob).
   { name: "Клипер Дальний", role: 'explorer', decks: [
@@ -806,6 +810,9 @@ function shipSpend(ship, E, T) {
   while (need > 1e-9 && ship.tank > 1e-9) {
     const unit = Math.min(1, ship.tank);           // штука целиком (дробь — только остаток старого бака)
     ship.tank = Math.max(0, ship.tank - unit); if (ship.tank < 1e-9) ship.tank = 0;
+    // Счётчик сожжённых штук по видам (2026-12-11): по нему маршрут знает свой НАСТОЯЩИЙ расход топлива в сутки
+    // (Routes.lineBook → col.lines[id].burn), прикидка ног занижала его в разы.
+    (ship.burnU = ship.burnU || {})[T.key] = (ship.burnU[T.key] || 0) + unit;
     ship.charge = Math.min(T.store > 0 ? Math.max(T.store, T.Y) : T.Y, unit * T.Y);
     const t = Math.min(ship.charge, need); ship.charge -= t; need -= t;
   }

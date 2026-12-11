@@ -60,17 +60,31 @@ const World = (() => {
   // по прочим признакам планет. Такие миры остаются в игре как трудная цель, но на СТАРТЕ не
   // выпадают ни игроку, ни NPC: правило выбора одно на обоих (ТЗ §8.35).
   // Q считается теми же raceFactors/planetEnv, что и рост купола, — своего порога тут нет.
+  // С ЗАПАСОМ НА ПЕРВЫЕ ЗДАНИЯ (решение пользователя 2026-12-11: «да, с запасом»). Порог проверялся по голой
+  // планете, и Варскну b / Улвеэл d (рост купола 0,01…0,05 при природной токсичности) вымирали от первой же шахты:
+  // секция сверх первой на гексе — +1 токсичности, и рост уходил в минус, а очистным нужны компоненты 2 ур.,
+  // которых без производства (+2) не сделать. Теперь условия меряются при токсичности ПОСЛЕ минимального набора
+  // (производство + две шахты: вода и твёрдое — START_BUILT), и сытый купол должен при этом расти не меньше
+  // START_GROW за такт (2Q − 1).
   const START_Q = 0.5;
+  const START_GROW = 0.05;   // ДОПУЩЕНИЕ: запас роста сытого купола на старте
+  const START_BUILT = ['prod', 'mine_b', 'mine_s'];
+  const startToxAdd = () => {
+    const cells = typeof BUILDING_CELLS === 'object' ? BUILDING_CELLS : { prod: 3, mine_b: 2, mine_s: 2 };
+    const per = typeof COL === 'object' && COL.TOX_PER_EXTRA != null ? COL.TOX_PER_EXTRA : 1;
+    return START_BUILT.reduce((a, k) => a + Math.max(0, (cells[k] || 1) - 1), 0) * per;
+  };
   const startQ = (p, st) => {
     if (typeof raceFactors !== 'function' || typeof planetEnv !== 'function') return 1;
-    const k = raceFactors(planetEnv(p, st));
+    const env = planetEnv(p, st);
+    const k = raceFactors(env, (env.toxicity || 0) + startToxAdd());
     return k && isFinite(k.all) ? k.all : 0;
   };
   function startPlanetIndex(starId, strict) {
     const st = galaxy().stars[starId]; if (!st) return null;
     const ps = generateSystem(st).planets;
     const live = p => p.habitable && PLANET_TYPES[p.type].landable && p.life !== 'none';
-    let i = ps.findIndex(p => live(p) && startQ(p, st) >= START_Q);
+    let i = ps.findIndex(p => live(p) && 2 * startQ(p, st) - 1 >= Math.max(2 * START_Q - 1, START_GROW));
     if (i < 0 && strict) return null;        // посев NPC без запасных вариантов — ищем другую звезду
     // Запасные варианты для ИГРОКА: пусть мир будет трудным, но игра начнётся.
     if (i < 0) i = ps.findIndex(live);

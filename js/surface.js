@@ -54,7 +54,22 @@ function fieldSurface(sec) {
     volcanic: 0, pressure: 0, radiation: 0, toxicity: 0, tempK: sec.tempK }, hexes: [hex] };
 }
 
+// ПАЛУБЫ СТАНЦИИ ВМЕСТО ГЕКСОВ (ТЗ §8.36): 60 палуб класса «Станция / Ковчег», на палубе слоты, как секции
+// гекса: цитадель 6, прочие 4 (ТЗ §7.0) — всего 242. Сырья на палубах нет; шахта станции (mine_g) берёт
+// газ с гекса газового гиганта (hex.src — номер гекса планеты-хозяина, ставит Colony.stationBind).
+// Условия станции всегда оптимальны (слово пользователя).
+const STATION_DECKS = 60;
+function stationSurface(body) {
+  const hexes = [];
+  for (let i = 0; i < STATION_DECKS; i++)
+    hexes.push({ q: i, r: 0, pole: 0, nb: [i - 1, i + 1].filter(x => x >= 0 && x < STATION_DECKS), type: 'deck',
+      deck: true, far: !!body.starOrbit, cells: i === 0 ? 6 : 4, crater: false, res: {}, waste: 0 });
+  return { radius: 0, station: true, starOrbit: !!body.starOrbit, host: body.moonOf, env: { water: 0, life: false, atmo: true, tectonic: 0, heatBias: 0,
+    volcanic: 0, pressure: 1, radiation: 0, toxicity: 0, tempK: 288, optimal: true }, hexes };
+}
+
 function generateSurface(planet, gstar) {
+  if (planet.station) return stationSurface(planet);
   if (planet.sector) return fieldSurface(planet);
   // У газового гиганта твёрдой поверхности нет, но гексы есть: это верхние слои атмосферы,
   // с них корабль и забирает газ (решение пользователя). Садиться на него нельзя — корабль

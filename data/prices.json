@@ -345,14 +345,14 @@
    "c": 0,
    "b": 0,
    "uniq": 0,
-   "up": 70,
+   "up": 0,
    "h2": 0,
    "comp": {
-    "struct": 400,
-    "equip": 100
+    "struct": 900,
+    "equip": 60
    },
    "compTier": 1,
-   "en": 100,
+   "en": 0,
    "enMode": "work"
   },
   "eco": {

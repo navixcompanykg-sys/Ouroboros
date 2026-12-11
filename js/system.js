@@ -903,6 +903,8 @@
       if (p.type === 'asteroid') for (const m of p.moons) drawBig(m, c);
     }
 
+    drawStations(c);
+
     // Точка назначения.
     if (ship.state === 'flying' && ship.target) {
       const t = toScreen(ship.target.x, ship.target.y);
@@ -1311,6 +1313,89 @@
       return `<span>${r.name}</span><b>${Math.round(q.p * 100)} % · ${q.v[0]}…${q.v[1]}</b>`; }).join('') + '</div>' +
       `<div class="note">Шанс за такт (10 минут) и сколько выпадет; богатство поля ×${sec.field.rich.toFixed(2).replace('.', ',')}. ` +
       `Кораблей в секторе: ${ships}; каждый следующий снижает добычу всех на ${Math.round(FIELD.crowd * 100)} % — придёте сюда, будет ×${k.toFixed(2).replace('.', ',')}.</div>`;
+  }
+  // СТАНЦИИ (ТЗ §8.36): колонии на телах-станциях этой звезды — свои, NPC и их вахты. Рисуются кольцом
+  // со спицами, ядром и панелями — чтобы читались как станция, и КРУПНЕЕ лун (слово пользователя: «для
+  // заметности»): радиус — 1,6 самой крупной луны хозяина и не меньше трети планеты (на экране), не меньше 9 px. Модули видны цветом:
+  // портал — фиолетовое сияние, ускоритель — голубое, сборщик — оранжевое.
+  function stationsHere() {
+    const out = [], star = sys.gstar.id, seen = new Set();
+    const take = (st, pl, col) => {
+      if (st !== star || !(isStationIndex(pl) || isFarStationIndex(pl)) || seen.has(pl)) return;
+      const b = sysBody(sys, pl); if (b) { seen.add(pl); out.push({ b, col }); }
+    };
+    if (typeof World === 'undefined') return out;
+    for (const e of (World.colonyList ? World.colonyList() : [])) take(e.star, e.planet, e.col);
+    for (const e of (World.npcList ? World.npcList() : [])) {
+      take(e.star, e.planet, e.col);
+      for (const k in (e.col && e.col.npcSubs) || {}) { const [st, pl] = k.split(':').map(Number); take(st, pl, e.col.npcSubs[k]); }
+    }
+    return out;
+  }
+  function drawStations(c) {
+    const list = stationsHere(); if (!list.length) return;
+    ctx.save();
+    for (const { b, col } of list) {
+      const host = b.moonOf != null ? sys.planets[b.moonOf] : null;
+      if (host && !moonsVisible(host) && (b.ma - host.r) * cam.zoom < 6) continue;
+      const bp = planetPos(b, simT), s = toScreen(bp.x, bp.y);
+      const moonR = host && host.moons && host.moons.length ? Math.max(...host.moons.map(m => planetScreenR(m))) : planetScreenR(b);
+      const R = Math.max(9, moonR * 1.6, host ? planetScreenR(host) * 0.3 : 0);
+      if (s.x < -R - 40 || s.y < -R - 40 || s.x > cam.W + R + 40 || s.y > cam.H + R + 40) continue;
+      if (b.starOrbit) {                                     // дальняя орбита — тонкая окружность у края системы
+        ctx.strokeStyle = 'rgba(170,150,230,0.10)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(c.x, c.y, b.a * cam.zoom, 0, Math.PI * 2); ctx.stroke();
+      } else if (host) {
+        const hp = toScreen(planetPos(host, simT).x, planetPos(host, simT).y);
+        ctx.strokeStyle = 'rgba(160,190,220,0.14)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(hp.x, hp.y, b.ma * cam.zoom, 0, Math.PI * 2); ctx.stroke();
+      }
+      const kinds = new Set(((col && col.buildings) || []).filter(x => !x.dead).map(x => x.kind));
+      const glow = kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
+      if (glow) {
+        const g = ctx.createRadialGradient(s.x, s.y, R * 0.6, s.x, s.y, R * 2.2);
+        g.addColorStop(0, 'rgba(' + glow + ',0.35)'); g.addColorStop(1, 'rgba(' + glow + ',0)');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2.2, 0, Math.PI * 2); ctx.fill();
+      }
+      const rot = simT * 0.25 + b.index;
+      ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(rot);
+      // Солнечные панели — два крыла поперёк оси.
+      const pw = R * 0.32, pl = R * 0.95;
+      for (const sg of [-1, 1]) {
+        ctx.fillStyle = '#2f5d99'; ctx.strokeStyle = '#8fb4e6'; ctx.lineWidth = 1;
+        ctx.fillRect(sg > 0 ? R * 1.05 : -R * 1.05 - pl, -pw / 2, pl, pw);
+        ctx.strokeRect(sg > 0 ? R * 1.05 : -R * 1.05 - pl, -pw / 2, pl, pw);
+        ctx.beginPath();
+        for (let k = 1; k < 3; k++) { const x = (sg > 0 ? R * 1.05 : -R * 1.05 - pl) + pl * k / 3; ctx.moveTo(x, -pw / 2); ctx.lineTo(x, pw / 2); }
+        ctx.moveTo(sg * R * 0.95, 0); ctx.lineTo(sg * R * 1.05, 0); ctx.stroke();
+      }
+      // Кольцо жилых палуб и спицы.
+      ctx.strokeStyle = '#b8c7d8'; ctx.lineWidth = Math.max(1.5, R * 0.2);
+      ctx.beginPath(); ctx.arc(0, 0, R * 0.85, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = Math.max(1, R * 0.08); ctx.strokeStyle = '#8796a8';
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + Math.PI / 4; ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * R * 0.85, Math.sin(a) * R * 0.85); }
+      ctx.stroke();
+      // Огни кольца.
+      ctx.fillStyle = 'rgba(255,225,150,0.9)';
+      for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; ctx.beginPath(); ctx.arc(Math.cos(a) * R * 0.85, Math.sin(a) * R * 0.85, Math.max(0.8, R * 0.05), 0, Math.PI * 2); ctx.fill(); }
+      ctx.restore();
+      // Ядро — цитадель.
+      const hg = ctx.createRadialGradient(s.x - R * 0.12, s.y - R * 0.12, R * 0.05, s.x, s.y, R * 0.38);
+      hg.addColorStop(0, '#f2f6fb'); hg.addColorStop(1, '#6d7c8f');
+      ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(s.x, s.y, R * 0.36, 0, Math.PI * 2); ctx.fill();
+      // Маячок: мигает раз в секунду.
+      if (Math.floor(Date.now() / 600) % 2 === 0) {
+        ctx.fillStyle = col && col.npc ? '#ff6a5a' : '#6dff9a';
+        ctx.beginPath(); ctx.arc(s.x, s.y - R * 0.36 - 2, Math.max(1.2, R * 0.08), 0, Math.PI * 2); ctx.fill();
+      }
+      if (b === selected) { ctx.strokeStyle = '#7fb6ff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2.2 + 4, 0, Math.PI * 2); ctx.stroke(); }
+      if (b === selected || cam.zoom * (b.ma || b.a) > 40) {
+        ctx.fillStyle = 'rgba(200,215,240,0.7)'; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(b.name, s.x, s.y + R * 2.2 + 12);
+      }
+    }
+    ctx.restore();
   }
   function drawMoons(p, s, c) {
     if (!moonsVisible(p)) return;
