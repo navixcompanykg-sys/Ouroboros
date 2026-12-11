@@ -636,6 +636,20 @@ const Colony = (() => {
   // ДОПУЩЕНИЕ (пользователь уровня не называл): делает САМЫЙ ВЫСОКИЙ уровень, какой по силам
   // сырью на складе, а сжигает САМЫЙ НИЗКИЙ из имеющихся — дорогие батареи остаются про запас
   // и на продажу, дешёвые уходят в дело.
+  // ЗАКАЗ БАТАРЕЙ КОРАБЛЕМ (col.wantEnergy, ставит routes.js) ЖИВЁТ СУТКИ. Его не снимал никто: в базе d60 у Улсуряр-794 b,
+  // Цеми-662 d и Вемор-762 c висели заказы на углеводороды под маршруты, которых давно нет. Заказ держал склад углеводородов
+  // нетронутым, генератор недодавал энергию, батареи стояли ниже брони, майнинг-фермы не работали — крипта 0.
+  // Заказ без отметки времени (старые сохранения) — тоже устаревший; живой рейс ставит его заново каждый раз.
+  // ЗАПАС НА СЖИГАНИЕ СВЕРХ БРОНИ — 6 ЧАСОВ (36 тактов) сжигания под спрос зданий и майнинг-ферм (col.plan.demand).
+  // Ниже брони генератор не жжёт, а очередь склада давала сырья ровно на бронь: запас стоял на брони, зданиям недодавалось,
+  // фермы не майнили (Цеми-662 d, Вемор-762 c, Шарпра-102 d на 80-х сутках). Постоянная тысяча сверху (GEN_KEEP) пробовалась —
+  // отбирала водород у бедных колоний, смертей стало 2; запас по своему спросу у бедной колонии мал.
+  const burnBuf = col => Math.ceil(((col.plan || {}).demand || 0) / COL.ENERGY_PER_COMP[1] * 36);
+  function shipWantE(col) {
+    const W = col.wantEnergy; if (!W) return {};
+    if (col.wantEnergyT == null || col.t - col.wantEnergyT > COL.DAY_TICKS) { col.wantEnergy = {}; return {}; }
+    return W;
+  }
   function genStep(col, L, manned) {
     const gens = L.filter(b => b.kind === 'gen' && manned.has(b) && !b.shut);
     if (!gens.length) {
@@ -659,7 +673,7 @@ const Colony = (() => {
     // дейтерий не делался, и колония вставала без энергии (прогон 2026-12-08, Бешар вымер).
     // Заказ станции (col.stationWant — недостача батарей на модуль с запасом содержания) — тоже сверх потолка:
     // иначе портал (500 энергетических + содержание) не набирался никогда при потолке GEN_KEEP (прогон 2026-12-11).
-    const resv = t => Math.max(0, ((col.wantEnergy || {})[t] || 0) + ((col.stationWant || {})['energy' + t] || 0) + devWant(col, 'energy' + t) + lineFuelKeep(col, t));   // и запас маршрутам (lineFuelKeep)
+    const resv = t => Math.max(0, (shipWantE(col)[t] || 0) + ((col.stationWant || {})['energy' + t] || 0) + devWant(col, 'energy' + t) + lineFuelKeep(col, t));   // и запас маршрутам (lineFuelKeep)
     const have = () => [1, 2, 3].reduce((a, t) => a + Math.max(0, (col.comp['energy' + t] || 0) - resv(t)), 0);
     const VITAL_EN = b => b.kind === 'gen' || b.kind === 'farm' || b.kind === 'dome' || b.kind === 'eco' || !!COL_MINES[b.kind];
     const vitalEn = L.reduce((a, b) => a + (VITAL_EN(b) ? enOf(b, col) : 0), 0);
@@ -677,22 +691,30 @@ const Colony = (() => {
     // Добор брони сверх плана — только из ПРИХОДЯЩЕГО сырья батарей (своя добыча или маршрут). Прогон 0→20 2026-12-12:
     // без этого условия генератор с первых тактов перегонял стартовый водород в батареи под бронь, водорода на буры
     // (оборудование 1 ур. = реголит 7 + водород 3) не оставалось, шаттл стоял «нет буров», и 12 колоний умерли без пищи.
-    const h2In = (col.minedNow || {}).hydrogen > 0 || Object.values(col.lines || {}).some(x => ((x.rate || {}).hydrogen || 0) > 0);
-    const lowE = h2In && (col.comp.energy1 || 0) < upkeepKeep(col, 'energy1') + COL.FLEET_FUEL;
+    // …или водорода на складе вдоволь (H2_PLENTY): у Шарпра-102 d лежало 200 тыс. водорода без своей добычи, план держал выпуск
+    // на уровне сжигания, и дейтерий стоял ниже брони — фермы не майнили (80-е сутки). Порог высокий, чтобы на старте (600
+    // водорода в трюме) генератор не съел водород буров — ради этого условие и вводилось.
+    const H2_PLENTY = 20000;
+    const h2In = (col.minedNow || {}).hydrogen > 0 || Object.values(col.lines || {}).some(x => ((x.rate || {}).hydrogen || 0) > 0) || (col.stock.hydrogen || 0) >= H2_PLENTY;
+    const lowE = h2In && (col.comp.energy1 || 0) < upkeepKeep(col, 'energy1') + COL.FLEET_FUEL + burnBuf(col) + resv(1);   // та же цель, что e1Gap ниже: иначе запас застревал между двумя порогами
     let planLeft = P && P.make1 != null && !devE && !lowE ? Math.floor(P.acc) : Infinity;
     for (const g of gens) {
       // 1. изготовление — до потолка запаса
       // ПОТОЛОК — РАБОЧИЙ ЗАПАС ПОВЕРХ БРОНИ (2026-12-11): майнинг-ферма майнит, только пока батарей не меньше
       // брони содержания и топлива флоту (mfOk), а бронь у колонии с космодромом — 1 800 при потолке 1 000. Ферма
       // не включалась никогда, дохода не было, и корабль «не по средствам» (Анзеол d, 30-е сутки).
-      let n = Math.max(0, Math.min(COL.GEN_MAKE * g.lvl, COL.GEN_KEEP + Math.max(upkeepKeep(col, 'energy1'), compKeep(col, 'energy1')) + COL.FLEET_FUEL - have(), planLeft));
+      // Бронь содержания и майнинга — ТОЛЬКО дейтерием (содержание платится energy1, mfOk меряет energy1). Потолок по всем
+      // уровням закрывался углеводородами, и дейтерий ниже брони не доделывался: в базе d60 у Улсуряр-794 b было 197
+      // дейтерия при брони 1 024 и 3 149 углеводородов — майнинг-фермы стояли, крипта 0.
+      const e1Gap = upkeepKeep(col, 'energy1') + COL.FLEET_FUEL + burnBuf(col) + resv(1) - (col.comp.energy1 || 0);
+      let n = Math.max(0, Math.min(COL.GEN_MAKE * g.lvl, Math.max(e1Gap, COL.GEN_KEEP + Math.max(upkeepKeep(col, 'energy1'), compKeep(col, 'energy1')) + COL.FLEET_FUEL - have()), planLeft));
       // СТАРШИЕ БАТАРЕИ — ТОЛЬКО ПО ЗАКАЗУ (col.wantEnergy[уровень], ставит рейс корабля), дальше —
       // дешёвые (2026-12-07, «нужно уметь балансировать»). Раньше генератор делал сначала старшие и
       // при запасе 1 000 превращал ВСЮ биомассу в углеводороды — а она нужна на буры и пищу.
       // Заказ — СВЕРХ потолка GEN_KEEP (потолок держит только дешёвые): иначе запас дейтерия занимал
       // потолок, углеводороды вставали на одну батарею меньше заказа, и рейс к соседу не уходил девять
       // суток (прогон 2026-12-07).
-      const want = col.wantEnergy || {};
+      const want = shipWantE(col);
       let m = COL.GEN_MAKE * g.lvl;
       for (const t of [3, 2]) {
         const lim = Math.min(m, Math.max(0, Math.ceil((want[t] || 0) + lineFuelKeep(col, t) - (col.comp['energy' + t] || 0))));   // дробный остаток после заправки — тоже повод сделать штуку
@@ -2305,7 +2327,14 @@ const Colony = (() => {
     // Подвоза мало (маршрут есть, но rate ниже суток нужды) — ещё по добытчику на каждый такой ресурс.
     const rateOf = k => Object.values(col.lines || {}).reduce((a, x) => a + ((x.rate || {})[k] || 0), 0);
     const covered = new Set([].concat(...Object.values(col.lines || {}).map(x => x.keys || [])));
-    const short = (col.lineNeed || []).filter(k => covered.has(k) && rateOf(k) < ((col.lineDay || {})[k] || 0));
+    // ЕЩЁ ДОБЫТЧИК — ТОЛЬКО ЕСЛИ ОН ЗАКРОЕТ НЕХВАТКУ (2026-12-12): средний маршрут за ресурсом × (маршрутов + 1) ≥ нужды.
+    // Без этого нехватка редкого сырья держалась вечно, и каждый новый корабль заводил новый маршрут, а значит, право на
+    // следующий: Цеми-662 d за родием собрала с 60-х по 65-е сутки пять барж, флот съел 64 800 крипты в сутки при намыве 0.
+    // Маршрут, ещё не привёзший ни разу (rate нет), — ждём его, нового корабля не строим.
+    const linesWith = k => Object.values(col.lines || {}).filter(x => (x.keys || []).includes(k));
+    const helps = k => { const L = linesWith(k); if (!L.length || L.some(x => !x.rate || x.rate[k] == null)) return false;
+      return rateOf(k) / L.length * (L.length + 1) >= ((col.lineDay || {})[k] || 0); };
+    const short = (col.lineNeed || []).filter(k => covered.has(k) && rateOf(k) < ((col.lineDay || {})[k] || 0) && helps(k));
     // ЭКСПЕДИЦИЯ (решение 2026-12-11: «NPC должны научиться строить больше кораблей») — ещё добытчик: он везёт
     // закладку дальней станции и потом ходит через портал.
     // ЗА ПОРТАЛОМ — ПО ПОТРЕБНОСТИ, БЕЗ ПРЕДЕЛА (слово пользователя 2026-12-11: «зачем ограничивать? нужно
@@ -2314,7 +2343,11 @@ const Colony = (() => {
     // новый маршрут — значит, пока нехватка держится, флот растёт. Звезда за порталом при этом — обычный
     // кандидат в остановку (Routes.lineStops), туда корабли и идут, если там выгоднее.
     const exp = col.expedition && !(WREF && portalLink(col.star, col.expedition.star, 0)) ? 1 : 0;
-    if (miners < lines + 1 + short.length + exp) now.push({ role: 'miner', why: 'добыча: постоянных маршрутов ' + lines + ', добытчиков ' + miners
+    // ЗАПАСНОЙ ДОБЫТЧИК «под задания» — только когда есть нужда, которую не возит ни один маршрут (2026-12-12). Прежде
+    // запасной корабль сразу получал свой маршрут (lineReplan), маршрутов становилось столько же, сколько кораблей, и
+    // правило «добытчиков на один больше маршрутов» требовало следующего: Цеми-662 d строила баржу в сутки.
+    const spare = (col.lineNeed || []).some(k => !covered.has(k)) || miners < lines ? 1 : 0;
+    if (miners < lines + spare + short.length + exp) now.push({ role: 'miner', why: 'добыча: постоянных маршрутов ' + lines + ', добытчиков ' + miners
       + (short.length ? ', подвоза мало: ' + short.map(k => (RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase()).join(', ') : '')
       + (exp ? ', экспедиция к ' + col.expedition.name : '') });
     if (n('defense') < 1) now.push({ role: 'defense', why: 'оборона колонии с космодромом' });
@@ -2561,10 +2594,12 @@ const Colony = (() => {
     // Питьё бережёт ферма (farmFood drinkFull), шахту воды ставит настоящий расход (col.waterUse, ступень 2б).
     // 2. БУРЫ И ЭНЕРГОНОСИТЕЛИ — батареи до GEN_KEEP (1 000): дешёвые (дейтерий) по умолчанию,
     //    старшие — сколько заказал рейс (col.wantEnergy); буры до DRILL_KEEP, если есть производство.
-    const bat = [1, 2, 3].reduce((a, t) => a + (C['energy' + t] || 0), 0);
-    const want = col.wantEnergy || {};
+    // Батареи под заказ корабля в потолок не идут — как в genStep (have): иначе заказанные углеводороды занимали
+    // потолок, пул энергии пустел, и дейтерий на бронь не делался (Улсуряр-794 b, база d60: 3 149 углеводородов «под рейс»).
+    const want = shipWantE(col);
+    const bat = [1, 2, 3].reduce((a, t) => a + Math.max(0, (C['energy' + t] || 0) - (want[t] || 0)), 0);
     for (const t of [3, 2]) if (want[t]) compToRaw(putQ('energy'), 'energy' + t, want[t] - (C['energy' + t] || 0));
-    compToRaw(putQ('energy'), 'energy1', COL.GEN_KEEP + upkeepKeep(col, 'energy1') + COL.FLEET_FUEL - bat);   // тот же потолок, что у генератора (genStep)
+    compToRaw(putQ('energy'), 'energy1', Math.max(upkeepKeep(col, 'energy1') + COL.FLEET_FUEL + burnBuf(col) + lineFuelKeep(col, 1) + devWant(col, 'energy1') - Math.max(0, (C.energy1 || 0) - (want[1] || 0)), COL.GEN_KEEP + upkeepKeep(col, 'energy1') + COL.FLEET_FUEL - bat));   // бронь — дейтерием с запасом маршрутам (та же, что e1Gap в genStep), потолок — всеми   // тот же потолок, что у генератора (genStep)
     if (live(col).some(b => b.kind === 'prod')) compToRaw(putQ('energy'), 'equip1', COL.DRILL_KEEP - drillStock(col));
     // 3. ЗАПАСЫ (СЫРЬЕВАЯ БЕЗОПАСНОСТЬ) — ещё UPKEEP_RESERVE_DAYS суток платы, а за ними — вахтовая
     //    шахта за сырьём, которого нет в своей системе (решение пользователя 2026-12-07: «сырьё для шахты

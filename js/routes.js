@@ -391,7 +391,7 @@ const Routes = (() => {
     // который полетит: выгодный или ради выживания. Прежде заказ шёл до проверки выгоды — колонии
     // наделали по 9–19 тыс. углеводородов на рейсы, отвергнутые как убыточные (прогон 2026-12-08).
     const N0 = Colony.needs(col), soon0 = !Colony.has(col, 'prod') || keys.some(q => (N0.keep || {})[q] > 0 && ((N0.days || {})[q] ?? Infinity) < ROUTE.CRIT_LOSS_DAYS);
-    col.wantEnergy = k || !p || (p.profit < 0 && !soon0) ? {} : { 2: Math.ceil(units('energy2') * 1.1) + ROUTE.FUEL_KEEP };   // +10 %: нужда растёт с грузом
+    col.wantEnergy = k || !p || (p.profit < 0 && !soon0) ? {} : { 2: Math.ceil(units('energy2') * 1.1) + ROUTE.FUEL_KEEP }; col.wantEnergyT = col.t;   // +10 %: нужда растёт с грузом
     if (!p) return null;
     // ЧИСЛО СЪЁМОВ — ПО НАИБОЛЬШЕЙ ПРИБЫЛИ, не только под нужду: перелёт к соседу стоит десятки
     // тысяч токенов топлива, и рейс «за полусотней осмирида» уходил в минус. Пробуем нужду × 1…16.
@@ -1072,7 +1072,7 @@ const Routes = (() => {
             if (isFinite(f) && fuelAvail(ship, col, k) >= f * units) { ok = true; break; }
           }
           ship.fuelKey = was;
-          if (!ok) { if (isFinite(f2)) col.wantEnergy = { 2: Math.ceil(f2 * u2 * 1.1) + ROUTE.FUEL_KEEP }; P.why = 'мало топлива на круг с закладкой (заказаны углеводороды)'; continue; }
+          if (!ok) { if (isFinite(f2)) { col.wantEnergy = { 2: Math.ceil(f2 * u2 * 1.1) + ROUTE.FUEL_KEEP }; col.wantEnergyT = col.t; } P.why = 'мало топлива на круг с закладкой (заказаны углеводороды)'; continue; }
         }
         r.nextLine = { stops }; P.ship = ship.id;
         Colony.note(col, 'Маршрут ' + shipLabel(ship) + ': после круга везёт закладку ' + P.name);
@@ -1217,7 +1217,7 @@ const Routes = (() => {
     }
     if (fuelNeed == null) {
       // Межзвёздному кругу — заказ генератору колонии на углеводороды (как у дальнего рейса, critPick).
-      if (deep && isFinite(L.fuelU.energy2)) col.wantEnergy = { 2: Math.ceil(L.fuelU.energy2 * 1.1) + ROUTE.FUEL_KEEP };
+      if (deep && isFinite(L.fuelU.energy2)) { col.wantEnergy = { 2: Math.ceil(L.fuelU.energy2 * 1.1) + ROUTE.FUEL_KEEP }; col.wantEnergyT = col.t; }
       return lineWait(ship, T, col, 'мало топлива на круг');
     }
     const stay = L.mineOn ? L.stops.reduce((a, s) => a + s.n, 0) : 0;
