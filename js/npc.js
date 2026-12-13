@@ -203,10 +203,27 @@ const Npc = (() => {
       for (const key in col.npcSubs || {}) {
         const [s2, i2] = key.split(':').map(Number), sf = surfaceOf(s2, i2);
         if (!sf) continue;
-        Colony.autoStep(col.npcSubs[key], sf, null);
-        Colony.step(col.npcSubs[key], sf);
+        subTick(tbl, col.npcSubs[key], sf, now, env);
       }
     } finally { Colony.useFleet(null); }
+  }
+  // ТАКТ ВАХТЫ (субколонии) — одна реализация на игру и прогон. Вахта с космодромом или своими кораблями — ОТДЕЛЬНАЯ КОЛОНИЯ
+  // (слово пользователя 2026-12-14): свой флот (sub.fleet) — его собирает её космодром и водит тот же пилот, что у колонии;
+  // субколонии она основывает сама (путевой лист). Прежде корабли её космодрома ложились во флот базы и не ходили никуда:
+  // пилот базы берёт в рейс только корабли, стоящие у базы. Независимость (Colony.independence) отмечается один раз — sub.indep.
+  function subTick(tbl, sub, surf, now, env) {
+    const own = Colony.live(sub).some(b => b.kind === 'port') || (sub.fleet || []).some(x => !x.dead);
+    if (!own) { Colony.autoStep(sub, surf, null); Colony.step(sub, surf); return; }
+    const fl = sub.fleet || (sub.fleet = []); sub.nextShip = sub.nextShip || 1;
+    const [N, A] = Colony.fleetState();
+    Colony.useFleet(fl, (name, star, planet) => { const sh = { id: sub.nextShip++, design: name, star, planet, landed: true, fuel: 1, cargo: {}, pax: 0, npc: true };
+      fl.push(sh); return sh; });
+    try {
+      pilot(tbl, sub, surf, now, env, { fleet: fl });
+      Colony.autoStep(sub, surf, null); Colony.step(sub, surf);
+      if (sub.indep == null) { const I = Colony.independence(sub);
+        if (I.ok) { sub.indep = sub.t; Colony.note(sub, 'НЕЗАВИСИМОСТЬ: свой флот привозит ' + Math.round(I.inflow) + ' крипты сырья в сутки при содержании ' + Math.round(I.upkeep)); } }
+    } finally { Colony.useFleet(N, A); }
   }
   // Догнать колонию NPC до «сейчас» по тактам. Такт с рейсами дорогой, поэтому у пульса есть
   // БЮДЖЕТ ВРЕМЕНИ (deadline, мс по часам машины): не успели — колония догонит на следующем пульсе,
@@ -335,7 +352,13 @@ const Npc = (() => {
     if (!S) return null;
     const k0 = STATION_GOALS.find(k => !liveB(S, k) && !(S.sites || []).some(x => x.kind === k));
     if (k0) return k0;
-    return (S.farmCap || 0) > FARM_CAP_K && !(S.sites || []).some(x => x.kind === 'farm') ? 'farm' : null;
+    if ((S.farmCap || 0) > FARM_CAP_K && !(S.sites || []).some(x => x.kind === 'farm')) return 'farm';
+    // МАЙНИНГ-ФЕРМА НА СОДЕРЖАНИЕ ФЛОТА (слово пользователя 2026-12-14: «научи майнинг-фермы торговцев строить для обеспечения
+    // содержания флота и небольшой прибыли»): правило колонии, ступень 7 autoStep — номинал ферм покрывает содержание флота
+    // станции (S.fleetCost, его платит payFleet в такте станции) с запасом 1,5 (Colony.tokensEnough). Ферма жжёт батареи —
+    // их делает производство станции.
+    if (S.fleetCost > 0 && !Colony.tokensEnough(S) && !(S.sites || []).some(x => x.kind === 'mfarm')) return 'mfarm';
+    return null;
   };
   // Рабочих мест на станции: здания с рабочими (уровень = рабочих, как у колонии) и строящаяся ферма — вахта растёт под них.
   // Хватит ли станции на содержание рабочих модулей (ферма, производство) на сутки вперёд — со склада. Не хватит — вахту не
@@ -1237,6 +1260,45 @@ const Npc = (() => {
   // станции (оба корабля, спасатель, флот станции, добыча), заряжает ЖО пищей со склада станции — сверх запаса вахты на
   // PRODK.LOW суток, пища старшего уровня сытнее (как у Ship.recharge). Экипаж погиб (не угнан) — новый экипаж: 1 колонист из
   // вахты станции, нет вахты — из колониального модуля спасателя на станции; ЖО — сразу пищей станции.
+  // ЦЕНА ЭНЕРГИИ СТАНЦИИ (слово пользователя 2026-12-14: «торговцам нужно продавать энергию так, чтоб её покупали, иначе излишек
+  // просто сгорит»): за единицу, взятую со станции, — дешевле батареи С УЧЁТОМ ПОТЕРИ при зарядке (доходит CHARGE_KEEP):
+  // полезная единица обходится покупателю в (1 − EN_DISC) цены энергии из батареи. EN_DISC — ДОПУЩЕНИЕ (20 %).
+  // ЦЕНА ПЛАВАЕТ (слово пользователя 2026-12-14: «от избытка энергии и баланса на счету: чем меньше денег, тем дороже энергия,
+  // но так, чтоб покупали»): скидка от цены батареи — между EN_DISC.MIN и EN_DISC.MAX, растёт с долей свободной энергии
+  // в аккумуляторах станции (избыток) и с деньгами торговца (бедный — дорого; богатым считается TRADER_CRYPTO и больше).
+  // Никогда не дороже батареи: при MIN покупатель всё равно экономит 5 %. MIN и MAX — ДОПУЩЕНИЯ.
+  const EN_DISC = { MIN: 0.05, MAX: 0.5 };
+  function enPrice(t, S) {
+    let surplus = 0, rich = 0;
+    if (S) { const cap = Colony.enCap ? Colony.enCap(S) : 0, spare = Math.max(0, (S.energy || 0) - (S.enNeed || 0) * ENERGY_KEEP);
+      surplus = cap > 0 ? Math.min(1, spare / cap) : 0; }
+    if (t) rich = Math.max(0, Math.min(1, (t.crypto || 0) / TRADER_CRYPTO));
+    // избыток — главное («если энергии много в запасах — цену надо снижать»): полный запас даёт скидку и бедному торговцу;
+    // бедность срезает её не больше чем вдвое
+    const disc = EN_DISC.MIN + (EN_DISC.MAX - EN_DISC.MIN) * surplus * (0.5 + 0.5 * rich);
+    return COL.TOKEN_PER_EN * CHARGE_KEEP * (1 - disc);
+  }
+  // ПРЕДЛОЖЕНИЕ ЗАРЯДКИ КОРАБЛЮ КОЛОНИИ (2026-12-14): станция торговца в системе колонии со свободной энергией. Маршрут
+  // (Routes.lineLoop) решает, стоит ли заход, и зовёт sell — энергия в аккумуляторы корабля, платит колония.
+  function chargeOffer(ship, col) {
+    let best = null;
+    for (const t of World.traderList()) { const S = t.station;
+      if (!S || S.star !== col.star || trOwner(t) === Colony.colOwner(col)) continue;
+      const spare = Math.max(0, (S.energy || 0) - (S.enNeed || 0) * ENERGY_KEEP);
+      if (spare >= 1 && (!best || spare > best.spare)) best = { t, S, spare };
+    }
+    if (!best) return null;
+    const { t, S } = best, price = enPrice(t, S);
+    return { star: S.star, planet: S.planet, price, keep: CHARGE_KEEP, spare: best.spare,
+      sell(sh, want) {   // want — сколько взять со станции; вернёт взятое
+        const spare = Math.max(0, (S.energy || 0) - (S.enNeed || 0) * ENERGY_KEEP);
+        const n = Math.floor(Math.min(want, spare, Math.max(0, col.crypto || 0) / price)); if (!(n >= 1)) return 0;
+        col.crypto -= n * price; t.crypto += n * price; S.energy -= n; sh.charge = (sh.charge || 0) + n * CHARGE_KEEP;
+        t.stats = t.stats || {}; t.stats.enSold = (t.stats.enSold || 0) + n; t.stats.enSoldSum = (t.stats.enSoldSum || 0) + n * price;
+        t.stats.enCol = (t.stats.enCol || 0) + 1;
+        return n;
+      } };
+  }
   function stationDock(tbl, t, S, now) {
     // ЗАРЯД ОТ СТАНЦИИ (слово пользователя 2026-12-14: «научи корабли заряжать свои аккумуляторы на станции и продавать
     // станции свою энергию кораблям чужим для зарядки»): энергия станции (S.energy, реактор и аккумуляторы) — в аккумуляторы
@@ -1244,7 +1306,7 @@ const Npc = (() => {
     // чужие (корабли других хозяев на станции) — по цене энергии COL.TOKEN_PER_EN × (1 + TRADE.MARGIN), платит хозяин.
     {
       const keep = (S.enNeed || 0) * ENERGY_KEEP, spare = () => Math.max(0, (S.energy || 0) - keep), own = trOwner(t);
-      const price = COL.TOKEN_PER_EN * (1 + Colony.TRADE.MARGIN);
+      const price = enPrice(t, S);
       for (const x of allShips()) {
         const sh = x.ship; if (sh.star !== S.star || sh.planet !== S.planet || sh.towedBy || !(spare() > 0)) continue;
         const T = shipTank(sh); if (!T || !(T.store > 0)) continue;
@@ -1697,6 +1759,10 @@ const Npc = (() => {
         t.orderN = (t.orderN || 0) + 1;
         const sh = traderShip(now, 7000000 + n * 1000 + t.orderN, x.name, y.star, y.planet); sh.landed = true; sh.bought = now;
         if (x.role === 'rescue') { sh.rescuer = true; sh.pax = RESCUE.PAX; delete sh.cargo.equip1; t.rescue = sh; t.rjob = null; }
+        else if (x.role === 'station' && t.station) {
+          // снабженец станции — сразу во флот станции и дома, как stationFleet (ДОПУЩЕНИЕ: перегон с верфи не моделируем)
+          const S = t.station; sh.star = S.star; sh.planet = S.planet; sh.landed = true; sh.route = null; sh.home = { star: S.star, planet: S.planet };
+          (S.fleet = S.fleet || []).push(sh); Colony.note(S, 'Корабль снабжения станции с верфи: ' + x.name + ' #' + sh.id); }
         else if (!t.ship2 || t.ship2.dead) { t.ship2 = sh; t.job2 = null; t.plan2 = null; }
         else if (t.station) (t.station.fleet = t.station.fleet || []).push(sh);
         else { t.ship2 = sh; t.job2 = null; t.plan2 = null; }
@@ -1714,6 +1780,15 @@ const Npc = (() => {
       const ships = slots.length + ((t.station && t.station.fleet) || []).filter(x => !x.dead).length;
       const perDay = (t.crypto + (t.stats && t.stats.shipsPaid || 0) - TRADER_CRYPTO) / age / Math.max(1, ships);
       for (const nm of [TRADER_DESIGN2, TRADER_DESIGN].filter(x => typeof x === 'string')) want.push({ name: nm, role: 'trade', perDay, why: 'окупаемость' });
+    }
+    // КОРАБЛЬ СТАНЦИИ — ПО ПЛАНУ ФЛОТА КОЛОНИИ (слово пользователя 2026-12-14: «аналогию под станцию»): Colony.shipPick
+    // на флоте станции (useFleet) — что собрал бы её космодром; своего космодрома нет — заказываем это на верфи колонии.
+    // С реактором станции это «Шаттл Аккумуляторный» для маршрутов своей системы (battShuttleWanted), иначе Баржа Телепортная.
+    if (t.station && !Colony.live(t.station).some(b => b.kind === 'port')) {
+      const S = t.station; let pk = null;
+      Colony.useFleet((S.fleet || []).filter(x => !x.dead), () => null);
+      try { pk = Colony.shipPick(S); } catch (e) { pk = null; } finally { Colony.useFleet(null); }
+      if (pk) want.push({ name: pk.name, role: 'station', why: 'флот станции: ' + pk.why });
     }
     for (const w of want) {
       let best = null;
@@ -1792,6 +1867,7 @@ const Npc = (() => {
       try { orderStep(tbl, t, now); } catch (err) { t.err = 'верфь: ' + String(err && err.stack || err).slice(0, 300); }
     }
     if (Colony.setSosProbe) Colony.setSosProbe(sosProbe);
+    if (typeof Routes !== 'undefined' && Routes.setChargeProbe) Routes.setChargeProbe(chargeOffer);
     for (const e of World.npcList()) { const c = e.col || e; if (!c.rescuer || c.rescuer.dead) continue;
       try { rescueStep(tbl, colRescuer(e), surfaceOf, now); } catch (err) { c.rescueErr = String(err && err.stack || err).slice(0, 300); } }
     try { ransomStep(now); } catch (err) { /* выкуп — не ломать такт */ }
@@ -1819,5 +1895,5 @@ const Npc = (() => {
     return { died, born, alive: World.npcList().length };
   }
 
-  return { beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, traderFill, traderBeat, traderStep, shipsView, allShips, sosList, keyOf, TRADER_CRYPTO, TR, RESCUE };
+  return { beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, allShips, sosList, keyOf, TRADER_CRYPTO, TR, RESCUE };
 })();

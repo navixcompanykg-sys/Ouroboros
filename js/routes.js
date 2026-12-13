@@ -1016,6 +1016,7 @@ const Routes = (() => {
   };
   let FLEET = [];   // флот текущего Routes.tick — кому из кораблей отдать маршрут (снабженцу первым)
   const lineOf = col => (col.lines = col.lines || {});
+  let CHARGE_PROBE = null; function setChargeProbe(fn) { CHARGE_PROBE = fn || null; }
   const planetAt = (env, star, idx) => { const gs = env.galaxy().stars[star]; return { gs, p: sysBody(generateSystem(gs), idx) }; };
   // Ноги кольца: колония → остановки → колония. Туда — с грузом load0 (т), дальше — с полным трюмом
   // тяжелейшего из ресурсов маршрута (ДОПУЩЕНИЕ: худший случай, топлива с запасом).
@@ -1400,6 +1401,28 @@ const Routes = (() => {
       if (a0.gs.id !== b0.gs.id) { legSec(Ship.loaded(fly(ship), kOf(Ship.stats(tbl, ship).mass, Ship.cargoMass(ship))), a0.gs.id, a0.p, b0.gs.id, b0.p, true); eatJump(ship, a0.gs.id, b0.gs.id); }
     }
     r.phase = 'l-go'; r.t0 = T; r.until = T + out.sec * 1000;
+    // ЗАХОД НА СТАНЦИЮ ТОРГОВЦА ЗА ЭНЕРГИЕЙ (слово пользователя 2026-12-14: «заряжать свои корабли на станциях торговли —
+    // выгодный способ сэкономить на полётах»): станция в своей системе продаёт энергию дешевле батарей (с учётом потери
+    // при зарядке). Заход — крюк дом → станция → первая остановка вместо прямой ноги: время и топливо крюка списываются,
+    // заряд берётся при вылете. Заходим, только если сбережённое (полезная энергия × (цена батареи − цена станции))
+    // больше энергии крюка по цене батареи.
+    if (CHARGE_PROBE) try {
+      const off = CHARGE_PROBE(ship, col), Tk = off && Ship.tankOf(ship);
+      if (off && Tk && Tk.store > 0) {
+        const room = Math.max(0, Tk.store - (ship.charge || 0)), want = room / off.keep;
+        const fs = fly(ship), h = planetAt(env, r.home.star, r.home.planet), sb = planetAt(env, off.star, off.planet), s0 = planetAt(env, L.stops[0].star, L.stops[0].planet);
+        if (want >= 1 && sb.p && h.gs.id === sb.gs.id) {
+          const dSec = Math.max(0, legSec(fs, h.gs.id, h.p, sb.gs.id, sb.p) + legSec(fs, sb.gs.id, sb.p, s0.gs.id, s0.p) - out.sec);
+          const dFuel = Math.max(0, legFuel(fs, h.gs.id, h.p, sb.gs.id, sb.p) + legFuel(fs, sb.gs.id, sb.p, s0.gs.id, s0.p) - out.fuel);
+          const perEn = COL.TOKEN_PER_EN, gain = room * perEn - want * off.price, cost = dFuel * (Tk.full || 0) * perEn;
+          if (gain > cost && isFinite(dSec)) {
+            const got = off.sell(ship, want);
+            if (got >= 1) { r.until += dSec * 1000; r.legFuel += dFuel; r.charged = (r.charged || 0) + got;
+              Colony.note(col, 'Маршрут ' + shipLabel(ship) + ': зарядка на станции торговца, ' + Math.round(got * off.keep) + ' энергии за ' + Math.round(got * off.price)); }
+          }
+        }
+      }
+    } catch (e) { /* зарядка — не ломать вылет */ }
     r.dest = { star: L.stops[0].star, planet: L.stops[0].planet, name: L.stops[0].name };
     legFrom(ship, T); ship.mine = null; ship.landed = false; ship.planet = null;
   }
@@ -1654,7 +1677,12 @@ const Routes = (() => {
       let b = null;
       if (own) { if (!shuttle) b = own; }
       for (const s2 of linked) { const c = bestAt(s2, k); if (c && (!b || c.score > b.score) && (!own || shuttle || c.score > own.score)) b = c; }
-      if (!own && !b) for (const s2 of near) if ((b = bestAt(s2, k))) break;
+      // ДАЛЬНИЙ КОРАБЛЬ СРАВНИВАЕТ СОСЕДНИЕ ЗВЁЗДЫ СО СВОЕЙ СИСТЕМОЙ ПО ТОЙ ЖЕ МЕРКЕ (добыча ÷ дорога), как звёзды за порталом
+      // (слово пользователя 2026-12-14: «есть же корабли дальнего следования — в чём проблема?»). Прежде к соседям шли, только
+      // если своего сырья нет ВОВСЕ, а поле астероидов даёт порог любого сырья (FIELD.floor) — «своё» было всегда: клиперы
+      // станций кругами возили «осмирид 0, криолёд 0», содержание не платилось, вахту распускали.
+      if (far) { for (const s2 of near) { const c = bestAt(s2, k); if (c && (!b || c.score > b.score)) b = c; } }
+      else if (!own && !b) for (const s2 of near) if ((b = bestAt(s2, k))) break;
       if (!b) continue;
       const id = b.star.id + ':' + b.p.index;
       (at[id] = at[id] || { b, keys: [] }).keys.push(k);
@@ -2015,6 +2043,6 @@ const Routes = (() => {
       + '</div>';
   }
 
-  return { ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, guard, legSec, tpSec, legFuel, hexYield, nextAt, where,
+  return { ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, guard, legSec, tpSec, legFuel, setChargeProbe, hexYield, nextAt, where,
     startSupply, supRound, lineStart, LINE };
 })();

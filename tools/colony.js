@@ -344,8 +344,7 @@ function* simulateGen(world, ticks, opts = {}) {
     // Такт субколоний — тем же настоящим кодом (ТЗ §8.31).
     for (const key in subs) {
       const [s2, i2] = key.split(':').map(Number);
-      Colony.autoStep(subs[key], surfOf(s2, i2), null);
-      Colony.step(subs[key], surfOf(s2, i2));
+      G.Npc.subTick(tbl, subs[key], surfOf(s2, i2), now, routeEnv);   // вахта с космодромом — отдельная колония со своим флотом (2026-12-14)
       // УЧЁТ ВАХТ (вопрос пользователя 2026-12-09: «вырос ли кто до автономии, начал жить самостоятельно
       // и научился ли сам создавать колонии 3 порядка»). Только наблюдение — в ход колонии не вмешивается.
       const sb = subs[key], ss = subStat[key] || (subStat[key] = { born: t, parent: sb.parent ? sb.parent.star + ':' + sb.parent.planet : null, pops: [] });
@@ -359,6 +358,10 @@ function* simulateGen(world, ticks, opts = {}) {
       ss.needWhat = ss.need ? Object.keys(sb.growNeed || {}).concat(sb.lineNeed || []).join(',') : '';
       ss.port2 = L3.some(b => b.kind === 'port'); ss.goal = sb.buildGoal || null; ss.why = sb.growWhy || null;
       ss.fleetSubs = Object.keys(sb.npcSubs || {}).length + (sb.subs || []).length;
+      // НЕЗАВИСИМОСТЬ (2026-12-14): первый свой корабль и день независимости (Npc.subTick → sb.indep)
+      if (ss.ownShip == null && (sb.fleet || []).some(x => !x.dead)) ss.ownShip = t;
+      if (ss.indep == null && sb.indep != null) { ss.indep = t; const I = Colony.independence(sb); ss.indepIn = Math.round(I.inflow); ss.indepUp = Math.round(I.upkeep); }
+      ss.ships = (sb.fleet || []).filter(x => !x.dead).length;
     }
     {
       const L2 = Colony.live(col);
@@ -655,7 +658,8 @@ function* worldSlotGen(slot, shared) {
           : d0 != null && d1 < d0 ? 'население убывает (' + d0 + ' → ' + d1 + ')' : x.need ? 'просит у базы: ' + x.needWhat : '?';
         const base = w.st.id + ':' + w.p.index;
         return { key, born: abs(x.born), grown: abs(x.grown), port: abs(x.port), science: abs(x.science),
-          pop: x.pop, maxPop: x.maxPop, blds: x.blds, auto, notAuto, goal: x.goal, own: x.fleetSubs || 0, order: x.parent === base ? 2 : 3 };
+          pop: x.pop, maxPop: x.maxPop, blds: x.blds, auto, notAuto, goal: x.goal, own: x.fleetSubs || 0, order: x.parent === base ? 2 : 3,
+          ownShip: abs(x.ownShip), ships: x.ships || 0, indep: abs(x.indep), indepIn: x.indepIn, indepUp: x.indepUp };
       }) });
     if (prev) {   // продолженная жизнь: прежний снос и нехватка энергии не забываются
       const L = lives[lives.length - 1];
@@ -827,6 +831,13 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
       + ' · живут сами (автономия) ' + subsAll.filter(x => x.auto).length
       + ' · с космодромом ' + subsAll.filter(x => x.port != null).length + ' · с научным центром ' + subsAll.filter(x => x.science != null).length
       + ' · 3-го порядка (основаны вахтой) ' + subsAll.filter(x => x.order === 3).length);
+    // НЕЗАВИСИМОСТЬ ВАХТ — отдельные события (слово пользователя 2026-12-14: «фиксируем эти события тоже отдельно»)
+    { const I = subsAll.filter(x => x.port != null || x.ownShip != null || x.indep != null);
+      console.log('НЕЗАВИСИМОСТЬ ВАХТ: с космодромом ' + subsAll.filter(x => x.port != null).length + ' · свой флот ' + subsAll.filter(x => x.ownShip != null).length
+        + ' (кораблей к концу ' + subsAll.reduce((a, x) => a + (x.ships || 0), 0) + ') · независимы ' + subsAll.filter(x => x.indep != null).length);
+      for (const x of I) console.log('    яч ' + x.life.slot + ' ' + x.life.planet.padEnd(20) + ' → ' + x.key.padEnd(11) + ' выросла ' + day(x.grown)
+        + ' · космодром ' + day(x.port) + ' · первый свой корабль ' + day(x.ownShip) + ' · кораблей ' + (x.ships || 0)
+        + ' · независимость ' + (x.indep != null ? day(x.indep) + ' (приток ' + x.indepIn + ' при содержании ' + x.indepUp + ' крипты в сутки)' : '—')); }
     for (const x of subsAll) console.log('    яч ' + x.life.slot + ' ' + x.life.planet.padEnd(20) + ' → ' + x.key.padEnd(11) + ' порядок ' + x.order
       + ' · основана ' + day(x.born) + ' · выросла ' + day(x.grown) + ' · жителей ' + x.pop + ' (макс ' + x.maxPop + ') · зданий ' + x.blds
       + (x.port != null ? ' · космодром ' + day(x.port) : '') + (x.science != null ? ' · науч.центр ' + day(x.science) : '')
@@ -849,6 +860,14 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
       console.log('УЛУЧШЕНИЯ АВТОСТРОЙКОЙ (все жизни): шахты ' + ((U['Шахт'] || 0) + (U['Культиватор'] || 0)) + ' · фермы ' + (U['Ферм'] || 0)
         + ' · купола ' + (U['Купол'] || 0) + ' · производство ' + (U['Производств'] || 0)); }
     const avg = a => a.length ? (a.reduce((x, L) => x + L.hexes, 0) / a.length).toFixed(1) : '—';
+    // ЗАПАС ЭНЕРГИИ (2026-12-14): средний запас в % ёмкости аккумуляторов и доля тактов с полными —
+    // по классам колоний (с реактором / без). Копит Colony (col.enStat) с начала мира или с загрузки сохранения.
+    { const L = all.map(x => x.save && x.save.alive && x.save.alive.state && x.save.alive.state.col).filter(c => c && c.enStat && c.enStat.n);
+      const cls = [['с реактором', c => (c.buildings || []).some(b => b.kind === 'reactor' && !b.dead)], ['без реактора', c => !(c.buildings || []).some(b => b.kind === 'reactor' && !b.dead)]];
+      console.log('ЗАПАС ЭНЕРГИИ (% ёмкости аккумуляторов, среднее по тактам):');
+      for (const [nm, fn] of cls) { const A = L.filter(fn); if (!A.length) { console.log('  ' + nm + ': —'); continue; }
+        const g = k => A.reduce((a, c) => a + c.enStat[k], 0), n = g('n');
+        console.log('  ' + nm + ' (' + A.length + '): запас ' + (100 * g('fill') / n).toFixed(0) + '% · полные ' + (100 * g('full') / n).toFixed(0) + '% тактов'); } }
     console.log('ГЕКСОВ НА ПЛАНЕТЕ: у погибших в среднем ' + avg(dead) + ', у живых ' + avg(alive) + ', у дошедших до космодрома ' + avg(port));
     if (SHARED) {   // ТОРГОВЦЫ общего мира: деньги, сделки, станция и вахта
       const f = n => Math.round(n).toLocaleString('ru-RU'), gs = galaxy().stars;
@@ -878,7 +897,7 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
         const nD = fleet.reduce((a, [, x]) => ({ buy: a.buy + ((x.deals || {}).buy || 0), sell: a.sell + ((x.deals || {}).sell || 0) }), { buy: 0, sell: 0 });
         sum.nBuy = (sum.nBuy || 0) + nD.buy; sum.nSell = (sum.nSell || 0) + nD.sell;
         console.log('     оборот ' + f((S.sold || 0) + (S.bought || 0)) + ' крипты: продано на ' + f(S.sold || 0) + ' (сделок ' + nD.sell + '), куплено на ' + f(S.bought || 0) + ' (сделок ' + nD.buy + '), накопано ' + f(S.mined || 0) + ' ед., посадок ' + (S.visits || 0)
-          + ' · перепродажа: рейсов ' + (S.arbRuns || 0) + ', прибыль ' + f(S.arbProfit || 0) + ' · энергия чужим: ' + f(S.enSold || 0) + ' за ' + f(S.enSoldSum || 0) + ', своим ' + f(S.enOwn || 0)
+          + ' · перепродажа: рейсов ' + (S.arbRuns || 0) + ', прибыль ' + f(S.arbProfit || 0) + ' · энергия чужим: ' + f(S.enSold || 0) + ' за ' + f(S.enSoldSum || 0) + (S.enSold ? ' (по ' + (S.enSoldSum / S.enSold).toFixed(2) + ')' : '') + ', зарядок кораблей колоний ' + (S.enCol || 0) + ', своим ' + f(S.enOwn || 0)
           + ' · прыжков телепортом ' + (S.tp || 0) + (top ? ' · по статьям: ' + top : ''));
         console.log('     верфь: заказов ' + (S.orders || 0) + ' на ' + f(S.shipsPaid || 0) + ', получено кораблей ' + (S.shipsGot || 0) + (t.order ? ', ждёт: ' + t.order.name : '')
           + ' · угнал ' + (S.captured || 0) + ', потерял угоном ' + (S.lostShips || 0) + ' · выкуп: заплатил ' + (S.ransomN || 0) + ' на ' + f(S.ransomPaid || 0) + ', получил ' + (S.ransomGotN || 0) + ' на ' + f(S.ransomGot || 0)
@@ -902,8 +921,11 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
           + ', выкупов получили ' + C.reduce((a, c) => a + (c.ransomGotN || 0), 0) + ' на ' + f(C.reduce((a, c) => a + (c.ransomGot || 0), 0))
           + ', заказов кораблей принято ' + C.reduce((a, c) => a + ((c.notes || []).filter(n => /принял заказ/.test(n.text || n)).length), 0)
           + (C.some(c => c.rescueErr) ? ' · ОШИБКА спасателя: ' + String(C.find(c => c.rescueErr).rescueErr).slice(0, 140) : '')); }
+      { const C = (SHARED_OUT.colonies || []).filter(Boolean), T = C.reduce((a, c) => { const x = c.tradeIn || {}; a.n += x.n || 0; a.sum += x.sum || 0; a.ln += x.lotN || 0; a.ls += x.lotSum || 0; if (x.n) a.cols++; return a; }, { n: 0, sum: 0, ln: 0, ls: 0, cols: 0 });
+        // заказ с запасом (2026-12-14): сколько колонии купили у торговцев и сколько из этого — по заявкам, поднятым до лота
+        console.log('  ПОКУПКИ КОЛОНИЙ У ТОРГОВЦЕВ: сделок ' + T.n + ' на ' + f(T.sum) + ' у ' + T.cols + ' колоний; по заявкам с запасом ' + T.ln + ' на ' + f(T.ls)); }
       console.log('  ИТОГО: оборот ' + f(sum.sold + sum.bought) + ' крипты (продано на ' + f(sum.sold) + ' — сделок ' + (sum.nSell || 0) + ', куплено на ' + f(sum.bought) + ' — сделок ' + (sum.nBuy || 0) + '), накопано ' + f(sum.mined) + ', перепродажа ' + f(sum.arb)
-        + ', энергия чужим на ' + f(sum.enSold) + ' · кораблей ' + sum.ships + ' (погибло ' + sum.dead + ', в SOS ' + sum.sos + ') · вехи: '
+        + ', энергия чужим на ' + f(sum.enSold) + ' (зарядок кораблей колоний ' + T.reduce((x, t) => x + ((t.stats || {}).enCol || 0), 0) + ')' + ' · кораблей ' + sum.ships + ' (погибло ' + sum.dead + ', в SOS ' + sum.sos + ') · вехи: '
         + ['автономность', 'космодром', 'реактор+колон.', 'портал', 'телепорт станции', 'вторая станция'].map((n, i) => n + ' ' + sum.step[i] + '/' + T.length).join(', '));
       // СТАНЦИИ ПО СТАТЬЯМ (2026-12-14, слово пользователя: «нужно применять решения, что есть у колоний, но для станций») —
       // тот же Colony.ledger, что у колоний (tools/ledger.js): приход и расход каждого сырья в сутки, энергия, флаги; плюс
