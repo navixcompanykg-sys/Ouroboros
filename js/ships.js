@@ -364,7 +364,9 @@ function shipStatsFromParts(tbl, d, fuelKey) {
   // БАК В ШТУКАХ (решение пользователя 2026-12-10): сжигается штука целиком, излишек её энергии
   // ложится в аккумуляторы (у генератора свой маленький — PART_CAP_VALUE). Поэтому полный запас
   // энергии корабля = бак × энергоёмкость + ёмкость аккумуляторов, и тяга идёт на всё это.
-  const store = tankUnits > 0 ? (st.energyStore || 0) : 0;
+  // КОРАБЛЬ НА АККУМУЛЯТОРАХ (решение пользователя 2026-12-14): без генератора бака нет, но аккумуляторы работают — их
+  // заряжает реактор колонии или станции (Ship.refuel). Раньше ёмкость без генератора обнулялась: «нет бака — кормит реактор».
+  const store = tankUnits > 0 || burnPerCycle > 0 ? (st.energyStore || 0) : 0;
   const burnTime = burnPerCycle > 0 ? (tankUnits + store / F.yield) / burnPerCycle * ENERGY_CYCLE : Infinity;
   const accel = st.accel;
   return {
@@ -411,7 +413,7 @@ function shipStatsBuiltin(d, fuelKey) {
   const burnIdle = Math.max(0, Math.min(passive, supply) - reactor) / F.yield;            // ед. топлива в секунду дрейфа
   const fuelUnits = tankUnits;
   // Аккумуляторы — те же числа по уровням, что у расчёта по таблице (PART_CAP_VALUE, data.js).
-  const store = tankUnits > 0 ? mods.reduce((a, m) => a + partCap(m.key, m.tier), 0) : 0;
+  const store = tankUnits > 0 || burnPerCycle > 0 ? mods.reduce((a, m) => a + partCap(m.key, m.tier), 0) : 0;   // аккумуляторный корабль — без бака
   const burnTime = burnPerCycle > 0 ? (fuelUnits + store / F.yield) / burnPerCycle * ENERGY_CYCLE : Infinity; // с полной тяги
   const dv = accel > 0 ? burnTime * accel : 0;
   return {
@@ -627,6 +629,13 @@ const SHIP_LIBRARY = [
   // стартовой колонии ещё один корабль… самого маленького класса, который будем использовать для
   // подвоза ресурсов внутри системы»). Одна палуба-цитадель на 6 слотов: жизнеобеспечение, радар,
   // двигатель, генератор, шахтёр, трюм. role: 'sys' — в межзвёздные рейсы его не посылаем.
+  // ШАТТЛ АККУМУЛЯТОРНЫЙ (решение пользователя 2026-12-14: «корабли на аккумуляторах без генератора для перелётов из
+  // центральной колонии для недалёких рейсов»): генератора и бака нет, 5 аккумуляторов 1 ур. = 25 000 энергии (у шаттла
+  // снабжения бак 100 дейтерия = 20 000). Заряжается у колонии с реактором (Ship.refuel берёт её col.energy). role 'sysB' —
+  // колония берёт его вместо шаттла снабжения, только когда у неё есть реактор (fleetPlan).
+  { name: "Шаттл Аккумуляторный", kind: 'mining', task: 'подвоз сырья в своей системе от колонии с реактором', role: 'sysB', decks: [
+    [2, 2, ["battery", "battery", "battery", "battery"]],
+    [2, 3, ["life_support","radar","engine","battery","miner","cargo"]]] },
   { name: "Шаттл Снабжения", kind: 'mining', task: 'подвоз сырья внутри своей системы', role: 'sys', decks: [[2, 3, ["life_support","radar","engine","generator","miner","cargo"]]] },
   // КОРАБЛИ ПОД ЦЕЛИ (решение пользователя 2026-12-08: «научить колонии собирать корабли под цели»).
   // Колония заказывает их сама (Colony.fleetPlan). role — цель; гражданские — 'miner' (шахтёрский) и
@@ -658,10 +667,27 @@ const SHIP_LIBRARY = [
   { name: "Клипер Дальний", kind: 'mining', task: 'добыча у дальних звёзд без топлива, 5 шахтёров', role: 'explorer', decks: [
     [2, 2, ["reactor_atomic@2", "engine", "miner"]],
     [3, 3, ["miner", "miner", "miner", "miner"]],
-    [1, 3, []],
+    // ТЕЛЕПОРТ (2026-12-14, «учим все корабли пользоваться телепортами»): пустая палуба — телепорт 2 ур. и два аккумулятора;
+    // накопитель заряжает свой реактор (tpCharge) и колония (Ship.refuel). Прыжок пищи не тратит.
+    [1, 3, ["teleport@2", "battery", "battery"]],
     [2, 3, ["life_support", "radar", "cargo", "cargo"]]] },
   //   Добыча и логистика (шахтёрский подкласс) — «слабовооружены, медленные, дешёвые, больше шахтного»:
   //     4 шахтёра (4 съёма за такт), трюм 20 000, без орудий: a₀ 7,0, 386 компонентов (стартовая баржа — 582).
+  // БАРЖА ТЕЛЕПОРТНАЯ (2026-12-14, «учим все корабли пользоваться телепортами»): шахтёрская баржа, у которой палуба трюмов
+  // отдана телепорту 1 ур. и трём аккумуляторам. Колония строит её вместо шахтёрской, когда у неё есть реактор (накопитель
+  // заряжается от него при заправке, доходит половина) — межзвёздные рейсы без пищи в пути. Своя система — аккумуляторному шаттлу.
+  { name: "Баржа Телепортная", kind: 'mining', task: 'добыча у соседних звёзд прыжками телепорта от колонии с реактором', role: 'miner', decks: [
+    [2, 2, ["engine", "engine", "generator", "generator"]],
+    [3, 3, ["cargo", "cargo", "cargo", "cargo"]],
+    [1, 3, ["teleport", "battery", "battery", "battery"]],
+    [2, 3, ["life_support", "radar", "miner", "miner", "miner", "miner"]]] },
+  // СПАСАТЕЛЬ КОЛОНИИ (2026-12-14): всё 1 уровня, чтобы колония собрала его своим космодромом без научного центра:
+  // 2 ремонтных (пища в ЖО, трос), 2 колониальных (новый экипаж, снятый экипаж), ЖО ×4, трюм под пищу.
+  { name: "Буксир Ремонтный", kind: 'transport', task: 'спасатель колонии: трос, пища в ЖО, новый экипаж (всё 1 ур.)', role: 'rescue', decks: [
+    [2, 2, ["engine", "engine", "generator", "generator"]],
+    [3, 3, ["repair", "repair", "colonist", "cargo"]],
+    [1, 3, ["life_support", "life_support", "life_support", "cargo"]],
+    [2, 3, ["life_support", "radar", "colonist", "cargo", "cargo", "cargo"]]] },
   { name: "Баржа Шахтёрская", kind: 'mining', task: 'добыча и логистика: 4 шахтёра, трюм 20 000', role: 'miner', decks: [
     [2, 2, ["engine", "engine", "generator", "generator"]],
     [3, 3, ["cargo", "cargo", "cargo", "cargo"]],
@@ -723,6 +749,13 @@ const SHIP_LIBRARY = [
   // цитадель отдала орудие и ЖО 1 ур. под два ЖО 2 ур., а палуба шахтёров — два места под ЖО 2 ур.: ЖО 9 суток, скачок
   // 0,99 кпк, трюм тот же 20 000, шахтёров 2 (копает второй корабль — Клипер Дальний, 5 шахтёров), без орудий.
   { name: "Баржа Торговая", kind: 'transport', task: 'торговец: прыжками к другим колониям (ЖО 9 сут), трюм 20 000, без топлива (реактор 3)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,CG],[1,4,['miner','miner','life_support@2']],[2,3,['life_support@2','life_support@2','radar','colonist']]] },
+  // СПАСАТЕЛЬ ТОРГОВЦА (слово пользователя 2026-12-13: «предусмотреть спасательный корабль и операцию по возврату корабля на
+  // базу»; «второй способ спасения помимо буксира — передать пассажира с колониального модуля, заселив заново корабль, и
+  // ремонтным модулем пополнить модуль жизнеобеспечения»). Ход и дальность — как у «Баржи Торговой» (реактор 3, ЖО 9 суток,
+  // скачок 0,99 кпк у одного пилота); два ремонтных модуля (трос и пища в чужое ЖО), три колониальных (30 мест: свой
+  // колонист на новый экипаж и снятый экипаж обратно), трюм 10 000 под пищу, четвёртый ЖО 2 ур. — ЖО 12 суток: пассажир
+  // ест наравне с пилотом, с одним колонистом на борту скачок 0,66 кпк. Без шахтёров и орудий.
+  { name: "Буксир Спасательный", kind: 'transport', task: 'спасение кораблей в SOS: трос, пища в ЖО, новый экипаж (реактор 3, ЖО 12 сут)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,['repair','repair','life_support@2']],[1,4,['colonist','colonist','life_support@2']],[2,3,['life_support@2','life_support@2','radar','colonist']]] },
   { name: "Лайнер Добывающий", kind: 'mining', task: 'шестнадцать съёмов за такт и трюм 48 000 на дальней добыче', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,2,EN],[1,5,['miner','miner','miner','miner']],[3,5,['miner','miner','miner','miner']],[3,4,['miner','miner','miner','miner']],[4,4,['miner','miner','miner','miner']],[3,3,CG],[1,2,CG],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,CG],[1,4,CG],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
   { name: "Танкер Добывающий", kind: 'mining', task: 'плавучий карьер: 32 съёма за такт, трюм 80 000+, реакторы 3', preset: true, decks: [[2,1,['reactor_atomic@3']],[2,2,['reactor_atomic@3']],[1,0,EN],[3,0,EN],[1,1,['miner','miner','miner','miner']],[3,1,['miner','miner','miner','miner']],[1,2,['miner','miner','miner','miner']],[3,2,['miner','miner','miner','miner']],[1,3,['miner','miner','miner','miner']],[3,3,['miner','miner','miner','miner']],[1,4,['miner','miner','miner','miner']],[3,4,['miner','miner','miner','miner']],[1,5,CG],[3,5,CG],[2,4,CG],[2,5,CG],[2,6,CG],[0,2,CG],[4,2,CG],[4,4,CG],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
   // ---------- КОЛОНИАЛЬНЫЕ (колонисты и в будущем армии) ----------
@@ -807,21 +840,22 @@ const START_DESIGN = 'Баржа Стартовая';   // до 2026-12-07 — �
 const SUPPLY_DESIGN = 'Шаттл Снабжения';
 const PLAYER_START_DESIGN = 'Баржа Вольная';
 const TRADER_DESIGN = 'Баржа Торговая';    // с 2026-12-13 (слово пользователя: «торговцам нужен корабль помощнее — баржа»); прежде «Клипер Торговый»
+const RESCUE_DESIGN = 'Буксир Спасательный';   // спасатель торговца (2026-12-13)
 const TRADER_DESIGN2 = 'Клипер Дальний';   // второй корабль торговца — близкие полёты (там же)   // корабль торговца NPC (ТЗ §8.38, План «Торговцы NPC»)   // старт игрока торговцем у колонии NPC (План «Старт торговцем», этап 1); NPC — START_DESIGN   // второй корабль стартовой колонии — подвоз внутри системы
 // Корабли под цели (2026-12-08): дизайн по роли. Гражданские — шахтёрский, колониальный, снабжения и
 // стартовые без роли; военные — охрана и оборона; дальний — разведка через несколько звёзд.
 const ROLE_DESIGN = { guard: 'Клипер Охраны', defense: 'Эсминец Обороны', explorer: 'Клипер Дальний',
-  miner: 'Баржа Шахтёрская', colonial: 'Клипер Колониальный' };
+  miner: 'Баржа Шахтёрская', colonial: 'Клипер Колониальный', rescue: 'Буксир Ремонтный' };
 const ROLE_DESIGNS = Object.values(ROLE_DESIGN);
 // Типы кораблей по назначению (группы библиотеки конструктора, решение пользователя 2026-12-13).
 const SHIP_KINDS = [['transport', 'Транспортные'], ['mining', 'Добывающие'], ['military', 'Военные'], ['colonial', 'Колониальные (колонисты и армии)']];
 const PRESET_DESIGNS = () => SHIP_LIBRARY.filter(d => d.preset).map(d => d.name);
 const ROLE_NAME = { guard: 'охрана', defense: 'оборона', explorer: 'дальний полёт', miner: 'добыча и логистика',
-  colonial: 'колониальный', sys: 'снабжение системы' };
+  colonial: 'колониальный', sys: 'снабжение системы', rescue: 'спасение' };
 const shipRole = ship => (findDesign(ship.design) || {}).role || null;
 const militaryRole = r => r === 'guard' || r === 'defense';
 // Корабль только для своей системы (роль сборки 'sys'): в межзвёздные задания не идёт.
-const sysOnlyShip = ship => (findDesign(ship.design) || {}).role === 'sys';
+const sysOnlyShip = ship => ['sys', 'sysB'].includes((findDesign(ship.design) || {}).role);   // sysB — аккумуляторный, только своя система
 // КЭШ ПО СОХРАНЁННОЙ СТРОКЕ (2026-12-09): findDesign зовётся на каждый расчёт корабля (Ship.stats — каждый
 // такт каждого корабля), а loadDesigns разбирает и чинит весь список заново. С флотами колоний NPC это
 // съедало 80 % времени такта. Список перечитывается, как только меняется сохранённая строка (конструктор
@@ -879,7 +913,7 @@ function shipFuelKey(ship) { return ship.fuelKey && FUEL[ship.fuelKey] ? ship.fu
 function shipTank(ship) {
   const d = shipDesign(ship); if (!d) return null;
   const st = shipStats(d, shipFuelKey(ship));
-  if (!(st.burnPerCycle > 0 && st.fuelUnits > 0)) return null;
+  if (!(st.burnPerCycle > 0 && (st.fuelUnits > 0 || st.store > 0))) return null;   // аккумуляторный: бак 0, только заряд
   const Y = FUEL[st.fuelKey].yield, store = st.store || 0;
   const T = { key: st.fuelKey, cap: st.fuelUnits, Y, store, full: st.fuelUnits * Y + store };
   T.units = T.full / Y;

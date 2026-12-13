@@ -362,7 +362,7 @@
         for (const v of npcGView) {
           const a = v.at, st = gal.stars[a.fly ? a.from.star : a.star], st1 = a.fly ? gal.stars[a.to.star] : null;
           v.kx = st ? (st1 ? st.x + (st1.x - st.x) * a.k : st.x) : null; v.ky = st ? (st1 ? st.y + (st1.y - st.y) * a.k : st.y) : null;
-          v.known = v.kind === 'own' || (v.kx != null && Z.some(z => Math.hypot(z.x - v.kx, z.y - v.ky) <= z.kpc));
+          v.known = v.kind === 'own' || !!v.sos || (v.kx != null && Z.some(z => Math.hypot(z.x - v.kx, z.y - v.ky) <= z.kpc));   // SOS — сигнал открытый
         }
       } catch (_) { npcGView = []; }
     }
@@ -374,9 +374,10 @@
       ctx.moveTo(p.x + 9, p.y - r - 5); ctx.lineTo(p.x + 9 + r, p.y - 5); ctx.lineTo(p.x + 9, p.y + r - 5); ctx.lineTo(p.x + 9 - r, p.y - 5); ctx.fill();
     }
     // точки на экране: стоящий — со сдвигом от звезды (не закрывать её), летящий — на линии пути
-    const pts = [];
+    const pts = [], sosPts = [];
     for (const v of npcGView) {
       if (v.kx == null) continue;
+      if (v.sos) { const p = cam.toScreen(v.kx * K, v.ky * K); p.x += 7; p.y += 7; sosPts.push({ x: p.x, y: p.y, v }); continue; }   // SOS — отдельной меткой
       const a = v.at, flying = a.fly && a.from.star !== a.to.star;
       const p = cam.toScreen(v.kx * K, v.ky * K);
       if (!flying) { p.x += 7; p.y += 7; }
@@ -405,13 +406,30 @@
       ctx.strokeStyle = 'rgba(' + rgb + ',0.55)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(g.x, g.y, g.r + 2.5, 0, Math.PI * 2); ctx.stroke();
       if (n > 1 && g.r >= 5) { ctx.font = '9px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#0b1020'; ctx.fillText(String(n), g.x, g.y + 3); }
     }
+    // КОРАБЛИ С СИГНАЛОМ SOS (слово пользователя 2026-12-13: «корабли с сигналом SOS видно на карте галактики»): красная
+    // мигающая метка и подпись, не сливаются с прочими точками и видны вне зоны обсерватории — сигнал слышат все.
+    const blink = 0.55 + 0.45 * Math.sin(Date.now() / 260), sosGroups = [];
+    for (const q of sosPts) {
+      if (q.x < -20 || q.y < -20 || q.x > cam.W + 20 || q.y > cam.H + 20) continue;
+      const g = sosGroups.find(g => Math.hypot(g.x - q.x, g.y - q.y) < CLUSTER_PX);
+      if (g) g.list.push(q.v); else sosGroups.push({ x: q.x, y: q.y, list: [q.v], r: 3.5, sos: true });
+    }
+    for (const g of sosGroups) {
+      ctx.fillStyle = 'rgba(255,70,60,' + (0.6 + 0.4 * blink).toFixed(2) + ')'; ctx.strokeStyle = 'rgba(8,12,24,0.95)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,70,60,' + (0.25 + 0.5 * blink).toFixed(2) + ')'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(g.x, g.y, g.r + 3 + 3 * blink, 0, Math.PI * 2); ctx.stroke();
+      ctx.font = 'bold 9px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#ff6a5a';
+      ctx.fillText('SOS' + (g.list.length > 1 ? ' × ' + g.list.length : ''), g.x + g.r + 5, g.y + 3);
+    }
+    groups.push(...sosGroups);
     shipDots = groups; window.__shipDots = groups;   // для отладки из консоли
     // подсказка при наведении: опознанные — кто это, прочие — только число
     if (hoverXY) {
       const g = groups.find(g => Math.hypot(g.x - hoverXY.x, g.y - hoverXY.y) <= g.r + 4);
       if (g) {
         const known = g.list.filter(v => v.known), unk = g.list.length - known.length, by = {};
-        for (const v of known) by[v.owner] = (by[v.owner] || 0) + 1;
+        for (const v of known) { const k = (v.sos ? 'SOS — ' : '') + v.owner + (v.sos ? ' (' + (v.ship.design || 'корабль') + (v.towed ? ', на тросе' : '') + ')' : ''); by[k] = (by[k] || 0) + 1; }
         const lines = Object.entries(by).map(([o, c]) => o + (c > 1 ? ' × ' + c : ''));
         if (unk) lines.push((known.length ? 'ещё не опознано: ' : 'Корабли: ') + unk + (known.length ? '' : ' — вне зоны обсерватории'));
         ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'left';

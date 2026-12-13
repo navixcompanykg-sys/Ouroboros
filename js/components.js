@@ -519,10 +519,14 @@ function shipTotals(tbl, design, tier = 1, gun = null, fuelTier = tier, powerTie
   // ТЗ §7.0), поэтому энергия от топлива = сжигаемые единицы × энергоёмкость единицы.
   const tanks = count.generator || 0;
   const burn = burnCap * fuelEnergy(tbl, fuelTier);
-  const supply = enGen + burn;
   // Пассивный расход идёт всегда, активный — только у работающих модулей.
   // На разгоне работают ТОЛЬКО двигатели, в бою — ВСЕ системы (требование пользователя).
   const needThrust = enPassive + drive, needCombat = enPassive + enActive;
+  // КОРАБЛЬ НА АККУМУЛЯТОРАХ (решение пользователя 2026-12-14): ни генератора, ни реактора — источник аккумуляторы, пока
+  // в них есть заряд (его заряжают у колонии или станции с реактором). Отдают столько, сколько просят системы; сколько
+  // секунд — решает заряд (burnTime в ships.js). Корабли с генератором или реактором не меняются.
+  const battOnly = !tanks && !(enGen > 0) && byRole('enCap') > 0;
+  const supply = enGen + burn + (battOnly ? Math.max(needThrust, needCombat) : 0);
   const ratio = needThrust > 0 ? Math.min(1, supply / needThrust) : 1;
   // Запас энергии (решение пользователя): откуда энергия пришла — неважно, она копится в
   // аккумуляторе ВНУТРИ оборудования (двигатель, реактор, газохранилище, парус) и в отдельных

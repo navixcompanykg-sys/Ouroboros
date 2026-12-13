@@ -714,7 +714,7 @@ async function runShared(N) {
   let ownTick = -1, ownMap = {};
   Object.assign(W, {
     galaxy: () => gal, isTrader: () => false, startStarId: () => G.RealWorld.startStarId(),
-    npcList: () => slots.filter(S => S.cur && S.cur.col).map(S => ({ star: S.cur.star, planet: S.cur.planet, col: S.cur.col })),
+    npcList: () => slots.filter(S => S.cur && S.cur.col).map(S => ({ star: S.cur.star, planet: S.cur.planet, col: S.cur.col, fleet: S.cur.fleet })),
     traderList: () => traders, putTrader: t => { traders.push(t); }, dropTrader: id => { const i = traders.findIndex(t => t.id === id); if (i >= 0) traders.splice(i, 1); },
     planetOwner(star, planet) {
       if (ownTick !== TICK) {
@@ -747,18 +747,23 @@ async function runShared(N) {
     for (const S of slots) {
       if (S.done) continue;
       const x = S.gen.next();
-      if (x.done) { S.done = true; S.res = x.value; S.cur = null; } else S.cur = x.value && x.value.col ? x.value : null;
+      if (x.done) { S.done = true; S.res = x.value; S.cur = null; } else { S.cur = x.value && x.value.col ? x.value : null; if (S.cur) S.last = S.cur.col; }
     }
     if (TICK % 6 === 0 && TICK <= END && !argv.includes('--notraders')) {   // торговцы — раз в час игрового времени (--notraders — общий мир без них, для сравнения)
       Colony.usePurse(TR_HOLD);
       const now = TICK * COL.TICK_MS;
       G.Npc.traderFill(now);
+      // эпизоды SOS (2026-12-13): корабль, хозяин, начало — до шага торговцев (спасатель снимает сигнал в тот же час) и после
+      const sosSeen = () => { for (const x of G.Npc.sosList()) { const k = G.Npc.keyOf(x) + ':' + x.ship.sos; if (!SOS_SEEN[k]) SOS_SEEN[k] = { id: x.ship.id, key: G.Npc.keyOf(x), sos: x.ship.sos, design: (x.ship.design || '?') + (x.ship.planet >= 2000 ? ', у станции' : ''), owner: x.owner, t: now, star: x.ship.star }; } };
+      sosSeen();
       G.Npc.traderBeat(tbl, surfAll, now, 0);
+      sosSeen();
     }
     if (TICK % COL.DAY_TICKS === 0) process.stderr.write('  общий мир: ' + (TICK / COL.DAY_TICKS) + ' сут\n');
   }
-  return { slots: slots.map(S => S.res), traders };
+  return { slots: slots.map(S => S.res), traders, colonies: slots.map(S => S.last).filter(Boolean) };
 }
+const SOS_SEEN = {};
 if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
   const res = worldSlot(arg('slot', 0));
   if (process.send) process.send(res, () => process.exit(0)); else { console.log(JSON.stringify(res.lives, null, 1)); process.exit(0); }
@@ -855,6 +860,86 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
           + ' · куплено ' + f(S.bought || 0) + ' · накопано ' + f(S.mined || 0) + ' · посадок ' + (S.visits || 0) + ' · ' + (t.job ? t.job.kind + (t.job.why ? ' (' + t.job.why + ')' : '') : '—') + (t.ship2 ? ' · клипер: ' + (t.job2 ? t.job2.kind + (t.job2.why ? ' (' + t.job2.why + ')' : '') : '—') : '')
           + (st ? ' · станция: вахта ' + (st.pop || 0) + ', производство ' + (st.buildings.some(b => b.kind === 'prod' && !b.dead) ? 'есть' : 'нет') + ', заказ ' + ((st.order || {}).mat || '—') + ', сделано ' + f(S.made || 0) : '')
           + ' · перепродажа: рейсов ' + (S.arbRuns || 0) + ', продано ' + f(S.arbQty || 0) + ' ед., прибыль ' + f(S.arbProfit || 0) + ', знает колоний ' + Object.keys(t.mem || {}).length+ ' · купил ' + JSON.stringify(S.byKey || {}) + (t.err ? ' · ОШИБКА ' + t.err : ''));
+      }
+      // СРЕЗ ПО ТОРГОВЦАМ (2026-12-14, слово пользователя: «не хватает среза по торговцам касательно их флота, торгового оборота и
+      // построек станций и вех, к которым они пришли»). Только читает состояние; своих расчётов нет.
+      console.log('\nТОРГОВЦЫ — СРЕЗ (флот, оборот, станция, вехи лестницы станции):');
+      const shipState = x => !x ? '—' : x.dead ? 'погиб' : x.sos ? 'SOS' : x.towedBy ? 'на тросе' : x.landed ? 'сел' : x.planet != null ? 'на орбите' : 'в полёте';
+      const sum = { sold: 0, bought: 0, mined: 0, arb: 0, enSold: 0, ships: 0, dead: 0, sos: 0, step: [0, 0, 0, 0, 0, 0] };
+      for (const t of T) {
+        const S = t.stats || {}, st = t.station, id = '#' + (t.id - 2000000);
+        const fleet = [['баржа', t.ship], ['клипер', t.ship2], ['спасатель', t.rescue]].concat(((st && st.fleet) || []).map(x => ['станции', x])).filter(([, x]) => x);
+        for (const [, x] of fleet) { sum.ships++; if (x.dead) sum.dead++; if (x.sos) sum.sos++; }
+        sum.sold += S.sold || 0; sum.bought += S.bought || 0; sum.mined += S.mined || 0; sum.arb += S.arbProfit || 0; sum.enSold += S.enSoldSum || 0;
+        console.log('  ' + id + ' ' + (gs[t.colStar] ? gs[t.colStar].name : '?') + ' · крипта ' + f(t.crypto) + ' (старт ' + f(G.Npc.TRADER_CRYPTO) + ')');
+        console.log('     флот ' + fleet.length + ': ' + fleet.map(([r, x]) => r + ' «' + x.design + '» ' + shipState(x)
+          + ', трюм ' + f(G.Ship.cargoUsed ? G.Ship.cargoUsed(x) : 0) + (x.tpUsed ? ', телепорт ' + x.tpUsed : '')).join(' · '));
+        const top = Object.entries(S.byKey || {}).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 6).map(([k, v]) => k + ' ' + f(v)).join(', ');
+        const nD = fleet.reduce((a, [, x]) => ({ buy: a.buy + ((x.deals || {}).buy || 0), sell: a.sell + ((x.deals || {}).sell || 0) }), { buy: 0, sell: 0 });
+        sum.nBuy = (sum.nBuy || 0) + nD.buy; sum.nSell = (sum.nSell || 0) + nD.sell;
+        console.log('     оборот ' + f((S.sold || 0) + (S.bought || 0)) + ' крипты: продано на ' + f(S.sold || 0) + ' (сделок ' + nD.sell + '), куплено на ' + f(S.bought || 0) + ' (сделок ' + nD.buy + '), накопано ' + f(S.mined || 0) + ' ед., посадок ' + (S.visits || 0)
+          + ' · перепродажа: рейсов ' + (S.arbRuns || 0) + ', прибыль ' + f(S.arbProfit || 0) + ' · энергия чужим: ' + f(S.enSold || 0) + ' за ' + f(S.enSoldSum || 0) + ', своим ' + f(S.enOwn || 0)
+          + ' · прыжков телепортом ' + (S.tp || 0) + (top ? ' · по статьям: ' + top : ''));
+        console.log('     верфь: заказов ' + (S.orders || 0) + ' на ' + f(S.shipsPaid || 0) + ', получено кораблей ' + (S.shipsGot || 0) + (t.order ? ', ждёт: ' + t.order.name : '')
+          + ' · угнал ' + (S.captured || 0) + ', потерял угоном ' + (S.lostShips || 0) + ' · выкуп: заплатил ' + (S.ransomN || 0) + ' на ' + f(S.ransomPaid || 0) + ', получил ' + (S.ransomGotN || 0) + ' на ' + f(S.ransomGot || 0)
+          + (t.err ? ' · ОШИБКА: ' + String(t.err).slice(0, 140) : ''));
+        if (!st) { console.log('     станции нет'); continue; }
+        const L = st.buildings.filter(b => !b.dead), has = k => L.some(b => b.kind === k);
+        const cnt = {}; for (const b of L) { const k = b.kind + (b.lvl > 1 ? ' ' + b.lvl + ' ур.' : ''); cnt[k] = (cnt[k] || 0) + 1; }
+        let cap = 0, used = 0; try { cap = G.Colony.capacity(st); used = G.Colony.used(st); } catch (e) {}
+        console.log('     станция: ' + Object.entries(cnt).map(([k, n]) => k + (n > 1 ? ' ×' + n : '')).join(', ') + ' · в стройке ' + ((st.sites || []).map(x => x.kind).join(', ') || '—')
+          + ' · вахта ' + (st.pop || 0) + ' · склад ' + f(used) + ' из ' + f(cap) + ' · энергия ' + f(st.energy || 0));
+        // Лестница целей станции (План, 6 ступеней): 1 автономность — производство и ферма с вахтой; 2 космодром и свои корабли;
+        // 3 атомный реактор и колониальный модуль (реактор ставится даром — stationPower, поэтому засчитывается только с космодромом);
+        // 4 портал; 5 телепорт станции (в коде нет); 6 вторая станция.
+        const steps = [has('prod') && has('farm') && (st.pop || 0) > 0, has('port'), has('port') && has('st_reactor'), has('portal'), false, !!t.station2];
+        steps.forEach((v, i) => { if (v) sum.step[i]++; });
+        console.log('     вехи: ' + ['автономность', 'космодром', 'реактор+колон.', 'портал', 'телепорт станции', 'вторая станция'].map((n, i) => (steps[i] ? '✓ ' : '— ') + n).join(' · '));
+      }
+      { const C = (SHARED_OUT.colonies || []).filter(Boolean);
+        const R = C.filter(c => c.rescuer), RS = C.reduce((a, c) => { const x = c.rescueStats || {}; a.cap += (x.captureCrew || 0) + (x.captureTow || 0); a.life += x.rescueLife || 0; return a; }, { cap: 0, life: 0 });
+        console.log('  КОЛОНИИ: спасателей ' + R.length + ' (живых ' + R.filter(c => !c.rescuer.dead).length + '), угнали кораблей ' + RS.cap + ', спасли пищей ' + RS.life
+          + ', выкупов получили ' + C.reduce((a, c) => a + (c.ransomGotN || 0), 0) + ' на ' + f(C.reduce((a, c) => a + (c.ransomGot || 0), 0))
+          + ', заказов кораблей принято ' + C.reduce((a, c) => a + ((c.notes || []).filter(n => /принял заказ/.test(n.text || n)).length), 0)
+          + (C.some(c => c.rescueErr) ? ' · ОШИБКА спасателя: ' + String(C.find(c => c.rescueErr).rescueErr).slice(0, 140) : '')); }
+      console.log('  ИТОГО: оборот ' + f(sum.sold + sum.bought) + ' крипты (продано на ' + f(sum.sold) + ' — сделок ' + (sum.nSell || 0) + ', куплено на ' + f(sum.bought) + ' — сделок ' + (sum.nBuy || 0) + '), накопано ' + f(sum.mined) + ', перепродажа ' + f(sum.arb)
+        + ', энергия чужим на ' + f(sum.enSold) + ' · кораблей ' + sum.ships + ' (погибло ' + sum.dead + ', в SOS ' + sum.sos + ') · вехи: '
+        + ['автономность', 'космодром', 'реактор+колон.', 'портал', 'телепорт станции', 'вторая станция'].map((n, i) => n + ' ' + sum.step[i] + '/' + T.length).join(', '));
+      // СТАНЦИИ ПО СТАТЬЯМ (2026-12-14, слово пользователя: «нужно применять решения, что есть у колоний, но для станций») —
+      // тот же Colony.ledger, что у колоний (tools/ledger.js): приход и расход каждого сырья в сутки, энергия, флаги; плюс
+      // состояние рабочих модулей. Своих расчётов здесь нет.
+      console.log('\nСТАНЦИИ ПО СТАТЬЯМ (Colony.ledger, в сутки):');
+      for (const t of T) { const st = t.station; if (!st) continue;
+        let Lg; try { Lg = G.Colony.ledger(st); } catch (e) { console.log('  #' + (t.id - 2000000) + ' ошибка баланса: ' + String(e).slice(0, 120)); continue; }
+        const ships = [t.ship, t.ship2, t.rescue].concat(st.fleet || []).filter(x => x && !x.dead && x.star === st.star && x.planet === st.planet);
+        const hands = ships.reduce((a, x) => a + G.Ship.crew(x), 0);
+        const B = st.buildings.filter(b => !b.dead && b.kind !== 'station' && b.kind !== 'hold')
+          .map(b => b.kind + (b.lvl || 1) + (b.unpaid > st.t ? ' стоит: нечем платить' : '') + (b.off ? ' без энергии' : '') + (b.missed ? ' долг ' + b.missed : ''));
+        const E = Lg.energy || {};
+        console.log('  #' + (t.id - 2000000) + ' вахта ' + (st.pop || 0) + ' + экипажей на станции ' + hands + ' · ' + (B.join(', ') || 'рабочих модулей нет')
+          + ' · крипта ' + f(t.crypto) + ' · батарей ' + f((st.comp || {}).energy1 || 0) + ', пищи ' + f((st.comp || {}).food1 || 0) + ', буров ' + f((st.comp || {}).equip1 || 0));
+        console.log('     энергия за такт: спрос ' + f(E.demand || 0) + ' · получено ' + f(E.got || 0) + ' из ' + f(E.need || 0) + ' · батарей делать до ' + f(E.makeDay || 0) + '/сут, расход ' + f(E.battOut || 0) + '/сут');
+        for (const [k, r] of Object.entries(Lg.raw || {}).sort((a, b) => (a[1].days ?? 1e9) - (b[1].days ?? 1e9)))
+          console.log('     ' + k.padEnd(9) + ' приход ' + f(r.in).padStart(7) + ' · расход ' + f(r.out).padStart(7) + ' · запас ' + f(r.stock).padStart(8)
+            + (r.days != null && isFinite(r.days) ? ' · на ' + r.days.toFixed(1) + ' сут' : '') + ' · ' + Object.entries(r.why).map(([w, v]) => w + ' ' + f(v)).join(', '));
+        for (const fl of Lg.flags || []) console.log('     ⚠ ' + fl);
+      }
+      // СПАСЕНИЕ И УГОН (2026-12-13): спасатели торговцев, эпизоды SOS и чем кончились
+      const nm = o => /^trader:/.test(o) ? 'торговец #' + (+o.slice(7) - 2000000) : /^npc:/.test(o) ? 'колония ' + (gs[+o.slice(4)] ? gs[+o.slice(4)].name : '?') : o;
+      console.log('\nСПАСАТЕЛИ: ' + T.filter(t => t.rescue).length + ' из ' + T.length + ' · ЖО своим ' + T.reduce((a, t) => a + ((t.stats || {}).rescueLife || 0), 0)
+        + ' · трос ' + T.reduce((a, t) => a + ((t.stats || {}).rescueTow || 0), 0) + ' · угнано новым экипажем ' + T.reduce((a, t) => a + ((t.stats || {}).captureCrew || 0), 0)
+        + ', тросом ' + T.reduce((a, t) => a + ((t.stats || {}).captureTow || 0), 0) + ' · ЖО со склада станции ' + f(T.reduce((a, t) => a + ((t.stats || {}).dockFood || 0), 0)) + ' пищи, новый экипаж на станции ' + T.reduce((a, t) => a + ((t.stats || {}).dockRevive || 0), 0) + ' · опоздали ' + T.reduce((a, t) => a + ((t.stats || {}).rescueLate || 0), 0));
+      for (const t of T) if (t.rescue) { const r = t.rescue, j = t.rjob || {};
+        console.log('  #' + (t.id - 2000000) + ' спасатель: ' + (gs[r.star] ? gs[r.star].name : '?') + ':' + r.planet + ' · ' + (j.kind === 'fly' ? 'летит (' + (j.why || j.phase) + ')' : (j.why || j.kind)) + ' · колонистов ' + (r.pax || 0) + ' · пища ' + f((r.cargo || {}).food || 0)
+          + (r.tow ? ' · на тросе #' + r.tow : '') + ((t.prizes || []).length ? ' · добыча: ' + t.prizes.map(p => p.design + ' (у ' + nm(p.prize.from) + ')').join(', ') : '') + ((t.stats || {}).lostShips ? ' · потерял угоном ' + t.stats.lostShips : '')); }
+      const all = G.Npc.allShips(), byKey = k => all.find(x => G.Npc.keyOf(x) === k), stolen = {};
+      for (const t of T) for (const p of t.prizes || []) stolen[p.prize.from + '#' + p.prize.was] = t;
+      const eps = Object.values(SOS_SEEN);
+      console.log('ЭПИЗОДЫ SOS: ' + eps.length);
+      for (const e of eps) {
+        const x = byKey(e.key), th = stolen[e.key];
+        const res = th ? 'угнан торговцем #' + (th.id - 2000000) : !x ? 'погиб' : G.Ship.sosOf(x.ship) ? (x.ship.sos !== e.sos ? 'спасён, потом снова SOS' : x.ship.towedBy ? 'на тросе' : 'ждёт помощи') : 'спасён';
+        console.log('  ' + day(e.t / COL.TICK_MS) + ' сут  #' + e.id + ' ' + (e.design || '?') + ' (' + nm(e.owner) + ') у ' + (gs[e.star] ? gs[e.star].name : '?') + ' → ' + res);
       }
     }
     if (argv.some(x => x === '--json' || x.startsWith('--json='))) fs.writeFileSync(path.resolve(ROOT, argv.find(x => x.startsWith('--json=')) ? argv.find(x => x.startsWith('--json=')).slice(7) : 'tools/.world.json'), JSON.stringify(lives, null, 1));

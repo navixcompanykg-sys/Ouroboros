@@ -21,6 +21,9 @@ const COL = {
   // Энергия шахты по уровням: ×1,5 и ×2 (пользователь сперва сказал ×2 и ×3 — не окупалось в 68 % случаев,
   // снизил: «слишком много неокупаемых — снизим рост потребления энергии до ×1,5 и ×2»).
   MINE_H2: { 1: 1, 2: 1.5, 3: 2 },
+  // ЭНЕРГИЯ ЗДАНИЯ ПО УРОВНЮ (решение пользователя 2026-12-14: «рост потребления в 10 раз для 2 уровня и 30 раз для третьего»,
+  // чтобы реактор 540 000 за такт не был читерским): × уровень (у шахт MINE_H2) больше не действует, его заменяет EN_LVL.
+  EN_LVL: { 1: 1, 2: 10, 3: 30 },
   // ДОЛЯ ДОБЫЧИ ГЕКСА, КОТОРУЮ БЕРЁТ ШАХТЁР КОРАБЛЯ, по его уровню (решение пользователя 2026-12-07:
   // «50 процентов гекса сейчас хорошо, не снижаем; для 2 уровня 70 процентов гекса и для 3 уровня
   // 100 процентов»). Шахтёры складываются, но с одного гекса больше 100 % не снять — свободные в том
@@ -310,7 +313,10 @@ const COL_BUILDINGS = [
   // в сутки) равно цене ~945 энергии за такт через генераторы и батареи: реактор выгоден, только когда колония реально тратит
   // почти всю его выработку сверх уже стоящих реакторов (`reactorPays`). При ×8 он окупался уже с 420 энергии — у 10 колоний из 12.
   { key: 'reactor', name: 'Атомный реактор', cost: {}, comp: { struct: 2160, equip: 1836, compute: 900, energy: 900 }, compTier: 1,
-    upkeep: 's', up: 0, h2: 0, work: true, maxLvl: 1, enOut: [0, 1000],
+    // ВЫРАБОТКА — ЭКВИВАЛЕНТ КОРАБЕЛЬНОГО ПО РЕСУРСАМ (решение пользователя 2026-12-14: «делаем реакторы планетарные
+    // эквивалентно корабельным… значения кратные 5 000»): состав = 18 модулей корабля 1 ур., модуль даёт 50 энергии в
+    // секунду = 30 000 за такт (600 с) → 540 000 за такт. Было 1 000 — со времён, когда модуль давал 1 000 в секунду.
+    upkeep: 's', up: 0, h2: 0, work: true, maxLvl: 1, enOut: [0, 18 * SHIP_REACTOR_GEN[0] * 600],
     desc: 'Даёт 1 000 энергии за такт без топлива; платит только содержание' },
   // ПРОИЗВОДСТВО ДЕЛАЕТ КОМПОНЕНТЫ НЕ ВЫШЕ СВОЕГО УРОВНЯ (решение пользователя 2026-11-28): 1 уровень —
   // только компоненты 1 уровня; чтобы прокачать — заплатить компонентами 1 уровня и сырьём 2 уровня,
@@ -438,11 +444,28 @@ const COL_BUILDINGS = [
   { key: 'hold', name: 'Трюм станции', cost: {}, comp: Object.fromEntries(Object.entries((SHIP_PART.cargo || { comp: { struct: 20, equip: 1 } }).comp).map(([k, v]) => [k, v * DECK_SLOTS])), compTier: 1,
     upkeep: 's', up: 0, h2: 0, work: false, where: 'station', decks: 1,
     desc: 'Палуба грузовых модулей, как трюм корабля: +10 000 места на складе станции' },
+  // ЭНЕРГИЯ СТАНЦИИ — РЕАКТОР И АККУМУЛЯТОРЫ (слово пользователя 2026-12-14: «атомный реактор поставь и аккумулятор на станцию
+  // для хранения запасов энергии… на каждую»). Как трюм станции — палуба модулей корабля 1 ур., числа модулей, своих нет:
+  // реактор — один модуль «Атомный реактор» (50 энергии в секунду, как на корабле = 30 000 за такт станции; ёмкость 3 000); аккумуляторы — палуба из DECK_SLOTS модулей «Аккумулятор»
+  // (5 000 каждый). Работают без вахты (always); содержания не платят — модули корабля (shipMod). Спрос станции —
+  // 50 энергии за такт (производство 30 + ферма 20), реактор его закрывает; до этого энергии не было ни у одной станции.
+  { key: 'st_reactor', name: 'Реактор станции', cost: {}, comp: Object.assign({}, (SHIP_PART.reactor_atomic || { comp: { struct: 120, equip: 102, compute: 50, energy: 50 } }).comp), compTier: 1,
+    upkeep: 's', up: 0, h2: 0, work: false, always: true, shipMod: true, where: 'station', decks: 1,
+    enOut: [0, SHIP_REACTOR_GEN[0] * 600],   // 50 в секунду × 600 с такта = 30 000 (решение пользователя 2026-12-14) enStore: (typeof PART_CAP_VALUE !== 'undefined' && PART_CAP_VALUE.reactor_atomic ? PART_CAP_VALUE.reactor_atomic[0] : 3000),
+    desc: 'Модуль атомного реактора корабля: 50 энергии за такт без топлива и вахты' },
+  { key: 'st_accum', name: 'Аккумуляторы станции', cost: {}, comp: Object.fromEntries(Object.entries((SHIP_PART.battery || { comp: { energy: 12, struct: 3, equip: 2 } }).comp).map(([k, v]) => [k, v * (typeof DECK_SLOTS === 'number' ? DECK_SLOTS : 4)])), compTier: 1,
+    upkeep: 's', up: 0, h2: 0, work: false, always: true, shipMod: true, where: 'station', decks: 1,
+    enStore: (typeof DECK_SLOTS === 'number' ? DECK_SLOTS : 4) * (typeof PART_CAP_VALUE !== 'undefined' && PART_CAP_VALUE.battery ? PART_CAP_VALUE.battery[0] : 5000),
+    desc: 'Палуба аккумуляторов корабля: запас энергии станции 20 000' },
 ];
 // Что из прежних построек ставится и на станции (ТЗ §8.36: «колониальные модули = купола… делаем аналогично
 // всё, чтоб не множить сущности»): жильё, энергия, пища.
 // Станция, как планета, держит производство и генераторы энергии (слово пользователя 2026-12-11).
-for (const k of ['dome', 'gen', 'farm', 'prod']) { const B = COL_BUILDINGS.find(x => x.key === k); if (B) B.where = 'both'; }
+// НА СТАНЦИИ — ЛЮБЫЕ ЗДАНИЯ ПЛАНЕТЫ (ТЗ §8.36: «на ней стоят здания, как на планете»; недоступны только наземные шахты и
+// культиваторы — нет поверхности — и терраформирование). До 2026-12-14 здесь стоял список из четырёх зданий, и космодром,
+// научный центр, реактор, майнинг-ферма на станции не строились вопреки ТЗ (замечание пользователя 2026-12-14).
+const STATION_BAN = new Set(['mine_s', 'mine_c', 'mine_e', 'mine_b', 'terraform', 'station']);   // 'station' — сама основа: её закладывает колония
+for (const B of COL_BUILDINGS) if (!B.where && !STATION_BAN.has(B.key)) B.where = 'both';
 // ЦЕНА ЗДАНИЙ — ТОЛЬКО КОМПОНЕНТЫ, кроме стартовых зданий 1 уровня (шахты, генератор, производство,
 // фермы, купол — сырьё): решение пользователя 2026-11-28 «у нас все здания, кроме производств, стоят
 // только компоненты — ну и кроме зданий первого уровня, стартовых». Планетарная единица у майнинг-фермы,
@@ -607,6 +630,9 @@ const Colony = (() => {
     // корабельные модули не платят, постройки берут содержание»): эта доля цены в сутки плюс compUpkeep.
     // Чтобы их не разбирали за долги, запас содержания везут вместе с материалами (stationTake, subAsk).
     if (B && B.key === 'station') return { raw: {}, comp: {} };
+    // МОДУЛИ КОРАБЛЯ НА СТАНЦИИ (реактор, аккумуляторы) содержания не платят — как на корабле (вопрос пользователя 2026-12-14:
+    // «корабельные же не требовали содержания, почему стали?»; его же правило 2026-12-11 «корабельные модули не платят»)
+    if (B && B.shipMod) return { raw: {}, comp: {} };
     const c = buildCost(B, (b && b.lvl) || 1), raw = {}, comp = {};
     for (const k in c.raw) { const v = c.raw[k] * COL.UPKEEP_SHARE; if (v > 0) raw[k] = v; }
     for (const k in c.comp) { const v = c.comp[k] * COL.UPKEEP_SHARE; if (v > 0) comp[k] = v; }
@@ -1093,18 +1119,20 @@ const Colony = (() => {
     const mode = B.enMode || 'always';
     if (mode === 'shot') return 0;                       // списывается в момент действия
     if (mode === 'work' && !enWorking(b, col)) return 0;
-    return (B.en || 0) * (B.group ? (COL.MINE_H2[b.lvl] || 1) : b.lvl);
+    return (B.en || 0) * (COL.EN_LVL[b.lvl] || COL.EN_LVL[3]);   // ×1 / ×10 / ×30 (2026-12-14)
   };
   // Ёмкость аккумуляторов колонии — сумма по генераторам.
-  const reactorOut = (col, manned) => live(col).reduce((a, b) => a + (b.kind === 'reactor' && (!manned || manned.has(b)) && !b.shut ? (COL_BUILDING.reactor.enOut[b.lvl] || 0) : 0), 0);
-  const enCap = col => live(col).reduce((a, b) => a + (b.kind === 'gen' ? COL.GEN_CAP * b.lvl : 0), 0) + reactorOut(col);
+  const reactorOut = (col, manned) => live(col).reduce((a, b) => a + (b.kind === 'reactor' && (!manned || manned.has(b)) && !b.shut ? (COL_BUILDING.reactor.enOut[b.lvl] || 0) : 0)
+    + (b.kind === 'st_reactor' && !b.shut && !(b.unpaid > col.t) ? (COL_BUILDING.st_reactor.enOut[1] || 0) : 0), 0);
+  // ёмкость: генераторы + реакторы (их выработка за такт) + запас модулей станции (enStore: реактор и аккумуляторы)
+  const enCap = col => live(col).reduce((a, b) => a + (b.kind === 'gen' ? COL.GEN_CAP * b.lvl : 0) + ((COL_BUILDING[b.kind] || {}).enStore || 0), 0) + reactorOut(col);
   // ВЫГОДЕН ЛИ ЕЩЁ ОДИН РЕАКТОР: его содержание в крипте в сутки против того, что стоит та же энергия через генераторы —
   // батареи (по цене их рецепта) и содержание генераторов. Энергия считается только та, что колония реально тратит
   // (здания + майнинг-фермы) сверх уже стоящих реакторов, не больше выработки реактора.
   function reactorPays(col) {
     const L = live(col), D = COL.DAY_TICKS, Y1 = COL.ENERGY_PER_COMP[1], R = COL_BUILDING.reactor;
     const val = u => Object.keys(u.raw).reduce((a, k) => a + u.raw[k] * (RESOURCE_VALUE[k] || 0), 0) + valueOfComps(u.comp);
-    const dem = L.reduce((a, b) => a + enOf(b, col), 0) + L.filter(b => b.kind === 'mfarm').reduce((a, b) => a + (COL.MFARM[b.lvl] || COL.MFARM[1]).en, 0);
+    const dem = L.reduce((a, b) => a + enOf(b, col), 0);   // майнинг реактором не кормится (жжёт свои батареи, 2026-12-14)
     const used = Math.max(0, Math.min(R.enOut[1], dem - reactorOut(col)));
     const gens = used * D / Y1 * valueOfComps({ energy1: 1 }) + used / (COL.GEN_BURN * Y1) * val(upkeepOf(COL_BUILDING.gen, { lvl: 1 }));
     const react = val(upkeepOf(R, { lvl: 1 }));
@@ -1207,7 +1235,11 @@ const Colony = (() => {
       (COL_PRIO[a.kind] - COL_PRIO[b.kind])
       || (shortOf(COL_BUILDING[b.kind].group || 'z') - shortOf(COL_BUILDING[a.kind].group || 'z')));
     const order = [...vitalSet, ...rest];
-    const vital = Math.min(vitalSet.size, col.pop);
+    // ЭКИПАЖИ НА СТАНЦИИ — ЕЁ РУКИ (2026-12-14, «все три»): экипаж и пассажиры кораблей торговца, стоящих на своей станции,
+    // работают на её модулях, как колонисты с кораблей на планете — руки стройки (paxHere). col.dockHands ставит npc.js на
+    // время такта станции. Едят они из ЖО своих кораблей, а не со склада станции.
+    const pop = (col.pop || 0) + (col.station ? (col.dockHands || 0) : 0);
+    const vital = Math.min(vitalSet.size, pop);
     // Бюджет роста за такт: заработанное МИНУС доля на накопление + плавное вложение кассы.
     // Доля (SAVE_SHARE) и есть «плавно копить»: без неё колония тратит доход ровно в нуль и
     // не накапливает ничего ни на корабли, ни на торговлю.
@@ -1217,7 +1249,7 @@ const Colony = (() => {
     const afford = COL.WAGE > 0 ? Math.max(0, Math.floor(budget / COL.WAGE)) : Infinity;
     const purse = COL.WAGE > 0 ? Math.floor(col.crypto / COL.WAGE) : Infinity;
     const grow = Math.min(afford, purse,
-      Math.max(0, col.pop - vital), Math.max(0, order.length - vital)); // кем укомплектовать
+      Math.max(0, pop - vital), Math.max(0, order.length - vital)); // кем укомплектовать
     // РАБОЧИХ НА ЗДАНИЕ — ПО ЕГО УРОВНЮ (решение пользователя 2026-12-09: «число жителей, нужное для всех
     // зданий, должно быть равно уровню здания»): здание уровня L работает, только если на него нашлось L
     // жителей. Идём по порядку важности; не хватило людей на это здание — пробуем следующее (младшее
@@ -1225,14 +1257,14 @@ const Colony = (() => {
     // по-прежнему список работающих. people — сколько жителей занято.
     const maxB = COL.WAGE > 0 ? vital + grow : Infinity;
     const staff = [], idle = [];
-    let left = col.pop || 0;
+    let left = pop;
     for (const b of order) {
       const n = crewOf(b);
       if (staff.length < maxB && left >= n) { staff.push(b); left -= n; } else idle.push(b);
     }
-    const people = (col.pop || 0) - left;
+    const people = pop - left;
     return { order: staff.concat(idle), vital, grow, manned: staff.length, people, wage: grow * COL.WAGE,
-      limit: vital + Math.min(afford, Math.max(0, col.pop - vital)) };
+      limit: vital + Math.min(afford, Math.max(0, pop - vital)) };
   }
   // Сколько жителей нужно зданию: столько, каков его уровень (минимум 1).
   const crewOf = b => Math.max(1, b.lvl || 1);
@@ -1247,7 +1279,7 @@ const Colony = (() => {
     allocate(col);    // очереди склада на этот такт: генератор, ферма и производство берут из своих пулов
 
     // рабочие: сколько мест укомплектовано (население и крипта, §8.8)
-    const need = L.filter(b => works(b))
+    const need = L.filter(b => works(b) && !(col.station && b.unpaid > col.t))
       .sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
     const crew = crewPlan(col, need, surf);
     const paid = crew.manned, manned = new Set(crew.order.slice(0, paid));
@@ -1361,6 +1393,22 @@ const Colony = (() => {
     if (col.ship) landPax(col, col.ship);
 
     // 2б. космодром: корабль собирается своё время, по готовности встаёт на этой же планете
+    if (col.yard && col.yard.owner) { if (--col.yard.left <= 0) {
+      // ЗАКАЗ ВЕРФИ (2026-12-14): корабль чужого заказчика (торговца) — не во флот колонии, а на выдачу (col.shipsReady);
+      // заказчик забирает его сам (npc.js). Цену он заплатил при заказе.
+      (col.shipsReady = col.shipsReady || []).push({ name: col.yard.name, owner: col.yard.owner, role: col.yard.role, at: col.t * COL.TICK_MS });
+      note(col, 'Космодром собрал корабль по заказу: ' + col.yard.name);
+      col.yard = null;
+    } } else
+    if (col.yard && col.yard.role === 'rescue') { if (--col.yard.left <= 0) {
+      // СПАСАТЕЛЬ КОЛОНИИ (слово пользователя 2026-12-14: «его могла построить колония, и тогда она могла бы забрать корабль
+      // торговцев в свой флот»): стоит дома и ждёт SOS — водит его npc.js (тот же rescueStep, что у торговца), в рейсы
+      // автомата (Routes) он не ходит, поэтому во флот (col.fleet) не кладётся.
+      col.rescuer = { id: 900000 + (col.rescueN = (col.rescueN || 0) + 1), design: col.yard.name, star: col.star, planet: col.planet,
+        landed: true, at: col.t * COL.TICK_MS, fuel: 1, cargo: {}, pax: 1, seeded: true, npc: true, rescuer: true, home: { star: col.star, planet: col.planet } };
+      note(col, 'Космодром собрал спасатель: ' + col.yard.name);
+      col.yard = null;
+    } } else
     if (col.yard && --col.yard.left <= 0) {
       const sh = FLEET_ADD ? FLEET_ADD(col.yard.name, col.star, col.planet) : World.addShip(col.yard.name, col.star, col.planet);
       sh.seeded = true; sh.at = col.t * COL.TICK_MS;   // часы колонии (в прогоне время не настоящее)
@@ -1375,7 +1423,7 @@ const Colony = (() => {
       // ХАК СТАНЦИЙ (слово пользователя 2026-12-13: «как хак на станциях: если здания не эксплуатируются, то содержание за
       // них не списывается; тогда можно строить на станциях производство и привозить туда вахту для работы и снабжать её»):
       // модуль станции без рабочих (не в manned) содержания не ест. Основа станции — платит, как платила.
-      if (col.station && b.kind !== 'station' && !manned.has(b)) { b.missed = 0; continue; }
+      if (col.station && b.kind !== 'station' && !manned.has(b) && !COL_BUILDING[b.kind].always) { b.missed = 0; continue; }
       const B = COL_BUILDING[b.kind], U = upkeepOf(B, b);
       const nRaw = Object.keys(U.raw), nComp = Object.keys(U.comp);
       if (!nRaw.length && !nComp.length) { b.missed = 0; continue; }
@@ -1385,6 +1433,18 @@ const Colony = (() => {
         for (const k in U.raw) col.stock[k] -= U.raw[k];
         if (nComp.length) { col.comp = col.comp || {}; for (const k in U.comp) col.comp[k] -= U.comp[k]; }
         b.missed = 0;
+      } else if (col.station && b.kind !== 'station' && (!((col.pop || 0) > 0) || COL_BUILDING[b.kind].always)) {
+        // реактор и аккумуляторы станции (always) вахты не держат — нечем платить: стоят сутки, вахту не трогаем
+        // работали одни экипажи кораблей, а платить нечем — модуль стоит сутки (до следующего счёта), не ломается
+        b.unpaid = col.t + COL.UPKEEP_EVERY; b.missed = 0;
+      } else if (col.station && b.kind !== 'station' && (col.pop || 0) > 0) {
+        // СТАНЦИЯ: НЕ ЛОМАТЬ, А РАСПУСТИТЬ ВАХТУ (слово пользователя 2026-12-14: «нужно не запускать работу и распускать вахту,
+        // продав её обратно, если содержания не хватает, увезя колонистов обратно или убив — это дешевле, чем ломать»).
+        // Модуль без рабочих содержания не ест (хак станций выше) — рабочих этого модуля снимаем сразу, здание цело.
+        // Снятые ждут корабль торговца в col.offPax (npc.js: увезти; корабля нет — вахта распущена насовсем).
+        const n = Math.min(col.pop, crewOf(b));
+        col.pop -= n; col.offPax = (col.offPax || 0) + n; b.missed = 0;
+        note(col, 'Нечем платить содержание: ' + COL_BUILDING[b.kind].name + ' — вахта распущена (' + n + ')');
       } else if (++b.missed >= COL.GRACE) {
         b.dead = true;
         // Чего не хватило — в записи: игроку видно, за чем лететь (2026-12-07). Считается ДО возврата: возврат половины
@@ -1442,8 +1502,17 @@ const Colony = (() => {
       if (!mfOk) break;
       if (b.kind !== 'mfarm' || !manned.has(b) || b.off) continue;
       const M = COL.MFARM[b.lvl] || COL.MFARM[1];
-      if ((col.energy || 0) < M.en) continue;
-      col.energy -= M.en; mfBurn += M.en; minted += M.crypto * (isShift(col) ? COL.SHIFT_K * shiftFoodK(col) : 1);   // вахта — те же правила
+      // МАЙНИНГ — ТОЛЬКО СЖИГАНИЕМ БАТАРЕЙ (решение пользователя 2026-12-14: «майнинг делаем работу только за счёт сжигания
+      // энергобатарей»): энергия реактора (540 000 за такт) в крипту не идёт, иначе реактор — печатный станок. Ферма жжёт
+      // батареи сама в свой буфер col.mfE (младшие первыми, 1 ур. — сверх брони содержания и флота), из общего
+      // аккумулятора колонии не берёт.
+      while ((col.mfE || 0) < M.en) {
+        const tt = [1, 2, 3].find(l => ((col.comp || {})['energy' + l] || 0) >= 1 + (l === 1 ? upkeepKeep(col, 'energy1') + COL.FLEET_FUEL : 0));
+        if (!tt) break;
+        col.comp['energy' + tt] -= 1; col.mfE = (col.mfE || 0) + COL.ENERGY_PER_COMP[tt];
+      }
+      if ((col.mfE || 0) < M.en) continue;
+      col.mfE -= M.en; mfBurn += M.en; minted += M.crypto * (isShift(col) ? COL.SHIFT_K * shiftFoodK(col) : 1);   // вахта — те же правила
     }
     col.mfBurn = mfBurn;
     // ФАКТИЧЕСКИЙ ДОХОД — скользящее среднее намыва за сутки. Из него колония и выводит границу
@@ -2224,7 +2293,9 @@ const Colony = (() => {
   // сырью вехи считаем, сколько суток его копить при нынешней добыче, и узкое место — самое долгое.
   // ВЕХИ (порядок пользователя: «космодром и рост его уровня, научный центр, порталы и корабли с атомными
   // реакторами»; 3-и уровни — после научного центра, им нужны компоненты 3 уровня — ДОПУЩЕНИЕ порядка).
-  const MILESTONES = [['port', 1], ['port', 2], ['science', 1], ['port', 3], ['science', 2], ['science', 3]];
+  // РЕАКТОР — ВЕХА ПЕРЕД НАУЧНЫМ ЦЕНТРОМ (решение пользователя 2026-12-14: «поставь задачу планетарных атомных реакторов перед
+  // научным центром в очереди развития колонии — это решит её вопросы энергобезопасности»).
+  const MILESTONES = [['port', 1], ['port', 2], ['reactor', 1], ['science', 1], ['port', 3], ['science', 2], ['science', 3]];
   function milestoneNow(col) {
     const L = live(col);
     for (const [kind, lvl] of MILESTONES) {
@@ -2416,7 +2487,8 @@ const Colony = (() => {
   // ЧЕЙ ФЛОТ СЧИТАТЬ: по умолчанию — флот игрока (World.fleet). Колония NPC (js/npc.js) на время своего
   // такта подставляет СВОЙ флот (useFleet), и туда же ложится собранный её космодромом корабль —
   // иначе чужая колония считала бы корабли игрока своими и дарила бы ему построенные.
-  let FLEET_NOW = null, FLEET_ADD = null;
+  let FLEET_NOW = null, FLEET_ADD = null, SOS_PROBE = null;
+  function setSosProbe(fn) { SOS_PROBE = fn || null; }
   function useFleet(list, add) { FLEET_NOW = list || null; FLEET_ADD = add || null; }
   const fleetAll = () => FLEET_NOW || (typeof World !== 'undefined' && World.fleet ? World.fleet() : []);
   function fleetOf(col) {
@@ -2465,6 +2537,10 @@ const Colony = (() => {
     if (miners < lines + spare + short.length + exp) now.push({ role: 'miner', why: 'добыча: постоянных маршрутов ' + lines + ', добытчиков ' + miners
       + (short.length ? ', подвоза мало: ' + short.map(k => (RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase()).join(', ') : '')
       + (exp ? ', экспедиция к ' + col.expedition.name : '') });
+    // СПАСАТЕЛЬ (2026-12-14): один на колонию, когда виден чужой корабль с сигналом SOS, до которого можно долететь
+    // (SOS_PROBE ставит npc.js — колония сама о чужих кораблях не знает). Без спасателя корабль в SOS забирает другой.
+    if (!col.rescuer && yard !== 'rescue' && SOS_PROBE && typeof ROLE_DESIGN !== 'undefined' && ROLE_DESIGN.rescue && SOS_PROBE(col))
+      now.push({ role: 'rescue', why: 'спасатель: рядом корабль с сигналом SOS' });
     if (n('defense') < 1) now.push({ role: 'defense', why: 'оборона колонии с космодромом' });
     if (n('guard') < Math.ceil(civil / 3)) now.push({ role: 'guard', why: 'охрана: 1 на 3 гражданских, гражданских ' + civil });
     if (n('explorer') < 1) later.push({ role: 'explorer', why: 'дальний полёт: атомный реактор, отдалённые системы' });
@@ -2701,12 +2777,17 @@ const Colony = (() => {
   // запаса POP_KEEP и рук на идущие стройки (ДОПУЩЕНИЕ). Цена жителя — ЦЕНА ЕГО ЗАМЕНЫ: купол ест один набор за такт
   // при любом числе жителей и растёт на grow1 жителя за такт (domeRates), значит житель стоит набор ÷ grow1 в крипте
   // Купол не растёт (grow1 ≤ 0) — заменить некем: делим на GROW_MIN, цена становится запретительной.
+  // ИЗЛИШЕК РАБОЧЕЙ СИЛЫ ДЕШЕВЛЕ (слово пользователя 2026-12-14: «колонисты очень дорогие; при большой безработице нужно
+  // учитывать излишек рабочей силы и снижать цену, если колонистов без работы много»): цена замены × доля занятых
+  // (1 − безработные ÷ жители), без нижнего предела (слово пользователя 2026-12-14: «зачем — их всё равно некуда девать»).
+  // Безработный ест, а не работает — колонии выгодно отдать его дёшево.
   function popPrice(col, surf) {
     const free = freePop(col, surf), keep = TRADE.POP_KEEP + sites(col).length;
     const M = COL.DOME_MEAL[1], meal = M.food * valueOfComps({ food1: 1 }) + M.water * (RESOURCE_VALUE.water || 0);
     const g = domeRates(col, surf).grow1, V = meal / Math.max(TRADE.GROW_MIN, g);
     const qty = Math.max(0, free - keep);
-    return { free, keep, qty, grow: g, meal, V, ask: V * (1 + TRADE.MARGIN), act: qty > 0 ? 'sell' : 'hold' };
+    const k = Math.max(0, 1 - free / Math.max(1, col.pop || 0)), full = V * (1 + TRADE.MARGIN);
+    return { free, keep, qty, grow: g, meal, V, k, full, ask: full * k, act: qty > 0 ? 'sell' : 'hold' };
   }
   const enUseOf = (col, G) => [1, 2, 3].reduce((a, l) => { const g = ((G && G.comp) || {})['energy' + l] || {}; return a + ((g.out || 0) - (g.in || 0)) * COL.ENERGY_PER_COMP[l] / COL.ENERGY_PER_COMP[1]; }, 0);
   function prices(col, G, surf) {
@@ -2899,6 +2980,7 @@ const Colony = (() => {
       col.crypto = (col.crypto || 0) + n * price; purse.set(wallet - n * price);
     }
     note(col, (side === 'sell' ? 'Куплено у торговца: ' : 'Продано торговцу: ') + n + ' ' + key + ' по ' + Math.round(price));
+    if (ship && n > 0) { const D = ship.deals = ship.deals || { buy: 0, sell: 0 }; D[side === 'sell' ? 'sell' : 'buy']++; }   // счётчик сделок (2026-12-14, для отчёта)
     return { qty: n, price, sum: n * price };
   }
 
@@ -3057,8 +3139,44 @@ const Colony = (() => {
   }
   const SHIP_LEAN_H = 6;   // ДОПУЩЕНИЕ: часов содержания, которые добытчик оставляет на складе
   const leanKeep = (col, k) => (dayUpkeep(col).comp[k] || 0) * SHIP_LEAN_H / 24 + (k === 'equip1' ? (typeof ROUTE !== 'undefined' ? ROUTE.DRILL_KEEP_CRIT : 40) : 0);
+  // АККУМУЛЯТОРНЫЙ ШАТТЛ ВМЕСТО ДОБЫТЧИКА (решение пользователя 2026-12-14: «учим колонии использовать их, но до атомного
+  // реактора колониям нужно ещё дойти»): только у колонии с живым реактором (его выработку корабль берёт при заправке,
+  // Ship.refuel), и только пока маршрутов в своей системе больше, чем таких шаттлов. Остальное — прежний добытчик.
+  const BATT_DESIGN = 'Шаттл Аккумуляторный', TP_DESIGN = 'Баржа Телепортная';
+  function battShuttleWanted(col) {
+    if (!live(col).some(b => b.kind === 'reactor')) return false;
+    const own = Object.values(col.lines || {}).filter(x => (x.stars || []).length && x.stars.every(st => st === col.star)).length;
+    const have = fleetOf(col).filter(s => s.design === BATT_DESIGN).length + (col.yard && col.yard.name === BATT_DESIGN ? 1 : 0);
+    return own > have;
+  }
+  // ЗАКАЗ КОРАБЛЯ НА ВЕРФИ КОЛОНИИ (слово пользователя 2026-12-14: «торговцы не могут заказывать корабли… надо учить»).
+  // Колония собирает корабль из СВОИХ компонентов сверх брони (compKeep), только когда космодром свободен; цена — стоимость
+  // компонентов + 20 % за работу (та же ставка, что у заказа производства, JOB_K), платится при заказе.
+  const YARD_K = 0.2;
+  function shipOrderQuote(col, name) {
+    const d = typeof findDesign === 'function' ? findDesign(name) : null;
+    if (!col || !d || d.name !== name) return { err: 'нет такой сборки' };
+    if (!live(col).some(b => b.kind === 'port')) return { err: 'нет космодрома' };
+    if (col.yard) return { err: 'космодром занят' };
+    const cost = shipCost(null, d), C = col.comp || {};
+    const short = Object.keys(cost).filter(k => (C[k] || 0) - compKeep(col, k) < cost[k]);
+    if (short.length) return { err: 'не хватает компонентов: ' + short.join(', '), short };
+    return { ok: true, cost, price: Math.ceil(valueOfComps(cost) * (1 + YARD_K)), ticks: shipBuildTicks(d) };
+  }
+  function shipOrder(col, name, owner, role, pay) {
+    const q = shipOrderQuote(col, name); if (!q.ok) return q;
+    if (!pay(q.price)) return { err: 'не хватает денег' };
+    for (const k in q.cost) col.comp[k] -= q.cost[k];
+    col.crypto = (col.crypto || 0) + q.price;
+    col.yard = { name, left: q.ticks, role: role || 'order', owner };
+    note(col, 'Космодром принял заказ: ' + name + ' для ' + owner);
+    return q;
+  }
   function shipStep(col, pick) {
-    const name = ROLE_DESIGN[pick.role], d = findDesign(name);
+    // Колония с реактором: в своей системе — аккумуляторный шаттл, остальные добытчики — Баржа Телепортная (2026-12-14).
+    const hasR = live(col).some(b => b.kind === 'reactor');
+    const name = pick.role !== 'miner' || !hasR ? ROLE_DESIGN[pick.role]
+      : battShuttleWanted(col) && findDesign(BATT_DESIGN) ? BATT_DESIGN : findDesign(TP_DESIGN) ? TP_DESIGN : ROLE_DESIGN.miner, d = findDesign(name);
     if (!d || d.name !== name) return null;
     col.buildGoal = 'ship'; col.shipGoal = name;
     const cost = shipCost(null, d), C = col.comp = col.comp || {};
@@ -4165,8 +4283,8 @@ const Colony = (() => {
             // Генератор — только если упираемся в его мощность сжигания (genOut − used). Простой фермы (idle) теперь
             // бывает и от плана: батареи сверх брони копятся постепенно (planStep), и новый генератор не поможет —
             // правило «простаивает → генератор» поставило 45 генераторов за трое суток (Улсуряр-794 b, 2026-12-11).
-            if (genOut - used < COL.MFARM[1].en) want('gen', why + ' — генератор под майнинг-ферму');
-            else if (idle) { /* ферма ждёт батарей сверх брони — план генератора их наработает */ }
+            // Генератор под майнинг-ферму больше не нужен: ферма жжёт батареи сама (решение пользователя 2026-12-14).
+            if (idle) { /* ферма ждёт батарей сверх брони — план генератора их наработает */ }
             else want('mfarm', why);
           }
         }
@@ -4178,7 +4296,11 @@ const Colony = (() => {
       }
       // 12. ВЕХА: научный центр («задача — дойти до научного центра и кораблей с атомным реактором»).
       let sciWait = false;
-      if (!goal && have('port') && !have('science')) {
+      // 12а. ВЕХА: атомный реактор — перед научным центром (решение пользователя 2026-12-14, энергобезопасность колонии).
+      if (!goal && have('port') && !have('reactor')) {
+        const r = milestone('reactor', 'веха: атомный реактор'); if (r) return r.ret;
+      }
+      if (!goal && have('port') && have('reactor') && !have('science')) {
         const r = milestone('science', 'веха: научный центр'); if (r) return r.ret;
         sciWait = !goal && (col.lineNeed || []).length > 0;
       }
@@ -4932,7 +5054,7 @@ const Colony = (() => {
     const G = ledger(col, surf), L = live(col), D = COL.DAY_TICKS, Y1 = COL.ENERGY_PER_COMP[1];
     if (sites(col).length && sites(col).some(st => st.kind === 'gen' || COL_MINES[st.kind])) return null;   // стройка той же цепочки идёт
     const gens = L.filter(b => b.kind === 'gen');
-    const E = G.energy, demand = Math.max(0, E.demand + E.mfarm - reactorOut(col));
+    const E = G.energy, demand = Math.max(0, E.demand - reactorOut(col));   // майнинг жжёт батареи сам (2026-12-14) — генераторы ему не нужны
     const needGen = Math.max(Math.ceil(demand / (COL.GEN_BURN * Y1)), Math.ceil(E.battOut / (COL.GEN_MAKE * D))) + 2;
     if (gens.length > needGen) {
       const b = gens.slice().sort((a, c) => (a.lvl || 1) - (c.lvl || 1))[0];
@@ -5503,7 +5625,7 @@ const Colony = (() => {
     shipOutput, mineOutput, tickAt, note, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste,
     enOf, enCap, setShut, works, upkeepOf, buildCost,
     galaxyOf, subPlan, foundSub, subGive, spareOf, subAsk, subGrant, subBuild, SUB, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, freePop, ledger, prices, popPrice, TRADE,
-    wallet, resetPurse, purseFunded, useFleet, usePurse, riskDays, RISK, keepDays };
+    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, usePurse, riskDays, RISK, keepDays };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6117,10 +6239,24 @@ const Ship = (() => {
       if (pool && (pool[T.key] || 0) >= 1) { pool[T.key] -= 1; fromCol++; return true; }
       return false;
     };
+    // ЗАРЯДКА ОТ АККУМУЛЯТОРА КОЛОНИИ (решение пользователя 2026-12-14: реактор колонии питает корабли, заряжая их) — раньше
+    // батарей: энергия колонии сверх запаса на 6 тактов её построек идёт в аккумуляторы корабля. Свой корабль — даром.
+    let fromEn = 0;
+    if (col && col.energy > 0) {
+      const spare = Math.max(0, col.energy - (col.enNeed || 0) * 6), take = Math.min(spare, (T.store - ship.charge) / CHARGE_KEEP);
+      if (take > 0) { ship.charge += take * CHARGE_KEEP; col.energy -= take; fromEn = take; }   // доходит половина (CHARGE_KEEP)
+    }
+    // Накопитель телепорта — тоже от энергии колонии (2026-12-14: реактор колонии кормит 10–20 телепорт-кораблей).
+    if (col && col.energy > 0) {
+      const I = tpInfo(null, ship);
+      if (I) { if (typeof ship.tpE !== 'number') ship.tpE = 0;
+        const take = Math.min(Math.max(0, col.energy - (col.enNeed || 0) * 6), (I.cap - ship.tpE) / CHARGE_KEEP);
+        if (take > 0) { ship.tpE += take * CHARGE_KEEP; col.energy -= take; fromEn += take; } }   // доходит половина
+    }
     while (ship.charge < T.store - 1e-9 && take()) ship.charge = Math.min(T.store, ship.charge + T.Y);
     while (ship.tank <= T.cap - 1 + 1e-9 && take()) ship.tank += 1;
     if (col && fromCol > 0) Colony.note(col, 'Заправка ' + (ship.design || 'корабля') + ' #' + ship.id + ': ' + fromCol + ' ' + (FUEL[T.key] ? FUEL[T.key].name.toLowerCase() : T.key) + ' со склада');
-    return { got: fromHold + fromCol, fromHold, fromCol, key: T.key, units: T.cap, full: shipFuel(ship) >= 1 - 1e-6 };
+    return { got: fromHold + fromCol, fromHold, fromCol, fromEn, key: T.key, units: T.cap, full: shipFuel(ship) >= 1 - 1e-6 };
   }
 
   // Зарядить жизнеобеспечение пищей колонии.
@@ -6266,8 +6402,26 @@ const Ship = (() => {
     return { ok: true };
   }
   function towDetach(from, to) { if (from) { from.tow = null; from.towT = 0; } if (to) to.towedBy = null; }
+  // НОВЫЙ ЭКИПАЖ (слово пользователя 2026-12-13: «второй способ спасения помимо буксира — передать пассажира с колониального
+  // модуля, заселив заново корабль, и ремонтным модулем пополнить модуль жизнеобеспечения»): колонист с ремонтника — новый
+  // экипаж корабля в SOS, прежний экипаж (1 + пассажиры) переходит в колониальный модуль ремонтника, сколько влезет, ЖО —
+  // пищей из трюма ремонтника. Им же чужой корабль УГОНЯЮТ: кто посадил свой экипаж, тот и хозяин (хозяина меняет вызывающий).
+  function recrew(tbl, from, to) {
+    if (!hasRepair(from)) return { err: 'нет ремонтного модуля' };
+    if (from === to || to.dead) return { err: to.dead ? 'экипаж погиб' : 'это тот же корабль' };
+    if (!((from.pax || 0) >= 1)) return { err: 'нет колониста в колониальном модуле' };
+    if (!(((from.cargo || {}).food || 0) > 0)) return { err: 'в трюме нет пищи для ЖО' };
+    const n = crew(to);
+    from.pax -= 1;
+    const room = Math.max(0, paxCap(shipDesign(from)) - (from.pax || 0)), moved = Math.min(n, room);
+    from.pax = (from.pax || 0) + moved;
+    to.pax = n - moved;   // кому не хватило места — остаются пассажирами
+    const got = holdToLife(tbl, from, to);
+    sosMark(to);
+    return { moved, left: n - moved, got };
+  }
 
-  return { pickUp, stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
+  return { pickUp, stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, ensureStartColony,
@@ -6308,7 +6462,10 @@ function valueOfComps(comps) {
 function portalTpCap(lvl) {
   const L = Math.max(1, Math.min(3, lvl || 1)), P = COL_BUILDING.portal; if (!P) return 0;
   const c = Colony.buildCost(P, L), price = valueOfComps(c.comp) + valueOfRaw(c.raw), mod = partPrice('teleport', L);
-  return mod > 0 ? Math.round(price / mod * PART_CAP_VALUE.teleport[L - 1]) : 0;
+  // ПОРТАЛ И МОДУЛЬ ТЕЛЕПОРТА КОРАБЛЯ — РАЗНЫЕ ПОСТРОЙКИ (слово пользователя 2026-12-14): правки модуля корабля портал не
+  // трогают. Ёмкость модуля здесь — та, по которой 2026-12-13 утверждён накопитель портала (10 / 50 / 150 тыс.).
+  const PORTAL_MOD_CAP = [10000, 50000, 150000];
+  return mod > 0 ? Math.round(price / mod * PORTAL_MOD_CAP[L - 1]) : 0;
 }
 
 // ЧАСТИ КОРАБЛЯ СОБИРАЮТСЯ ИЗ КОМПОНЕНТОВ, А НЕ ИЗ СЫРЬЯ (решение пользователя). Состав модуля

@@ -178,6 +178,13 @@ const Routes = (() => {
     return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
   }
   const jumpT = (fromStar, toStar, decks) => Math.ceil(Ship.jumpTicks(jumpKpc(fromStar, toStar, decks)));
+  // ТЕЛЕПОРТ В РАСЧЁТЕ ПИЩИ (2026-12-14, «учим все корабли пользоваться телепортами»): накопитель УЖЕ заряжен на этот прыжок —
+  // нога пищи не стоит (eatJump прыгнет телепортом). Не заряжен — считаем скачок, как раньше: иначе корабль ушёл бы без пищи.
+  function tpOk(ship, fromStar, toStar) {
+    const kpc = jumpKpc(fromStar, toStar, fly(ship).decks || 0); if (!(kpc > 0)) return false;
+    const c = Ship.teleportCheck(partsTable(), ship, kpc);
+    return !!(c && c.ok);
+  }
   function eatJump(ship, fromStar, toStar) {
     const kpc = jumpKpc(fromStar, toStar, fly(ship).decks || 0); if (!(kpc > 0)) return null;
     // ТЕЛЕПОРТ В АВТОРЕЙСЕ (2026-12-13): накопитель заряжен на этот перелёт — прыжок им, пища в пути не тратится.
@@ -1289,7 +1296,7 @@ const Routes = (() => {
     const lifeT = Ship.lifeTicks(tbl, ship, Ship.stats(tbl, ship));
     // Скачки круга (дом → остановки → дом) — пища из жизнеобеспечения (ТЗ §7.0).
     const path = [r.home].concat(L.stops, [r.home]);
-    let jTot = 0; for (let i = 1; i < path.length; i++) jTot += jumpT(path[i - 1].star, path[i].star, fly(ship).decks);
+    let jTot = 0; for (let i = 1; i < path.length; i++) jTot += i === 1 && tpOk(ship, path[0].star, path[1].star) ? 0 : jumpT(path[i - 1].star, path[i].star, fly(ship).decks);   // первая нога — телепортом, если заряжен
     const room = lifeT - Math.ceil(sec / (TICK / 1000)) - jTot - ROUTE.LIFE_SPARE - 6;
     const full = L.mineOn ? L.stops.reduce((a, s) => a + s.n, 0) : 0;
     L.cut = full > 0 && room < full ? Math.max(0, room) / full : 1;
@@ -1636,7 +1643,7 @@ const Routes = (() => {
     const far = typeof shipRole === 'function' && shipRole(ship) === 'explorer';
     // Скачок туда и обратно — из жизнеобеспечения (ТЗ §7.0): звезда, до которой ЖО корабля не хватает, — не остановка.
     const lifeT = (tb => tb ? Ship.lifeCap(tb, Ship.stats(tb, ship)) / (Ship.crew(ship) * COL.FOOD_PER_POP) : Infinity)(partsTable());
-    const reach = s => 2 * jumpT(gs.id, s.id, fs.decks) + ROUTE.LIFE_SPARE + 6 <= lifeT;
+    const reach = s => (tpOk(ship, gs.id, s.id) ? 1 : 2) * jumpT(gs.id, s.id, fs.decks) + ROUTE.LIFE_SPARE + 6 <= lifeT;   // туда телепортом — пищи только на обратный
     const near = sysOnlyShip(ship) ? [] : nearStars(gal, gs, far).map(x => x.s).filter(reach);
     const at = {};
     // ЗВЁЗДЫ ЗА ПОРТАЛОМ (ТЗ §8.36): связанная порталом звезда спорит со своей системой на равных — путь через
