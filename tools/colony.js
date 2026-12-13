@@ -615,7 +615,7 @@ function worldSlot(slot) {
     const v = r.diedAt == null ? survived(r) : null;
     lives.push({ slot, starId: w.st.id, planetIdx: w.p.index, star: w.st.name, starType: w.st.type.key, zone: w.st.zone, planet: w.p.name, life: w.p.life,
       hexes: surf.hexes.length, born: t0, died: abs(r.diedAt), miles,
-      cause: r.diedAt == null ? null : !landed ? 'колонисты так и не сошли (не встал купол)' : last ? last.cause : '?',
+      cause: r.diedAt == null ? null : !landed && !last ? 'колонисты так и не сошли (не встал купол)' : last ? last.cause : '?',
       root: dem[0] ? (dem[0].text.match(/не хватило: ([^)]*)/) || [, '?'])[1] + ' (снос ' + (abs(dem[0].t) / COL.DAY_TICKS).toFixed(1) + ' сут: '
         + dem[0].text.replace(/^Разобрано за долги: /, '').replace(/ \(.*$/, '') + ')' : null,
       demolished: dem.length, noPower: G.__log.some(l => !l.sup && /Не хватает энергии/.test(l.text)),

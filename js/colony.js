@@ -1316,10 +1316,11 @@ const Colony = (() => {
         b.missed = 0;
       } else if (++b.missed >= COL.GRACE) {
         b.dead = true;
-        const back = razeRefund(col, b);   // как автоснос: половина вложенного назад (решение пользователя 2026-12-12)
-        // Чего не хватило — в записи: игроку видно, за чем лететь (2026-12-07).
+        // Чего не хватило — в записи: игроку видно, за чем лететь (2026-12-07). Считается ДО возврата: возврат половины
+        // кладёт сырьё на склад, и запись выходила пустой («не хватило: »).
         const short = nRaw.filter(k => (col.stock[k] || 0) < U.raw[k] - 1e-9).map(k => (RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase() + ' ' + Math.round(col.stock[k] || 0) + ' из ' + Math.round(U.raw[k]))
           .concat(nComp.filter(k => ((col.comp || {})[k] || 0) < U.comp[k] - 1e-9).map(k => k + ' ' + Math.round((col.comp || {})[k] || 0) + ' из ' + Math.round(U.comp[k])));
+        const back = razeRefund(col, b);   // как автоснос: половина вложенного назад (решение пользователя 2026-12-12)
         note(col, 'Разобрано за долги: ' + COL_BUILDING[b.kind].name + ' (не хватило: ' + short.join(', ') + ')' + (back.length ? ', вернули ' + back.join(', ') : ''));
       }
     }
@@ -1963,8 +1964,12 @@ const Colony = (() => {
     if (saveOn(col) && col.stationWant && col.t % SAVE_EVERY === 0) {
       for (const k in col.stationWant) {
         const m = k.replace(/\d$/, ''), t = +k.slice(-1);
-        if (!/\d$/.test(k) || t > prodLvl || (C[k] || 0) >= col.stationWant[k]) continue;
-        if (poolBatches(col, m, t, outOf(m, t), 'save') > 0) return { kind: 'comp', mat: m, tier: t, queue: 'save', until: col.stationWant[k], save: true };
+        // Заказ меряется СВЕРХ БРОНИ (spareOf), как его считает wantModule: прежде сравнивался весь склад с недостачей,
+        // и у колонии, чья бронь больше заказа, производство считало его выполненным — Пратэшар b ждала ускоритель
+        // с 110 свободными конструктивными при нужде 1 822 (база d60).
+        const need = ((col.stationSet || {})[k] ?? col.stationWant[k]);
+        if (!/\d$/.test(k) || t > prodLvl || spareOf(col, k) >= need) continue;
+        if (poolBatches(col, m, t, outOf(m, t), 'save') > 0) return { kind: 'comp', mat: m, tier: t, queue: 'save', until: (C[k] || 0) + need - spareOf(col, k), save: true };
       }
     }
     const o3 = pick(1 + COL.UPKEEP_RESERVE_DAYS, 'reserve'); if (o3) return o3;
@@ -4659,7 +4664,7 @@ const Colony = (() => {
     const st = ownStationAt(col, star, far);
     const need = kinds.filter(k => !(st && hasMod(st, k)));
     if (!need.length) return false;
-    const short = set => { const o = {}; for (const k in set) { const d = set[k] - spareOf(col, k); if (d > 0) o[k] = Math.ceil(d); } if (!col.stationWant) col.stationWant = o; return false; };
+    const short = set => { const o = {}; for (const k in set) { const d = set[k] - spareOf(col, k); if (d > 0) o[k] = Math.ceil(d); } if (!col.stationWant) { col.stationWant = o; col.stationSet = set; } return false; };
     if (st) {
       if (!affords(col, kitFull(need))) return short(kitFull(need));
       st.pendingKit = (st.pendingKit || []).concat(deckPlan(st, need));
@@ -4670,7 +4675,7 @@ const Colony = (() => {
     const index = stationSpot(star, star === col.star ? col.planet : null, far);
     if (index == null) return false;
     if (!affords(col, addSet(baseSet(), kitFull(need)))) return short(addSet(baseSet(), kitFull(need)));
-    col.stationWant = null;
+    col.stationWant = null; col.stationSet = null;
     const body = sysBody(sys, index);
     col.stationPlans = (col.stationPlans || []).concat([{ star, index, name: body.name, host: body.moonOf, far: !!body.starOrbit,
       kit: deckPlan(null, need), keys: keys || [], pax: STATION_CREW, t: col.t }]);
@@ -4694,7 +4699,7 @@ const Colony = (() => {
     if (!WREF || col.role === 'supply' || col.station || col.t % COL.DAY_TICKS !== 0) return null;
     if (!live(col).some(b => b.kind === 'port')) return null;
     const far = netStars(col);
-    col.stationWant = null;
+    col.stationWant = null; col.stationSet = null;
     // ПЛАНЕТА ЗАПОЛНЕНА — СТАНЦИЯ НА СВОЕЙ ОРБИТЕ (решение пользователя 2026-12-11): нет гекса ни под генератор, ни
     // под производство — колония копит (col.saving) на станцию с генератором и производством у своей планеты и растёт
     // там. Пока копит — каждые сутки пересматривает заказ (wantModule пишет недостачу в col.stationWant).

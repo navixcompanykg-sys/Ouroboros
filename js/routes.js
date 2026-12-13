@@ -1220,8 +1220,17 @@ const Routes = (() => {
       if (deep && isFinite(L.fuelU.energy2)) { col.wantEnergy = { 2: Math.ceil(L.fuelU.energy2 * 1.1) + ROUTE.FUEL_KEEP }; col.wantEnergyT = col.t; }
       return lineWait(ship, T, col, 'мало топлива на круг');
     }
-    const stay = L.mineOn ? L.stops.reduce((a, s) => a + s.n, 0) : 0;
     const sec = legs0.reduce((a, l) => a + l.sec, 0);
+    // КРУГ — В ЗАПАС ПИЩИ КОРАБЛЯ (2026-12-12): съёмов на остановках столько, сколько влезает в жизнеобеспечение после
+    // дороги и запаса. Прежде круг длиннее жизнеобеспечения ждал «пока фермы наработают» вечно: баржа Нуильфе-131 b
+    // (пищи на 72 такта, круг 85) простояла у колонии с 4-х по 72-е сутки, осмирид кончился, колонию снесли за долги.
+    Ship.recharge(tbl, ship, col);
+    const lifeT = Ship.lifeTicks(tbl, ship, Ship.stats(tbl, ship));
+    const room = lifeT - Math.ceil(sec / (TICK / 1000)) - ROUTE.LIFE_SPARE - 6;
+    const full = L.mineOn ? L.stops.reduce((a, s) => a + s.n, 0) : 0;
+    L.cut = full > 0 && room < full ? Math.max(0, room) / full : 1;
+    if (L.mineOn && full > 0 && L.cut * full < L.stops.length) return lineWait(ship, T, col, 'мало пищи на жизнеобеспечение — круг не влезает');
+    const stay = L.mineOn ? L.stops.reduce((a, s) => a + Math.floor(s.n * L.cut), 0) : 0;
     // prepare — тот же, что у рейсов: выгрузка, пища, бак и батареи сверх бака, буры на все съёмы круга.
     const err = prepare(tbl, ship, col, { tOut: sec + stay * TICK / 1000, tBack: 0, fuelNeed, n: stay, h2Need: 0, line: true }, env);
     if (err) return lineWait(ship, T, col, err);
@@ -1446,7 +1455,7 @@ const Routes = (() => {
       if (backS == null) { const a = planetAt(env, s.star, s.planet), h = planetAt(env, r.home.star, r.home.planet); backS = legSec(fly(ship), a.gs.id, a.p, h.gs.id, h.p); }
       const backT = Math.ceil(backS / (TICK / 1000));
       const tired = Ship.lifeTicks(tbl, ship, st) <= backT + ROUTE.LIFE_SPARE;
-      let done = r.stop || tired || L.mineOn === false || r.stayed >= s.n || !hasDrill(ship) || Ship.cargoFree(tbl, ship, st) < 1 || !surf;
+      let done = r.stop || tired || L.mineOn === false || r.stayed >= Math.floor(s.n * (L.cut ?? 1)) || !hasDrill(ship) || Ship.cargoFree(tbl, ship, st) < 1 || !surf;
       if (!done && Ship.harvestReady(ship, s.star, s.planet, null, T)) {
         const W = {}; for (const k of s.keys) W[k] = 1;
         const b = bestHexAt(s.star, s.planet, surf, W, T, Ship.mineShare(ship), null);
@@ -1603,7 +1612,7 @@ const Routes = (() => {
   // через порталы + стоянка) — та же мерка, что у выбора остановки (lineStops). Нашла — col.expedition: автомат
   // станций (Colony.hubStep) заказывает порталы дома и там, корабль маршрута везёт закладку, а когда порталы
   // связаны, остановку за этим сырьём выбирает обычный lineStops.
-  const EXP = { KEYS: ['cryo', 'osmirid', 'rhodium'], GAIN: 2 };   // ДОПУЩЕНИЕ: что редкое и во сколько выгоднее
+  const EXP = { KEYS: ['cryo', 'osmirid', 'rhodium'], GAIN: 2, RICH: 300000 };   // ДОПУЩЕНИЕ: что редкое, во сколько выгоднее, с какой крипты «излишки»
   function expeditionCheck(tbl, ship, col, env) {
     if (!col || col.role === 'supply' || col.station || sysOnlyShip(ship) || !Colony.has(col, 'port')) return;
     const day = Math.floor((col.t || 0) / COL.DAY_TICKS);
@@ -1618,24 +1627,45 @@ const Routes = (() => {
     // дольше суток — экспедиция за любым редким сырьём, где оно с порталом выгоднее своей системы (без GAIN).
     const idle = FLEET.some(x => x.route && x.route.target === 'line' && x.route.home.star === col.star && x.route.home.planet === col.planet
       && x.route.idleTick != null && col.t - x.route.idleTick >= COL.DAY_TICKS);
+    // ИЗЛИШКИ — ТОЖЕ ПОВОД (решение пользователя 2026-12-13: «повод из излишков»): колония, у которой крипты больше
+    // EXP.RICH и нечего ждать (ни заказанной станции, ни экспедиции), расширяет сеть — экспедиция за редким сырьём, где оно
+    // за порталом не хуже своей системы (без GAIN). В базе d60 у 7 колоний из 10 сети за пределами своей звезды не было
+    // вовсе, и автомат станций не видел повода (у двух — по 1,8 млн крипты).
+    const rich = (col.crypto || 0) >= EXP.RICH && !(col.stationPlans || []).length && !col.expedition;
+    // СВОЮ СИСТЕМУ МЕРЯЕМ ПО НЕОСВОЕННОМУ (слова пользователя 2026-12-13: «родная система даёт лучше добычу, она же
+    // конечна, рано или поздно всё будет застроено и нужно двигаться дальше»; «с другой системой должны сравниваться не
+    // освоенные гексы, а не освоенные»). Освоено: гекс под зданием (своим, вахты, станции — Colony.hexBuilt) и ресурс
+    // тела, за которым уже ходит свой маршрут. Лучшее из оставшегося и сравнивается с звёздами за порталом: система
+    // застроена — сравнивать нечего, и экспедиция выигрывает.
+    const taken = new Set();   // 'тело:ресурс', за которым уже ходит свой маршрут
+    for (const x of FLEET) if (x.route && x.route.line && x.route.home && x.route.home.star === col.star && x.route.home.planet === col.planet)
+      for (const st of x.route.line.stops) if (st.star === col.star) for (const k of st.keys || []) taken.add(st.planet + ':' + k);
     let keys = lineShort(col).filter(k => EXP.KEYS.includes(k)), gain = EXP.GAIN;
-    if (!keys.length && idle) { keys = EXP.KEYS.slice(); gain = 1; }
+    if (!keys.length && (idle || rich)) { keys = EXP.KEYS.slice(); gain = 1; }
     if (!keys.length) return;
-    const best = (star, secOf) => {
-      let b = null;
+    // СИСТЕМА МЕРЯЕТСЯ ВСЕМ ЗАПАСОМ, А НЕ ЛУЧШИМ ГЕКСОМ (слово пользователя 2026-12-13: «портал-то откроет путь не одному,
+    // а многим кораблям, поэтому нельзя сравнивать 1 гекс и 1 корабль»). Оценка системы по ресурсу — сумма по всем
+    // (свободным) гексам всех тел: добыча гекса ÷ (секунды пути до тела + стоянка) — сколько сырья в секунду может
+    // поднять флот, если пустить его туда целиком. Ресурс экспедиции — с наибольшей суммой; тело — где его больше всего.
+    const best = (star, secOf, free) => {
+      const tot = {}, top = {};
       for (const p of generateSystem(star).bodies) {
         if (!PLANET_TYPES[p.type].landable) continue;
         const surf = env.surface(star.id, p.index); if (!surf) continue;
+        const sec = secOf(p), den = (isFinite(sec) ? sec : 1e6) + ROUTE.STOP_SEC;
         for (const k of keys) {
-          let v = 0; for (const h of surf.hexes) v = Math.max(v, Colony.shipOutput(h, share)[k] || 0);
+          if (free && taken.has(p.index + ':' + k)) continue;
+          let v = 0; for (const h of surf.hexes) if (!free || !Colony.hexBuilt(star.id, p.index, h)) v += Colony.shipOutput(h, share)[k] || 0;
           if (!(v > 0)) continue;
-          const sec = secOf(p), score = v / ((isFinite(sec) ? sec : 1e6) + ROUTE.STOP_SEC);
-          if (!b || score > b.score) b = { star, p, k, v, score };
+          tot[k] = (tot[k] || 0) + v / den;
+          if (!top[k] || v / den > top[k].s) top[k] = { p, v, s: v / den };
         }
       }
+      let b = null;
+      for (const k in tot) if (!b || tot[k] > b.score) b = { star, p: top[k].p, k, v: top[k].v, score: tot[k] };
       return b;
     };
-    const own = best(gs, p => legSec(fs, gs.id, homeP, gs.id, p));
+    const own = best(gs, p => legSec(fs, gs.id, homeP, gs.id, p), true);   // только неосвоенное
     const portalSec = p => lift(fs, homeP).t + farHop(fs, homeP).sec + farHop(fs, p).sec;
     let pick = null;
     for (const st of gal.stars) {
@@ -1646,7 +1676,7 @@ const Routes = (() => {
     if (!pick) return;
     if (col.expedition && col.expedition.star === pick.star.id) return;
     col.expedition = { star: pick.star.id, name: pick.star.name || ('звезда ' + pick.star.id), key: pick.k, planet: pick.p.index, t: col.t };
-    Colony.note(col, (gain === 1 ? 'Корабли простаивают — ' : '') + 'Экспедиция: ' + rawLabel(pick.k) + ' у ' + col.expedition.name + ' (' + Math.round(Colony.starLy(gs.id, pick.star.id)) + ' св. лет) — ставим порталы');
+    Colony.note(col, (gain === 1 ? (idle ? 'Корабли простаивают — ' : 'Излишки — ') : '') + 'Экспедиция: ' + rawLabel(pick.k) + ' у ' + col.expedition.name + ' (' + Math.round(Colony.starLy(gs.id, pick.star.id)) + ' св. лет) — ставим порталы');
   }
   function lineJob(tbl, ship, col, env, T) {
     expeditionCheck(tbl, ship, col, env);
