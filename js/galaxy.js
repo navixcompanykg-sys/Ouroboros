@@ -23,6 +23,11 @@
   let myShip = flightStats(shipDesign(World.active()), World.active());
   addEventListener('ouro:hull', () => { myShip = flightStats(shipDesign(World.active()), World.active()); });
   const travelPos = () => { const f = gal.stars[travel.from], k = travel.along / UNITS_PER_KPC; return { x: f.x + travel.dx * k, y: f.y + travel.dy * k }; };
+  // Хватит ли жизнеобеспечения активного корабля на скачок в kpc (Ship.jumpCheck) — для карточки звезды.
+  const jumpFoodCheck = kpc => typeof Ship !== 'undefined' && World.active() && kpc > 0
+    ? Ship.jumpCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), kpc) : null;
+  const tpCheck = kpc => typeof Ship !== 'undefined' && World.active() && kpc > 0
+    ? Ship.teleportCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), kpc, Date.now()) : null;
   function stepTravel(dt) {
     // МЕЖЗВЁЗДНЫЙ РЕЖИМ ТЯГИ (ships.js deep*): a — ускорение корабля В СИСТЕМЕ, усиление берут deep-функции.
     // Торможение заканчивается не у звезды, а у ГРАНИЦЫ системы назначения на скорости входа edgeSpeed:
@@ -44,6 +49,10 @@
         T.jumpFrom = T.along;
         T.along = Math.max(T.along, stopAt(T.v));
         T.phase = 'brake'; T.jumpAnim = 0;
+        // ПИЩА ЗА СКАЧОК (ТЗ §7.0): экипаж тратит жизнеобеспечение, как за пройденный путь со скоростью света игры.
+        { const sh = World.active(), tb = typeof partsTable === 'function' ? partsTable() : null;
+          if (sh && typeof Ship !== 'undefined') { const r = Ship.jumpEat(tb, sh, (T.along - T.jumpFrom) / UNITS_PER_KPC); World.save();
+            if (r.short > 0 && typeof Notify !== 'undefined') Notify.shipAlert(sh, 'jumpdead', 'Экипаж погиб в скачке: жизнеобеспечения не хватило', 'bad'); } }
       }
     } else if (T.phase === 'cruise') {
       // По инерции: тяги нет, топливо на разгон не идёт. Пора тормозить — тормозим.
@@ -125,7 +134,7 @@
 
   const cam = createViewport(cvs, {
     onTap: handleTap,
-    onHover: (x, y) => { hovered = starAt(x, y); },
+    onHover: (x, y) => { hovered = starAt(x, y); hoverXY = { x, y }; },
     minZoom: () => fitZoom(), // дальше «всё в экран» не отдаляем
     maxZoom: () => fitZoom() * 60,
     panLimit: () => RW, // центр обзора — внутри галактики
@@ -208,7 +217,7 @@
   // что между ними можно пройти через портал; такие маршруты видны всем игрокам вселенной»). Пара — станции
   // с порталом у одного хозяина (у игрока все свои, у NPC — колония и её станции), расстояние не больше
   // меньшей дальности из двух (Colony.portalLink — то же правило для кораблей). Пересчёт раз в 5 с.
-  const PORTAL_LY = (typeof Colony !== 'undefined' && Colony.PORTAL_LY) || [0, 2000, 5000, 10000];
+  const PORTAL_LY = (typeof Colony !== 'undefined' && Colony.PORTAL_LY) || [0, 4000, 12000, 20000];
   let portalLinks = [], portalSig = '', portalAt = -1;
   function portalScan() {
     const owners = [];
@@ -333,6 +342,86 @@
     ctx = mainCtx;
   }
 
+  // ВСЕ КОРАБЛИ НА КАРТЕ ГАЛАКТИКИ — ТОЧКИ (слова пользователя 2026-12-13: «должны быть видны все корабли в виде точек, но
+  // посмотреть, что это за корабли, если они вне зоны обсерватории, нельзя; если несколько кораблей в одной точке — точка
+  // больше, а не множество точек»). Где корабль — Npc.shipsView; в перелёте — на линии между звёздами по доле пути, стоящий —
+  // у своей звезды. Точки ближе CLUSTER_PX на экране сливаются в одну, радиус растёт с числом. Вне зоны обсерватории
+  // (Colony.observeZones) корабль безлик: серая точка, без цвета владельца и без линии пути; при наведении — только число.
+  // Свои корабли игрока опознаны всегда. Станции торговцев — жёлтый ромб у звезды (это не корабль).
+  const CLUSTER_PX = 8;
+  let npcGView = [], npcGAt = 0, shipDots = [], hoverXY = null;
+  const KIND_RGB = { trader: '255,214,90', npc: '255,120,100', own: '111,255,176' }, UNKNOWN_RGB = '190,200,220';
+  function drawNpcGalaxy() {
+    if (typeof Npc === 'undefined' || !Npc.shipsView) return;
+    const now = Date.now();
+    if (now - npcGAt > 1000) {
+      npcGAt = now;
+      try {
+        npcGView = Npc.shipsView(now);
+        const Z = typeof Colony !== 'undefined' && Colony.observeZones ? Colony.observeZones() : [];
+        for (const v of npcGView) {
+          const a = v.at, st = gal.stars[a.fly ? a.from.star : a.star], st1 = a.fly ? gal.stars[a.to.star] : null;
+          v.kx = st ? (st1 ? st.x + (st1.x - st.x) * a.k : st.x) : null; v.ky = st ? (st1 ? st.y + (st1.y - st.y) * a.k : st.y) : null;
+          v.known = v.kind === 'own' || (v.kx != null && Z.some(z => Math.hypot(z.x - v.kx, z.y - v.ky) <= z.kpc));
+        }
+      } catch (_) { npcGView = []; }
+    }
+    const S = gal.stars;
+    for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) {
+      if (!t.station || !S[t.station.star]) continue;
+      const p = starPos(S[t.station.star]), r = 4;
+      ctx.fillStyle = 'rgba(255,210,90,0.9)'; ctx.beginPath();
+      ctx.moveTo(p.x + 9, p.y - r - 5); ctx.lineTo(p.x + 9 + r, p.y - 5); ctx.lineTo(p.x + 9, p.y + r - 5); ctx.lineTo(p.x + 9 - r, p.y - 5); ctx.fill();
+    }
+    // точки на экране: стоящий — со сдвигом от звезды (не закрывать её), летящий — на линии пути
+    const pts = [];
+    for (const v of npcGView) {
+      if (v.kx == null) continue;
+      const a = v.at, flying = a.fly && a.from.star !== a.to.star;
+      const p = cam.toScreen(v.kx * K, v.ky * K);
+      if (!flying) { p.x += 7; p.y += 7; }
+      if (p.x < -20 || p.y < -20 || p.x > cam.W + 20 || p.y > cam.H + 20) continue;
+      if (flying && v.known && S[a.from.star] && S[a.to.star]) {      // линия пути — только опознанным
+        const p0 = starPos(S[a.from.star]), p1 = starPos(S[a.to.star]);
+        ctx.strokeStyle = 'rgba(' + KIND_RGB[v.kind] + ',0.25)'; ctx.setLineDash([2, 4]); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke(); ctx.setLineDash([]);
+      }
+      pts.push({ x: p.x, y: p.y, v });
+    }
+    // слияние близких точек: жадно, к центру уже собранной группы
+    const groups = [];
+    for (const q of pts) {
+      const g = groups.find(g => Math.hypot(g.x - q.x, g.y - q.y) < CLUSTER_PX);
+      if (g) { g.list.push(q.v); g.x += (q.x - g.x) / g.list.length; g.y += (q.y - g.y) / g.list.length; }
+      else groups.push({ x: q.x, y: q.y, list: [q.v] });
+    }
+    for (const g of groups) {
+      const n = g.list.length, kinds = new Set(g.list.map(v => v.known ? v.kind : '?'));
+      g.r = 2.5 + 1.6 * Math.sqrt(n - 1);
+      const rgb = kinds.size === 1 && !kinds.has('?') ? KIND_RGB[g.list[0].kind] : UNKNOWN_RGB;
+      // тёмная обводка и светлое кольцо — чтобы точку корабля не спутать со звездой
+      ctx.fillStyle = 'rgba(' + rgb + ',0.95)'; ctx.strokeStyle = 'rgba(8,12,24,0.95)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = 'rgba(' + rgb + ',0.55)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(g.x, g.y, g.r + 2.5, 0, Math.PI * 2); ctx.stroke();
+      if (n > 1 && g.r >= 5) { ctx.font = '9px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#0b1020'; ctx.fillText(String(n), g.x, g.y + 3); }
+    }
+    shipDots = groups; window.__shipDots = groups;   // для отладки из консоли
+    // подсказка при наведении: опознанные — кто это, прочие — только число
+    if (hoverXY) {
+      const g = groups.find(g => Math.hypot(g.x - hoverXY.x, g.y - hoverXY.y) <= g.r + 4);
+      if (g) {
+        const known = g.list.filter(v => v.known), unk = g.list.length - known.length, by = {};
+        for (const v of known) by[v.owner] = (by[v.owner] || 0) + 1;
+        const lines = Object.entries(by).map(([o, c]) => o + (c > 1 ? ' × ' + c : ''));
+        if (unk) lines.push((known.length ? 'ещё не опознано: ' : 'Корабли: ') + unk + (known.length ? '' : ' — вне зоны обсерватории'));
+        ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'left';
+        const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 12, h = lines.length * 15 + 8;
+        const x = Math.min(g.x + 10, cam.W - w - 4), y = Math.min(g.y + g.r + 8, cam.H - h - 4);   // под точкой: над ней — имя звезды
+        ctx.fillStyle = 'rgba(10,16,32,0.88)'; ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#dbe5f7'; lines.forEach((l, i) => ctx.fillText(l, x + 6, y + 16 + i * 15));
+      }
+    }
+  }
   function draw() {
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
     drawBackdrop(ctx, cam, bgStars);
@@ -347,6 +436,7 @@
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
 
     drawStreamParticles();
+    drawNpcGalaxy();
 
     // Корабль — пульсирующее кольцо у текущей звезды.
     const cur = gal.stars[World.currentStarId()];
@@ -626,7 +716,7 @@
       $('c-type').textContent = 'Зона абсолютного хаоса';
       $('c-facts').innerHTML = `<div><span>Радиус</span>${fmt(GALAXY.chaosR)} кпк</div><div><span>Доступ</span>закрыт</div>`;
       $('c-desc').innerHTML = '<div class="bhwarn">Сверхплотное скопление звёзд, чёрных дыр и раскалённого газа. Гравитация и излучение рвут любой корабль — залететь сюда нельзя.</div>';
-      $('b-jump').hidden = true; $('b-warp-eco').hidden = true; $('c-dest-wrap').hidden = true; $('c-pay').hidden = true;
+      $('b-jump').hidden = true; $('b-warp-eco').hidden = true; $('b-tp').hidden = true; $('c-dest-wrap').hidden = true; $('c-pay').hidden = true;
       $('c-list').hidden = true;
       return;
     }
@@ -664,7 +754,12 @@
             return `<div class="wide"><span>${WARP_MODES[k].name}</span>разгон ${m(e.accel)} · ${jump} · торможение ${m(e.brake)} · топливо ${f(e.fuel)}${short ? ' — <b>не хватит</b>' : ''}</div>`; }).join('');
           const fastShort = isFinite(st.dv) && warpEstimate(st, 'fast').fuel > have + 1e-9;
           const ecoShort = isFinite(st.dv) && warpEstimate(st, 'eco').fuel > have + 1e-9;
-          return rows + (fastShort && !ecoShort
+          // ПИЩА ЗА СКАЧОК (ТЗ §7.0): экипаж тратит жизнеобеспечение, как за путь со скоростью света игры; «Экономно» — без скачка.
+          const jc = jumpFoodCheck(kpc), dd = d => d < 1 ? Math.round(d * 24) + ' ч' : d.toFixed(1).replace('.', ',') + ' сут';
+          const foodRow = jc ? `<div class="wide"><span>Скачок</span>жизнеобеспечение: путь ${dd(jc.needDays)}, в запасе ${dd(jc.haveDays)}${jc.ok ? '' : ' — <b>не хватит</b>: экипаж погибнет. Летите прыжками через ближние звёзды — при посадке ЖО пополнится из трюма'}</div>` : '';
+          const tc = tpCheck(kpc), n0 = x => Math.round(x).toLocaleString('ru-RU');
+          const tpRow = tc && tc.has ? `<div class="wide"><span>Телепорт</span>энергия ${n0(tc.E)} · накоплено ${n0(tc.have)} из ${n0(tc.cap)} · достаёт до ${tc.maxKpc.toFixed(2).replace('.', ',')} кпк · пищу не тратит${tc.ok ? '' : ' — <b>' + tc.why + '</b>'}</div>` : '';
+          return rows + foodRow + tpRow + (fastShort && !ecoShort
             ? `<div class="wide"><span>Совет</span>На максимальной скорости корабль этот перелёт не тянет: в баке ${f(have)}. Летите экономно (ползунок «Цена скорости» — сколько топлива готовы отдать за скорость). Быстро смогут корабли с бо́льшим запасом топлива или сильнее реактором.</div>`
             : fastShort && ecoShort ? `<div class="wide"><span>Совет</span>Топлива не хватит даже экономно: в баке ${f(have)}. Заправьтесь при посадке.</div>` : '');
         })());
@@ -682,8 +777,11 @@
       const stW = flightStats(shipDesign(World.active()), World.active());
       const shortFast = !here && !freeThrust && stW.accel > 0 && isFinite(stW.dv) && warpEstimate(stW, 'fast').fuel > World.fuel() + 1e-9;
       const shortEco = !here && !freeThrust && stW.accel > 0 && isFinite(stW.dv) && warpEstimate(stW, 'eco').fuel > World.fuel() + 1e-9;
-      $('b-jump').disabled = shortFast;
-      $('b-jump').title = shortFast ? 'Не хватит топлива на перелёт на максимальной скорости — летите экономно' : '';
+      const foodShortAny = !here && (jc => jc && !jc.ok)(jumpFoodCheck(distKpc(s, cur)));
+      $('b-jump').disabled = shortFast || foodShortAny;
+      { const tc = here || travel ? null : tpCheck(distKpc(s, cur));
+        $('b-tp').hidden = !(tc && tc.has); $('b-tp').disabled = !(tc && tc.ok); if (tc) $('b-tp').title = tc.ok ? 'Корабль долетит до края системы, остановится и прыгнет' : tc.why; }
+      $('b-jump').title = foodShortAny ? 'Жизнеобеспечения не хватит на скачок — экипаж погибнет' : shortFast ? 'Не хватит топлива на перелёт на максимальной скорости — летите экономно' : '';
       $('b-warp-eco').disabled = shortEco;
       $('b-warp-eco').classList.toggle('primary', shortFast && !shortEco);
       mountEcoPay($('c-pay'), () => renderCard());
@@ -707,7 +805,7 @@
       $('c-facts').innerHTML = STAR_TYPES.filter(t => byType[t.key])
         .map(t => `<div><span>${t.name}</span>${byType[t.key]}</div>`).join('');
       $('c-desc').textContent = `Звёзд в секторе: ${sec.stars.length}`;
-      $('b-jump').hidden = true; $('b-warp-eco').hidden = true; $('c-dest-wrap').hidden = true;
+      $('b-jump').hidden = true; $('b-warp-eco').hidden = true; $('b-tp').hidden = true; $('c-dest-wrap').hidden = true;
       // Список звёзд сектора — нажатие выбирает звезду.
       const list = $('c-list');
       list.hidden = false;
@@ -735,6 +833,7 @@
   };
   $('b-jump').onclick = () => startWarpTo('fast');
   $('b-warp-eco').onclick = () => startWarpTo('eco');
+  $('b-tp').onclick = () => startWarpTo('tp');
   // «Корабль» — камера ныряет к звезде корабля (приближение + затемнение) и открывается его система;
   // там пролёт продолжается до самого корабля (system.html?arrive=1).
   $('b-ship').onclick = () => {

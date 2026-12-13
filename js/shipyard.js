@@ -43,13 +43,22 @@
   }
 
   // ---------- Библиотека ----------
+  // Библиотека по ТИПАМ (решение пользователя 2026-12-13): транспортные, добывающие, военные, колониальные — готовые
+  // сборки с задачей; ниже — формы без оснастки и свои корабли игрока. Внутри группы — по числу палуб.
   function renderList() {
     const mine = World.design() || START_DESIGN;
-    $('lib-list').innerHTML = list.map((d, i) => {
+    const item = (d, i) => {
       const st = shipStats(d);
       return `<button class="li${i === cur ? ' sel' : ''}" data-i="${i}"><b>${d.name === mine ? '★ ' : ''}${esc(d.name)}</b>` +
+        (d.task ? `<i>${esc(d.task)}</i>` : '') +
         `<span>${st.clsName || st.cls.name} · ${st.decks} пал. · ${fmtN(st.mass)} т · система ${fmtT(travelTime(st.accel, 2 * SYSTEM_RADIUS))}</span></button>`;
-    }).join('');
+    };
+    const idx = list.map((d, i) => i);
+    const byDecks = (a, b) => list[a].decks.length - list[b].decks.length;
+    const groups = SHIP_KINDS.map(([k, name]) => [name, idx.filter(i => list[i].kind === k).sort(byDecks)]);
+    groups.push(['Формы и свои корабли', idx.filter(i => !SHIP_KINDS.some(([k]) => k === list[i].kind))]);
+    $('lib-list').innerHTML = groups.filter(g => g[1].length).map(([name, ix]) =>
+      `<div class="lg">${name} · ${ix.length}</div>` + ix.map(i => item(list[i], i)).join('')).join('');
   }
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   $('lib-list').onclick = e => {

@@ -85,7 +85,7 @@
     for (const m of MAT_TYPES) out[m.key] = comp[m.key] || 0;
     return out;
   }
-  // Один компонент 1 уровня в условных единицах (RESOURCE_VALUE, data.js).
+  // Один компонент 1 уровня в крипте (RESOURCE_VALUE, data.js).
   const compValue = (mat, tier = 1) => Ship.valueComp(mat, tier);
   const rawValue = v => Object.keys(v.raw || {}).reduce((a, k) => a + v.raw[k] * (RESOURCE_VALUE[k] || 0), 0);
   // ЦЕНА В ГРУППАХ СЫРЬЯ (v.s / v.c / v.b) — наследство старой экономики: в таблице пользователя
@@ -101,12 +101,12 @@
   // Цена здания в ШТУКАХ сырья (мера пользователя): сырьё + сырьё внутри компонентов (CRAFT: 50 / 30 / 20).
   const unitsOf = v => (v.s || 0) + (v.c || 0) + (v.b || 0) + Object.values(v.raw || {}).reduce((a, x) => a + x, 0)
     + MAT_TYPES.reduce((a, m) => a + ((v.comp || {})[m.key] || 0) * CRAFT[(v.compTier || 1) - 1].need.reduce((x, y) => x + y, 0), 0);
-  // Клетка «Всего»: в ШТУКАХ сырья и в шахтах по штукам (мера пользователя), рядом — у.е.
+  // Клетка «Всего»: в ШТУКАХ сырья и в шахтах по штукам (мера пользователя), рядом — крипта
   function totalCell(v, val) {
     const mine = prices.buildings.mine_s || {}, mu = unitsOf(mine);
     const u = unitsOf(v);
     return '<b>' + n0(u) + ' ед.</b><i>' + (mu ? (u / mu).toFixed(1).replace('.', ',') + ' шахты' : '') +
-      ' · ' + n0(val) + ' у.е.</i>';
+      ' · ' + n0(val) + ' крипты</i>';
   }
   const partValue = v => MAT_TYPES.reduce((a, m) => a + (v[m.key] || 0) * compValue(m.key), 0);
 
@@ -302,7 +302,7 @@
   }
 
   // ---------- улучшения зданий (только показ) ----------
-  // Меры сравнения — шахта: в штуках сырья (как цену шахты задаёт пользователь, 10 000 силикатов) и в у.е.
+  // Меры сравнения — шахта: в штуках сырья (как цену шахты задаёт пользователь, 10 000 силикатов) и в крипте
   function renderUpgrades() {
     const mine = prices.buildings.mine_s || {};
     const mineUnits = (mine.s || 0) + (mine.c || 0) + (mine.b || 0);

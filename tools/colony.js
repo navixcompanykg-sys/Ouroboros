@@ -47,7 +47,7 @@ function loadGame() {
       // план флота колонии (Colony.fleetPlan через World.fleet). Номера — с 1000, чтобы не совпасть со стартовыми.
       addShip(name, star, planet) {
         const s = { id: ctx.__nextId++, design: name, star, planet, landed: true, fuel: 1, cargo: {}, pax: 0 };
-        built.push(s); if (ctx.__fleet) ctx.__fleet.push(s); return s;
+        (ctx.__built || built).push(s); if (ctx.__fleet) ctx.__fleet.push(s); return s;
       },
       fleet: () => ctx.__fleet || [],
       save() {}, galaxy: () => null, design: () => null,
@@ -154,7 +154,10 @@ const FIX_EVERY = COL.DAY_TICKS;     // ИГРОК: раз в сутки смо�
 const AUTO_HOLD = COL.DAY_TICKS;     // автономность засчитывается только после суток равновесия
 
 // ───────────────────────── прогон ─────────────────────────
-function simulate(world, ticks, opts = {}) {
+// Прогон одной колонии — ГЕНЕРАТОР: отдаёт управление после каждого такта (yield). Так общий мир (--world --shared) ведёт
+// все колонии и торговцев такт в такт в одном процессе; simulate — тот же прогон целиком, как раньше.
+function simulate(world, ticks, opts = {}) { const g = simulateGen(world, ticks, opts); let x; do { x = g.next(); } while (!x.done); return x.value; }
+function* simulateGen(world, ticks, opts = {}) {
   const { st: gstar, p, surf } = world;
   const T0 = 0;                                  // виртуальные часы: такт = COL.TICK_MS
   const nowAt = t => T0 + t * COL.TICK_MS;
@@ -169,6 +172,7 @@ function simulate(world, ticks, opts = {}) {
   // При продолжении кошелёк берётся из снимка (col.crypto там записан числом): раньше resetPurse(0)
   // шёл первым, и wallet() уже не заводил кошелёк из сохранённого — крипта обнулялась на каждом --load.
   const resume = opts.state || null;
+  if (opts.purse) Colony.usePurse(opts.purse);   // общий мир: у колонии свой кошелёк
   Colony.resetPurse(resume ? (resume.purse != null ? resume.purse : +resume.col.crypto || 0) : 0);
   const col = resume ? Colony.wallet(resume.col) : Colony.blank(nowAt(0), gstar.id, p.index);
   if (!resume) {
@@ -250,6 +254,8 @@ function simulate(world, ticks, opts = {}) {
   const mark = (k, ok) => { if (ok && miles[k] == null) miles[k] = col.t; };
 
   for (let t = T1 + 1; t <= T1 + ticks; t++) {
+    if (opts.onTick) opts.onTick({ col, fleet, subs });   // общий мир: свои кошелёк, флот, журнал этой колонии на время такта
+    G.__fleet = fleet;
     const now = nowAt(t);
     const live = Colony.live(col);
     // ── ИГРОК: флот, рейсы и копка дома — ТОТ ЖЕ пилот, что у колоний NPC в игре (Npc.pilot, js/npc.js).
@@ -385,6 +391,7 @@ function simulate(world, ticks, opts = {}) {
 
     // СМЕРТЬ КОЛОНИИ — правилом игры (Npc.dead, js/npc.js): некому работать и на борту никого.
     if (opts.deadCheck && G.Npc.dead(col)) { hist.push({ t, pop: 0, paid: 0, jobs: 0, mined: 0, alive: Colony.live(col).length });
+      if (opts.shared) yield { t, col: null };
       return { col, ship, ship2, shipSt, events, hist, auto, routeTrips, miles, subs, subStat, surfOf, losses, labor, diedAt: t, more: fleet.filter(s => s !== ship && s !== ship2) }; }
     hist.push({ t, pop: col.pop, paid: sum.workers, jobs: sum.jobs,
       food: Math.round(col.food), crypto: Math.round(col.crypto), uniq: col.uniq,
@@ -393,6 +400,7 @@ function simulate(world, ticks, opts = {}) {
       mined: Math.round(Object.values(sum.rate).reduce((a, v) => a + v, 0)),
       alive: Colony.live(col).length, powered: col.powered !== false, shipAt,
       hold: Math.round(Ship.cargoUsed(ship)), cap: Math.round(sum.cap), usedCap: Math.round(sum.used) });
+    if (opts.shared) yield { t, col, subs, fleet, star: gstar.id, planet: p.index };
   }
   return { col, ship, ship2, shipSt, events, hist, auto, routeTrips, miles, subs, subStat, surfOf, losses, labor, more: fleet.filter(s => s !== ship && s !== ship2) };
 }
@@ -567,17 +575,21 @@ if (argv.includes('--load') || argv.some(x => x.startsWith('--load='))) {
 // случайных чисел (seed + 104729), занятые звёзды не повторяются.
 const WFILE = k => { const a = argv.find(x => x === '--' + k || x.startsWith('--' + k + '=')); return a ? path.resolve(ROOT, a.includes('=') ? a.split('=')[1] : 'tools/.world-save.json') : null; };
 const WSAVE = WFILE('wsave'), WLOAD = WFILE('wload');
-function worldSlot(slot) {
+function worldSlot(slot) { const g = worldSlotGen(slot); let x; do { x = g.next(); } while (!x.done); return x.value; }
+function* worldSlotGen(slot, shared) {
   G.__logCap = 400000;
   const W = G.RealWorld, gal = galaxy();
   const saved = WLOAD ? JSON.parse(fs.readFileSync(WLOAD, 'utf8')).slots[slot] : null;
   const rnd = G.mulberry32((arg('seed', 20261209) + slot * 7919 + (saved ? 104729 : 0)) >>> 0);
   const taken = new Set([W.startStarId()].concat(saved ? saved.taken : []));      // стартовая звезда игрока занята
+  // Общий мир: занятые звёзды — одни на все ячейки (иначе две колонии садились на одну планету: Улсуряр-794 b в ячейках 3 и 7)
+  if (shared) { for (const x of taken) shared.taken.add(x); }
+  const takenSet = shared ? shared.taken : taken;
   const spot = () => {
     for (let n = 0; n < 5000; n++) {
       const id = Math.floor(rnd() * gal.stars.length);
-      if (taken.has(id)) continue;
-      taken.add(id);
+      if (takenSet.has(id)) continue;
+      takenSet.add(id); taken.add(id);
       const i = W.startPlanetIndex(id, true);
       if (i == null) continue;
       const st = gal.stars[id];
@@ -597,10 +609,15 @@ function worldSlot(slot) {
       const rel = {}; for (const k in prev.miles) if (prev.miles[k] != null) rel[k] = prev.miles[k] - prev.born;
       state = Object.assign({}, cont.state, { miles: rel });
     } else { w = spot(); if (!w) break; state = null; }
+    if (shared) { G.__log = shared.log; G.__built = shared.built; }
     G.__log.length = 0;
     const shipsWas = G.__built.length;
     const surf = G.generateSurface(w.p, w.st);
-    const r = simulate({ st: w.st, p: w.p, surf }, END - (cont ? saved.t : t0), { fresh: true, deadCheck: true, state });
+    const sim = { fresh: true, deadCheck: true, state };
+    if (shared) Object.assign(sim, { shared: true, purse: shared.purse, onTick: x => shared.onTick(x) });
+    const r = shared ? yield* simulateGen({ st: w.st, p: w.p, surf }, END - (cont ? saved.t : t0), sim)
+      : simulate({ st: w.st, p: w.p, surf }, END - (cont ? saved.t : t0), sim);
+    if (shared) { G.__log = shared.log; G.__built = shared.built; }
     cont = null;
     const abs = x => x == null ? null : t0 + x;
     if (process.env.POPLOG) for (const x of G.__pop || []) console.error(x.replace('[POP ', '[POP яч ' + slot + ' +' + (t0 / COL.DAY_TICKS).toFixed(1) + ' '));
@@ -671,11 +688,76 @@ function colonyDetail(r, surf, w) {
     crypto: Math.round(col.crypto || 0), goal: col.buildGoal || null, upGoal: col.upGoal || null,
     money: { income: col.income, wage: col.wage, crypto: col.crypto, mfBurn: col.mfBurn },
     fp: (() => { try { const p = Colony.fleetPlan(col); const keep = {}; for (const k of ["struct1","equip1","compute1","energy1","food1","weapon1"]) keep[k] = Math.round(Colony.upkeepKeep(col, k)); return { keep, order: col.order, upkeep: p.upkeep, nAll: (Colony.fleetOf(col)||[]).length, now: p.now, afford: p.afford, miners: p.miners, lines: p.lines, pay: p.pay, yard: col.yard || null, shipGoal: col.shipGoal || null }; } catch (e) { return String(e); } })(),
-    ledger: (() => { try { return Colony.ledger(col, surf); } catch (e) { return { err: String(e && e.stack || e).slice(0, 300) }; } })(),
+    ...(() => { try { const G = Colony.ledger(col, surf); let P; try { P = Colony.prices(col, G, surf); } catch (e) { P = { err: String(e && e.stack || e).slice(0, 300) }; } return { ledger: G, prices: P }; }
+      catch (e) { return { ledger: { err: String(e && e.stack || e).slice(0, 300) } }; } })(),
     prodLoad: col.prodLoad, farmTight: col.farmTight, mined: col.minedNow || null, daughterWhy: col.daughterWhy || null, subWhy: col.subWhy || null, order: col.order || null, queues: col.queues ? { build: col.queues.pool && col.queues.pool.build, upkeep: col.queues.pool && col.queues.pool.upkeep } : null, plan: col.plan || null, energy: col.energy, enNeed: col.enNeed, enGot: col.enGot, genRes: col.gen || null, keepE1: Colony.upkeepKeep ? Colony.upkeepKeep(col, "energy1") : null, keepF1: Colony.upkeepKeep(col, "food1"), dayE1: Colony.dayUpkeep ? Colony.dayUpkeep(col).comp.energy1 : null, growth: (() => { const g = Colony.growthView(col); return g && { m: g.m.name, bottleneck: g.bottleneck, kind: g.kind, limit: g.limit, after: g.after, eta: g.eta, prodDays: g.prodDays, days: g.days, need: g.need, supply: g.supply, use: g.use }; })(),
     fleet: [r.ship, r.ship2].concat(r.more || []).filter(Boolean).map(s => (s.design || s.name || '?') + (s.dead ? ' †' : '')),
     lines: Object.keys(col.lines || {}).length, linesFull: col.lines || null, routes: [r.ship, r.ship2].concat(r.more || []).filter(Boolean).map(s => s.route && s.route.line ? { stops: s.route.line.stops, i: s.route.line.i, fieldLast: s.fieldLast || null, phase: s.route.phase, note: s.route.note || s.route.why || null } : { id: s.id, target: s.route && s.route.target, phase: s.route && s.route.phase, why: s.route && (s.route.note || s.route.why), landed: s.landed, planet: s.planet, star: s.star, tank: s.tank, charge: s.charge, burnU: s.burnU, e1: (s.cargo || {}).energy1, home: s.home }), subs: Object.keys(r.subs || {}).length, hexes: surf.hexes.length,
     planetType: w.p.type && (w.p.type.key || w.p.type), life: w.p.life, zone: w.st.zone, starType: w.st.type.key };
+}
+// ОБЩИЙ МИР (--shared, решение пользователя 2026-12-13: «торговцы и колонии должны жить в одном мире и взаимодействовать»).
+// 12 ячеек и 12 торговцев — в ОДНОМ процессе, такт в такт: каждая ячейка — генератор (worldSlotGen → simulateGen), после
+// такта всех колоний раз в час (6 тактов) ходят торговцы — тем же кодом, что в игре (Npc.traderFill/traderBeat). У каждой
+// колонии свой кошелёк (Colony.usePurse) и свой хозяин 'npc:<звезда>' (колония, её вахты и корабли): правило чужих планет
+// работает между колониями и торговцами. Цены, сделки, колонисты, аренда — настоящие функции colony.js. Без --shared —
+// прежние 12 отдельных процессов (колонии друг друга не видят).
+const SHARED = argv.includes('--shared');
+let SHARED_OUT = null;
+async function runShared(N) {
+  const gal = galaxy(), W = G.World, saved = WLOAD ? JSON.parse(fs.readFileSync(WLOAD, 'utf8')) : null;
+  const traders = saved && saved.traders ? saved.traders : [];
+  const slots = [];
+  const surfs = {};
+  const surfAll = (s, i) => { const k = s + ':' + i; if (surfs[k] !== undefined) return surfs[k];
+    const b = G.sysBody(G.generateSystem(gal.stars[s]), i); return (surfs[k] = b ? G.generateSurface(b, gal.stars[s]) : null); };
+  const cols = () => slots.filter(S => S.cur && S.cur.col).flatMap(S => [S.cur.col].concat(Object.values(S.cur.subs || {})));
+  let ownTick = -1, ownMap = {};
+  Object.assign(W, {
+    galaxy: () => gal, isTrader: () => false, startStarId: () => G.RealWorld.startStarId(),
+    npcList: () => slots.filter(S => S.cur && S.cur.col).map(S => ({ star: S.cur.star, planet: S.cur.planet, col: S.cur.col })),
+    traderList: () => traders, putTrader: t => { traders.push(t); }, dropTrader: id => { const i = traders.findIndex(t => t.id === id); if (i >= 0) traders.splice(i, 1); },
+    planetOwner(star, planet) {
+      if (ownTick !== TICK) {
+        ownTick = TICK; ownMap = {};
+        const built = c => c && c.buildings && c.buildings.some(b => !b.dead);
+        for (const c of cols()) if (built(c)) ownMap[c.star + ':' + c.planet] = c.owner;
+        for (const t of traders) if (t.station && built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = 'trader:' + t.id;
+      }
+      return ownMap[star + ':' + planet] || null;
+    },
+  });
+  const world = { galaxy: () => gal, colonies: cols, colonyAt: (s, i) => cols().find(c => c.star === s && c.planet === i) || null };
+  const TR_HOLD = { v: 0 }, SHARED_TAKEN = new Set();
+  let TICK = saved ? saved.slots[0].t : 0;
+  for (let i = 0; i < N; i++) {
+    const S = { purse: { v: 0 }, log: [], built: [], cur: null, done: false, taken: SHARED_TAKEN };
+    S.onTick = x => {
+      Colony.usePurse(S.purse); G.__log = S.log; G.__built = S.built; Colony.setWorld(world);
+      const o = 'npc:' + x.col.star;
+      x.col.owner = o; x.col.npc = true; x.col.npcHome = x.col.star;
+      for (const k in x.subs || {}) x.subs[k].owner = o;
+      for (const s of x.fleet || []) s.owner = o;
+    };
+    S.gen = worldSlotGen(i, S);
+    slots.push(S);
+  }
+  const END = TICK + TICKS;
+  while (slots.some(S => !S.done)) {
+    TICK++;
+    for (const S of slots) {
+      if (S.done) continue;
+      const x = S.gen.next();
+      if (x.done) { S.done = true; S.res = x.value; S.cur = null; } else S.cur = x.value && x.value.col ? x.value : null;
+    }
+    if (TICK % 6 === 0 && TICK <= END && !argv.includes('--notraders')) {   // торговцы — раз в час игрового времени (--notraders — общий мир без них, для сравнения)
+      Colony.usePurse(TR_HOLD);
+      const now = TICK * COL.TICK_MS;
+      G.Npc.traderFill(now);
+      G.Npc.traderBeat(tbl, surfAll, now, 0);
+    }
+    if (TICK % COL.DAY_TICKS === 0) process.stderr.write('  общий мир: ' + (TICK / COL.DAY_TICKS) + ' сут\n');
+  }
+  return { slots: slots.map(S => S.res), traders };
 }
 if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
   const res = worldSlot(arg('slot', 0));
@@ -688,14 +770,17 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
     + 'гибель — правилом Npc.dead, погибшая перерождается на другой звезде');
   const { fork } = require('child_process');
   const jobs = [];
-  for (let i = 0; i < N; i++) jobs.push(new Promise((res, rej) => {
+  if (SHARED) jobs.push(runShared(N).then(x => { SHARED_OUT = x; }));
+  else for (let i = 0; i < N; i++) jobs.push(new Promise((res, rej) => {
     const ch = fork(__filename, process.argv.slice(2).concat('--slot=' + i), { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
     let got = null; ch.on('message', m => { got = m; }); ch.on('exit', c => got ? res(got) : rej(new Error('ячейка ' + i + ' упала, код ' + c)));
   }));
   Promise.all(jobs).then(all => {
+    if (SHARED) all = SHARED_OUT.slots;
     const lives = all.flatMap(x => x.lives);
     if (WSAVE) {
-      fs.writeFileSync(WSAVE, JSON.stringify({ made: new Date().toISOString().slice(0, 16), gseed: GSEED, seed: arg('seed', 20261209), slots: all.map(x => x.save) }));
+      fs.writeFileSync(WSAVE, JSON.stringify({ made: new Date().toISOString().slice(0, 16), gseed: GSEED, seed: arg('seed', 20261209), slots: all.map(x => x.save),
+        shared: SHARED || undefined, traders: SHARED ? SHARED_OUT.traders : undefined }));
       console.log('СОХРАНЕНО: мир на ' + day(all[0].save.t) + ' сут → ' + path.relative(ROOT, WSAVE) + ' · продолжить: --world --wload --ticks=N');
     }
     const STAGES = [['base', 'база'], ['mfarm', 'майн.ферма'], ['prod2', 'произв.2'], ['comps', 'компоненты'], ['port', 'КОСМОДРОМ'], ['science', 'НАУЧ.ЦЕНТР']];
@@ -760,6 +845,18 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
         + ' · купола ' + (U['Купол'] || 0) + ' · производство ' + (U['Производств'] || 0)); }
     const avg = a => a.length ? (a.reduce((x, L) => x + L.hexes, 0) / a.length).toFixed(1) : '—';
     console.log('ГЕКСОВ НА ПЛАНЕТЕ: у погибших в среднем ' + avg(dead) + ', у живых ' + avg(alive) + ', у дошедших до космодрома ' + avg(port));
+    if (SHARED) {   // ТОРГОВЦЫ общего мира: деньги, сделки, станция и вахта
+      const f = n => Math.round(n).toLocaleString('ru-RU'), gs = galaxy().stars;
+      const T = SHARED_OUT.traders;
+      console.log('\nТОРГОВЦЫ (' + T.length + '): старт ' + f(G.Npc.TRADER_CRYPTO) + ' крипты');
+      for (const t of T) {
+        const S = t.stats || {}, st = t.station;
+        console.log('  #' + (t.id - 2000000) + ' ' + (gs[t.colStar] ? gs[t.colStar].name : '?').padEnd(16) + f(t.crypto).padStart(9) + ' крипты · продано ' + f(S.sold || 0)
+          + ' · куплено ' + f(S.bought || 0) + ' · накопано ' + f(S.mined || 0) + ' · посадок ' + (S.visits || 0) + ' · ' + (t.job ? t.job.kind + (t.job.why ? ' (' + t.job.why + ')' : '') : '—') + (t.ship2 ? ' · клипер: ' + (t.job2 ? t.job2.kind + (t.job2.why ? ' (' + t.job2.why + ')' : '') : '—') : '')
+          + (st ? ' · станция: вахта ' + (st.pop || 0) + ', производство ' + (st.buildings.some(b => b.kind === 'prod' && !b.dead) ? 'есть' : 'нет') + ', заказ ' + ((st.order || {}).mat || '—') + ', сделано ' + f(S.made || 0) : '')
+          + ' · перепродажа: рейсов ' + (S.arbRuns || 0) + ', продано ' + f(S.arbQty || 0) + ' ед., прибыль ' + f(S.arbProfit || 0) + ', знает колоний ' + Object.keys(t.mem || {}).length+ ' · купил ' + JSON.stringify(S.byKey || {}) + (t.err ? ' · ОШИБКА ' + t.err : ''));
+      }
+    }
     if (argv.some(x => x === '--json' || x.startsWith('--json='))) fs.writeFileSync(path.resolve(ROOT, argv.find(x => x.startsWith('--json=')) ? argv.find(x => x.startsWith('--json=')).slice(7) : 'tools/.world.json'), JSON.stringify(lives, null, 1));
     process.exit(0);
   }).catch(e => { console.error(e.message); process.exit(1); });

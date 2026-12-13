@@ -58,6 +58,9 @@
     else if (r.noPower) Notify.shipAlert(ship, 'power',
       (ship.design || 'Корабль') + ' #' + ship.id + ' без энергии: нет ни заряда в баке, ни сырья на новый — экипаж продержится час', 'bad');
     else Notify.drop('ship' + ship.id + ':power');
+    // SOS (слово пользователя 2026-12-13): жизнеобеспечение кончилось — корабль встал и ждёт помощи.
+    if (r.sos) Notify.shipAlert(ship, 'sos', 'SOS: ' + (ship.design || 'корабль') + ' #' + ship.id + ' — жизнеобеспечение кончилось, корабль встал. Нужна пища: колония или ремонтный корабль', 'bad');
+    else Notify.drop('ship' + ship.id + ':sos');
 
     for (const { star, planet, col } of World.colonyList()) {
       const surf = surfaceOf(star, planet);

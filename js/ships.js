@@ -307,6 +307,24 @@ function cargoCapacity(d) {
   return cap;
 }
 const designUsedSlots = d => designPlaced(d).reduce((s, m) => s + m.size, 0);
+// Захват груза в космосе (CAPTURE в data.js): радиус в мировых единицах и сила — от числа и уровня грузовых модулей.
+function captureOf(d) {
+  let reach = 0, force = 0;
+  for (const m of designPlaced(d)) if (m.key === 'cargo') { reach += CAPTURE.reachAU[m.tier - 1] * AU; force += CAPTURE.force[m.tier - 1] * AU; }
+  return { reach, force };
+}
+// Скорость груза (мировые ед./с) под лучами захвата: каждый корабль тянет к себе с силой × (1 − d ÷ радиус), вне
+// радиуса не тянет; несколько кораблей — векторная сумма, перетягивает сильнейший. pullers: [{ x, y, reach, force }].
+function captureVel(item, pullers) {
+  let vx = 0, vy = 0;
+  for (const p of pullers) {
+    const dx = p.x - item.x, dy = p.y - item.y, d = Math.hypot(dx, dy);
+    if (!(p.reach > 0) || d >= p.reach || d < 1e-9) continue;
+    const v = p.force * (1 - d / p.reach);
+    vx += dx / d * v; vy += dy / d * v;
+  }
+  return { x: vx, y: vy };
+}
 
 // Всё о корабле по дизайну. Ускорение — мировые ед./с² (как SHIP_LIGHT), dv — запас Δv (мировые ед./с;
 // Infinity — двигатели кормит реактор, топливо не тратится).
@@ -538,6 +556,9 @@ function travelTime(accel, dist) {
 // Библиотека — ФОРМЫ и КЛАССЫ кораблей (решение пользователя): палубы на месте, оборудования
 // нет, кроме цитадели — там всегда жизнеобеспечение и радар. Всё остальное игрок ставит сам
 // в конструкторе.
+// Повторяющиеся палубы готовых сборок (ниже в SHIP_LIBRARY).
+const CG=['cargo','cargo','cargo','cargo'], CL=['colonist','colonist','colonist','colonist'], EN=['engine','engine','engine','engine'];
+const KG=['gun_kinetic','gun_kinetic','gun_kinetic','gun_kinetic'], MS=['gun_missile','gun_missile','gun_missile','gun_missile'];
 const SHIP_LIBRARY = [
   { name: "Корвет Патрульный", decks: [[2, 3, ["life_support","radar"]]] },
   { name: "Шатл Грузовой", decks: [[2, 3, ["life_support","radar"]]] },
@@ -592,35 +613,35 @@ const SHIP_LIBRARY = [
   // 1 уровня и кинетическое орудие. Энергии на 96 % тяги на дейтерии. Двигатели 2 уровня НЕ взяты:
   // каждый ест 1 000 энергии против 200 — на дейтерии тяга падала до 15–49 %, скачок дорожал в 2–3 раза.
   // Масса 15,9 тыс. т — порожней вдвое с лишним медленнее фрегата (a₀ 7,6 против 19,3), с набором 1,6.
-  { name: "Баржа Стартовая", decks: [
+  { name: "Баржа Стартовая", kind: 'transport', task: 'старт игры: груз стартового набора, шахтёр и колонисты', decks: [
     [3, 3, ["cargo", "cargo", "cargo", "cargo"]],
     [3, 4, ["cargo", "cargo", "cargo", "cargo"]],
     [1, 3, ["cargo", "cargo", "cargo", "cargo"]],
     [1, 4, ["cargo", "cargo", "cargo", "cargo"]],
     [2, 2, ["engine", "engine", "generator@2"]],
     [2, 3, ["life_support", "radar", "miner", "colonist", "generator", "gun_kinetic"]]] },
-  { name: "Фрегат Стартовый", decks: [
+  { name: "Фрегат Стартовый", kind: 'transport', task: 'прежний стартовый корабль: малый груз, шахтёр, колонисты', decks: [
     [2, 2, ["engine", "generator", "generator", "engine"]],
     [2, 3, ["life_support","radar","generator","cargo","miner","colonist"]]] },
   // ШАТТЛ СНАБЖЕНИЯ — второй корабль стартовой колонии (решение пользователя 2026-12-07: «добавим
   // стартовой колонии ещё один корабль… самого маленького класса, который будем использовать для
   // подвоза ресурсов внутри системы»). Одна палуба-цитадель на 6 слотов: жизнеобеспечение, радар,
   // двигатель, генератор, шахтёр, трюм. role: 'sys' — в межзвёздные рейсы его не посылаем.
-  { name: "Шаттл Снабжения", role: 'sys', decks: [[2, 3, ["life_support","radar","engine","generator","miner","cargo"]]] },
+  { name: "Шаттл Снабжения", kind: 'mining', task: 'подвоз сырья внутри своей системы', role: 'sys', decks: [[2, 3, ["life_support","radar","engine","generator","miner","cargo"]]] },
   // КОРАБЛИ ПОД ЦЕЛИ (решение пользователя 2026-12-08: «научить колонии собирать корабли под цели»).
   // Колония заказывает их сама (Colony.fleetPlan). role — цель; гражданские — 'miner' (шахтёрский) и
   // 'colonial' (колониальный). Всё оборудование 1 УРОВНЯ: генератор 2 ур. просит компоненты 2 ур. из
   // родия, которого у большинства колоний нет. Замер (shipTotals, 1 ур., дейтерий) — в комментарии.
   //   Охрана — «быстрые, хорошо вооружённые»: 7 орудий, 2 двигателя на 5 генераторах (энергии 100 %
   //     тяги): a₀ 16,3, урон 18, прочность 70, 378 компонентов.
-  { name: "Клипер Охраны", role: 'guard', decks: [
+  { name: "Клипер Охраны", kind: 'military', task: 'охрана колонии: быстрый, 7 орудий', role: 'guard', decks: [
     [2, 2, ["engine", "engine", "generator", "generator"]],
     [3, 3, ["gun_kinetic", "gun_kinetic", "gun_missile", "gun_missile"]],
     [1, 3, ["gun_kinetic", "gun_kinetic", "gun_energy", "generator"]],
     [2, 3, ["life_support", "radar", "generator", "generator", "battery", "gun_missile"]]] },
   //   Оборона — «медленные, хорошо бронированные, средне вооружённые»: 9 брони, щит, 2 орудия, один
   //     двигатель: a₀ 5,0, прочность 91, урон 5, 591 компонент.
-  { name: "Эсминец Обороны", role: 'defense', decks: [
+  { name: "Эсминец Обороны", kind: 'military', task: 'оборона: медленный, бронированный', role: 'defense', decks: [
     [2, 4, ["armor", "armor", "armor", "armor"]],
     [3, 3, ["armor", "armor", "armor", "gun_kinetic"]],
     [1, 3, ["armor", "armor", "shield", "gun_missile"]],
@@ -634,25 +655,82 @@ const SHIP_LIBRARY = [
   //     5 шахтёров: стоянка 1,2 ч вместо 6 ч. Генератор со вторым двигателем «для подгазовки» отвергнут: на скачок 116–275 %
   //     бака — дальний перелёт становится невозможен. Итог: скачок на 1 кпк 7,6 мин пустым, 18–25 мин с полным трюмом.
   //     Реактор 2 ур. — исключение из «всё 1 уровня»: на 1 ур. дальнего корабля нет (мини-реактор 50 не тянет двигатель).
-  { name: "Клипер Дальний", role: 'explorer', decks: [
+  { name: "Клипер Дальний", kind: 'mining', task: 'добыча у дальних звёзд без топлива, 5 шахтёров', role: 'explorer', decks: [
     [2, 2, ["reactor_atomic@2", "engine", "miner"]],
     [3, 3, ["miner", "miner", "miner", "miner"]],
     [1, 3, []],
     [2, 3, ["life_support", "radar", "cargo", "cargo"]]] },
   //   Добыча и логистика (шахтёрский подкласс) — «слабовооружены, медленные, дешёвые, больше шахтного»:
   //     4 шахтёра (4 съёма за такт), трюм 20 000, без орудий: a₀ 7,0, 386 компонентов (стартовая баржа — 582).
-  { name: "Баржа Шахтёрская", role: 'miner', decks: [
+  { name: "Баржа Шахтёрская", kind: 'mining', task: 'добыча и логистика: 4 шахтёра, трюм 20 000', role: 'miner', decks: [
     [2, 2, ["engine", "engine", "generator", "generator"]],
     [3, 3, ["cargo", "cargo", "cargo", "cargo"]],
     [1, 3, ["cargo", "cargo", "cargo", "cargo"]],
     [2, 3, ["life_support", "radar", "miner", "miner", "miner", "miner"]]] },
   //   Колониальный подкласс: 4 колониальных модуля (40 пассажиров), 3 жизнеобеспечения, трюм 10 000
   //     под стартовый набор, шахтёр: a₀ 6,4, 397 компонентов.
-  { name: "Клипер Колониальный", role: 'colonial', decks: [
+  { name: "Клипер Колониальный", kind: 'colonial', task: '40 колонистов со стартовым набором к соседним планетам', role: 'colonial', decks: [
     [2, 2, ["engine", "engine", "generator", "generator"]],
     [3, 3, ["colonist", "colonist", "colonist", "colonist"]],
     [1, 3, ["cargo", "cargo", "cargo", "cargo"]],
     [2, 3, ["life_support", "radar", "life_support", "life_support", "miner", "gun_kinetic"]]] },
+  // ---------- ГОТОВЫЕ СБОРКИ ПО НАЗНАЧЕНИЮ (решение пользователя 2026-12-13) ----------
+  // «Ты конструировал корабли разного назначения — теперь надо их в библиотеку сохранить. У нас три типа: транспортные,
+  // военные и колониальные. Колониальные в будущем понадобятся не только для переброски колонистов, но и армий»;
+  // «проверь, что представлены все классы и типы под разные задачи»; добывающие отделены от грузовых (там же).
+  // kind — тип (группа в конструкторе), task — задача.
+  // Подобраны и сверены tools/shipcfg.js (настоящий расчёт игры): каждый класс 1…22 палуб есть в каждом типе.
+  // Дальность: «шаттлы/фрегаты/клиперы на генераторе» — система и соседняя звезда (скачок 44–190 % бака), с реактором —
+  // межзвёздные без топлива. Колонистам жизнеобеспечения хватает на часы: пища в перелёте ещё не списывается (ТЗ §7.0),
+  // когда начнёт — колониальным понадобятся трюмы с пищей или телепорт. Автоматика колоний их НЕ строит (ROLE_DESIGN прежний).
+
+  // ---------- ТРАНСПОРТНЫЕ ----------
+  { name: "Шаттл Торговый", kind: 'transport', task: 'подвоз внутри системы и к соседней звезде, дёшево', preset: true, decks: [[2,3,['life_support','radar','engine','generator','cargo','gun_kinetic']]] },
+  { name: "Челнок Дальний", kind: 'transport', task: 'малый груз к дальним звёздам без топлива (реактор)', preset: true, decks: [[2,2,['reactor_atomic@2','engine','gun_kinetic']],[2,3,['life_support','radar','life_support','cargo','cargo','cargo']]] },
+  { name: "Клипер Грузовой", kind: 'transport', task: 'рабочая лошадка системы: быстрый и дешёвый трюм 22 000', preset: true, decks: [[2,2,['engine','engine','generator@2']],[3,3,CG],[1,3,CG],[2,3,['life_support','radar','life_support','gun_kinetic','gun_missile','cargo']]] },
+  { name: "Клипер Грузовой Дальний", kind: 'transport', task: 'трюм 22 000 между звёздами без топлива, медленный', preset: true, decks: [[2,2,['reactor_atomic@2','engine','gun_kinetic']],[3,3,CG],[1,3,CG],[2,3,['life_support','radar','life_support','life_support','gun_missile','cargo']]] },
+  // ТОРГОВЕЦ NPC (ТЗ §8.38, слова пользователя 2026-12-13: «корабль торговый и вооружённый с атомным двигателем 2 уровня и
+  // повышенным жизнеобеспечением для дальних межзвёздных перелётов»; «пока нечем торговать — летает по планетам, собирает
+  // ресурсы и продаёт колонии»): реактор 2 ур. + двигатель + кинетическое | 2 палубы трюма | ЖО ×3, радар, 2 шахтёра.
+  { name: "Клипер Торговый", kind: 'transport', task: 'торговец NPC: трюм 20 000, шахтёр, колониальный модуль (вахта станции), орудие, между звёздами без топлива', preset: true, decks: [[2,2,['reactor_atomic@2','engine','gun_kinetic']],[3,3,CG],[1,3,CG],[2,3,['life_support','radar','life_support','life_support','miner','colonist']]] },
+  { name: "Баржа Грузовая", kind: 'transport', task: 'межзвёздные рейсы с трюмом 30 000, быстрая (реактор 3)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,CG],[1,4,CG],[2,3,['life_support','radar','life_support','life_support','gun_kinetic','gun_missile']]] },
+  { name: "Баржа Двухреакторная", kind: 'transport', task: 'трюм 34 000 между звёздами, дешевле реактора 3, медленнее', preset: true, decks: [[2,2,['reactor_atomic@2','reactor_atomic@2']],[3,3,['engine','engine','gun_kinetic','gun_missile']],[3,4,CG],[1,3,CG],[1,4,CG],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
+  { name: "Лайнер Грузовой", kind: 'transport', task: 'магистраль между звёздами: трюм 84 000, самый дешёвый на единицу груза', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,2,EN],[1,5,CG],[3,5,CG],[3,4,CG],[4,4,CG],[3,3,CG],[1,2,CG],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,CG],[1,4,CG],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
+  { name: "Лайнер Скоростной", kind: 'transport', task: 'срочные грузы между звёздами: два реактора 3, вдвое быстрее', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,['reactor_atomic@3']],[3,2,EN],[1,2,EN],[1,5,CG],[3,5,CG],[3,4,CG],[4,4,CG],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,CG],[1,4,CG],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
+  { name: "Танкер Грузовой", kind: 'transport', task: 'огромные партии сырья для станций и столиц: трюм 150 000+', preset: true, decks: [[2,1,['reactor_atomic@3']],[2,2,['reactor_atomic@3']],[1,0,EN],[3,0,EN],[1,1,CG],[3,1,CG],[1,2,CG],[3,2,CG],[1,3,CG],[3,3,CG],[1,4,CG],[3,4,CG],[1,5,CG],[3,5,CG],[2,4,CG],[2,5,CG],[2,6,CG],[0,2,CG],[4,2,CG],[4,4,CG],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
+  // ---------- ВОЕННЫЕ ----------
+  { name: "Перехватчик", kind: 'military', task: 'дешёвый и быстрый: стаей, перехват и ПВО', preset: true, decks: [[2,3,['life_support','radar','engine','generator','gun_kinetic','gun_kinetic']]] },
+  { name: "Фрегат Боевой", kind: 'military', task: 'самый быстрый корабль: догнать, ударить, уйти', preset: true, decks: [[2,2,['engine','engine','generator','generator']],[2,3,['life_support','radar','gun_kinetic','gun_kinetic','gun_missile','gun_energy']]] },
+  { name: "Эсминец Ракетный", kind: 'military', task: 'ракетный залп с дистанции, бронированный', preset: true, decks: [[2,2,['engine','engine','generator','generator']],[3,3,MS],[1,3,['gun_missile','gun_missile','armor','armor']],[2,3,['life_support','radar','generator','battery','gun_kinetic','gun_kinetic']]] },
+  { name: "Рейдер Дальний", kind: 'military', task: 'набеги на чужие звёзды без топлива (реактор 2)', preset: true, decks: [[2,2,['reactor_atomic@2','engine','gun_kinetic']],[3,3,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[2,3,['life_support','radar','life_support','life_support','battery','gun_energy']]] },
+  { name: "Крейсер Ударный", kind: 'military', task: 'ударная сила межзвёздного флота: реактор 3, щит, броня', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,4,['armor','armor','shield','gun_energy']],[2,3,['life_support','radar','life_support','life_support','battery','gun_energy']]] },
+  { name: "Линкор", kind: 'military', task: 'флагман: держит удар и выигрывает затяжной бой', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,['reactor_atomic@3']],[3,2,EN],[1,2,EN],[1,5,KG],[3,5,KG],[3,4,MS],[4,4,['armor','armor','armor','armor']],[0,4,MS],[1,3,['armor','armor','shield','shield']],[1,4,['gun_energy','gun_energy','gun_energy','gun_energy']],[2,3,['life_support','radar','life_support','life_support','battery','battery']]] },
+  { name: "Дредноут", kind: 'military', task: 'осада планет и станций: четыре реактора, вся огневая мощь', preset: true, decks: [[2,1,['reactor_atomic@3']],[2,2,['reactor_atomic@3']],[0,1,['reactor_atomic@3']],[4,1,['reactor_atomic@3']],[1,0,EN],[1,1,EN],[3,0,EN],[3,1,EN],[1,2,KG],[3,2,KG],[1,3,MS],[3,3,MS],[1,4,['gun_energy','gun_energy','gun_energy','gun_energy']],[3,4,['gun_energy','gun_energy','gun_energy','gun_energy']],[2,4,['armor','armor','armor','armor']],[0,4,['armor','armor','shield','shield']],[4,4,['armor','armor','shield','shield']],[0,5,KG],[4,5,KG],[0,6,MS],[4,6,MS],[2,3,['life_support','radar','life_support','life_support','battery','battery']]] },
+  // ---------- ДОБЫВАЮЩИЕ (слово пользователя 2026-12-13: «добывающие стоит отделить от грузовых: задача грузовых — больше
+  // груза оптимально по энергии везти и расстоянию, а добывающих — эффективней добывать и возить, опять же в зависимости
+  // от расстояния добычи»). Шахтёр — съём гекса за такт; трюм — под то, что успеют накопать за стоянку. Ещё три добывающих
+  // — выше: Шаттл Снабжения (1 палуба), Баржа Шахтёрская и Клипер Дальний (4 палубы). ----------
+  { name: "Челнок Шахтёрский", kind: 'mining', task: 'два съёма за такт по своей системе и полям астероидов, дёшево', preset: true, decks: [[2,2,['engine','generator','generator','engine']],[2,3,['life_support','radar','miner','miner','cargo','cargo']]] },
+  { name: "Баржа Карьерная", kind: 'mining', task: 'восемь съёмов за такт в своей системе, трюм 20 000, на генераторах', preset: true, decks: [[2,2,['engine','engine','generator','generator']],[3,3,['miner','miner','miner','miner']],[3,4,CG],[1,3,['miner','miner','miner','miner']],[1,4,CG],[2,3,['life_support','radar','generator','generator','cargo','cargo']]] },
+  { name: "Баржа Добывающая", kind: 'mining', task: 'восемь съёмов у дальних звёзд без топлива (реактор 3)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,['miner','miner','miner','miner']],[1,3,['miner','miner','miner','miner']],[1,4,CG],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
+  // СТАРТ ИГРОКА — ТОРГОВЕЦ (решения пользователя 2026-12-13: «кораблём для дальних перелётов и шахтным оборудованием, как
+  // обычный торговец»; «должен содержать колониальный модуль (пока без колонистов), иначе игрок не сможет основать колоний»;
+  // класс — «Баржа с реактором 3»). Реактор 3 ур. кормит двигатели — между звёздами без топлива; 2 палубы трюма, 4 шахтёра.
+  { name: "Баржа Вольная", kind: 'transport', task: 'стартовый корабль игрока: торговля, добыча и колония без топлива (реактор 3)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,CG],[1,4,['miner','miner','miner','miner']],[2,3,['life_support','radar','life_support','life_support','colonist','gun_kinetic']]] },
+  // ТОРГОВЕЦ NPC С 2026-12-13 (слово пользователя: «торговцам нужен корабль помощнее стартового — баржа», «подбери оптимальный
+  // из готовых для полётов к другим колониям»). Готовые баржи держат ЖО 3 суток = скачок 0,33 кпк, а прыжками такой длины
+  // связаны лишь 22 из 60 пар звёзд на 2–12 кпк (у 1 кпк — все 60): между рукавами пустоты. Поэтому — «Вольная», где
+  // цитадель отдала орудие и ЖО 1 ур. под два ЖО 2 ур., а палуба шахтёров — два места под ЖО 2 ур.: ЖО 9 суток, скачок
+  // 0,99 кпк, трюм тот же 20 000, шахтёров 2 (копает второй корабль — Клипер Дальний, 5 шахтёров), без орудий.
+  { name: "Баржа Торговая", kind: 'transport', task: 'торговец: прыжками к другим колониям (ЖО 9 сут), трюм 20 000, без топлива (реактор 3)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,CG],[1,4,['miner','miner','life_support@2']],[2,3,['life_support@2','life_support@2','radar','colonist']]] },
+  { name: "Лайнер Добывающий", kind: 'mining', task: 'шестнадцать съёмов за такт и трюм 48 000 на дальней добыче', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,2,EN],[1,5,['miner','miner','miner','miner']],[3,5,['miner','miner','miner','miner']],[3,4,['miner','miner','miner','miner']],[4,4,['miner','miner','miner','miner']],[3,3,CG],[1,2,CG],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,CG],[1,4,CG],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
+  { name: "Танкер Добывающий", kind: 'mining', task: 'плавучий карьер: 32 съёма за такт, трюм 80 000+, реакторы 3', preset: true, decks: [[2,1,['reactor_atomic@3']],[2,2,['reactor_atomic@3']],[1,0,EN],[3,0,EN],[1,1,['miner','miner','miner','miner']],[3,1,['miner','miner','miner','miner']],[1,2,['miner','miner','miner','miner']],[3,2,['miner','miner','miner','miner']],[1,3,['miner','miner','miner','miner']],[3,3,['miner','miner','miner','miner']],[1,4,['miner','miner','miner','miner']],[3,4,['miner','miner','miner','miner']],[1,5,CG],[3,5,CG],[2,4,CG],[2,5,CG],[2,6,CG],[0,2,CG],[4,2,CG],[4,4,CG],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[2,3,['life_support','radar','life_support','life_support','cargo','cargo']]] },
+  // ---------- КОЛОНИАЛЬНЫЕ (колонисты и в будущем армии) ----------
+  { name: "Шаттл Колонистов", kind: 'colonial', task: '10 колонистов или солдат по системе', preset: true, decks: [[2,3,['life_support','radar','engine','generator','colonist','life_support']]] },
+  { name: "Челнок Колонистов", kind: 'colonial', task: '20 человек быстро: вахты на соседних планетах, десант', preset: true, decks: [[2,2,['engine','generator','generator','engine']],[2,3,['life_support','radar','colonist','colonist','life_support','life_support']]] },
+  { name: "Транспорт Десантный", kind: 'colonial', task: '80 солдат под бронёй до соседней звезды', preset: true, decks: [[2,4,CL],[2,5,CL],[3,3,['engine','engine','generator','generator']],[2,2,['engine','engine','generator','generator']],[1,3,['life_support@2','gun_kinetic','gun_missile']],[2,3,['life_support','radar','life_support@2','armor','armor']]] },
+  { name: "Лайнер Переселенцев", kind: 'colonial', task: '160 колонистов с запасами к дальним звёздам (реактор 3)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,2,EN],[1,5,CL],[3,5,CL],[3,4,CL],[3,3,CL],[4,4,['life_support@3']],[1,2,['life_support@3']],[0,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,CG],[1,4,['life_support@2','life_support@2']],[2,3,['life_support','radar','life_support@2','cargo','cargo']]] },
+  { name: "Ковчег", kind: 'colonial', task: 'целая колония или армия разом: 400 человек, реакторы 3', preset: true, decks: [[2,1,['reactor_atomic@3']],[2,2,['reactor_atomic@3']],[1,0,EN],[3,0,EN],[1,1,CL],[3,1,CL],[1,2,CL],[3,2,CL],[1,3,CL],[3,3,CL],[1,4,CL],[3,4,CL],[1,5,CL],[3,5,CL],[0,2,['life_support@3']],[4,2,['life_support@3']],[0,4,['life_support@3']],[4,4,['life_support@3']],[2,4,CG],[2,5,CG],[2,6,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[2,3,['life_support','radar','life_support@2','cargo','cargo']]] },
   { name: "Фрегат 2", decks: [[2, 4, []], [2, 3, ["life_support","radar"]]] },
   { name: "Челнок 2", decks: [[2, 2, []], [2, 3, ["life_support","radar"]]] },
   { name: "Дредноут 3", decks: [[1, 5, []], [1, 6, []], [2, 4, []], [2, 5, []], [2, 6, []], [3, 5, []], [3, 6, []], [3, 3, []], [3, 4, []], [4, 3, []], [4, 4, []], [3, 2, []], [4, 2, []], [1, 1, []], [3, 1, []], [0, 2, []], [1, 2, []], [0, 3, []], [0, 4, []], [1, 3, []], [1, 4, []], [2, 3, ["life_support","radar"]]] },
@@ -697,6 +775,16 @@ function loadDesigns() {
       // (сохранялись до смены перечня), ДОБАВЛЯЕМ, не трогая остальное: иначе игроку не на чем
       // лететь. Правки пользователя при этом остаются его правками.
       // Так же — корабли под цели (ROLE_DESIGNS): их заказывает колония, без них автоматике нечего строить.
+      // Готовые сборки по назначению (2026-12-13) дописываются ОДИН РАЗ: удалённую игроком не возвращаем (список
+      // предложенных — ouro.v3.ships.seeded). Имя занято своим кораблём игрока — не трогаем его.
+      let seeded = []; try { seeded = JSON.parse(localStorage.getItem(SHIPS_KEY + '.seeded')) || []; } catch (_) { /* нет */ }
+      for (const nm of PRESET_DESIGNS()) if (!seeded.includes(nm)) {
+        if (!s.some(d => d.name === nm)) s.push(JSON.parse(JSON.stringify(SHIP_LIBRARY.find(d => d.name === nm))));
+        seeded.push(nm);
+      }
+      try { localStorage.setItem(SHIPS_KEY + '.seeded', JSON.stringify(seeded)); } catch (_) { /* приватный режим */ }
+      // Тип и задача у заводских кораблей — из библиотеки (у сохранённых до 2026-12-13 их нет); оснастку не трогаем.
+      for (const d of s) { const L = SHIP_LIBRARY.find(x => x.name === d.name); if (L && L.kind && !d.kind) { d.kind = L.kind; d.task = L.task; } }
       for (const nm of [START_DESIGN, SUPPLY_DESIGN].concat(ROLE_DESIGNS)) if (!s.some(d => d.name === nm)) {
         const st = SHIP_LIBRARY.find(d => d.name === nm);
         if (st) s.push(JSON.parse(JSON.stringify(st)));
@@ -716,12 +804,18 @@ function saveDesigns(list) { try { localStorage.setItem(SHIPS_KEY, JSON.stringif
 // Стартовый корабль игрока — самый быстрый из стартового флота v2 (4 малых дизайна), пока игрок
 // не выбрал другой в конструкторе.
 const START_DESIGN = 'Баржа Стартовая';   // до 2026-12-07 — «Фрегат Стартовый» (остался в библиотеке)
-const SUPPLY_DESIGN = 'Шаттл Снабжения';   // второй корабль стартовой колонии — подвоз внутри системы
+const SUPPLY_DESIGN = 'Шаттл Снабжения';
+const PLAYER_START_DESIGN = 'Баржа Вольная';
+const TRADER_DESIGN = 'Баржа Торговая';    // с 2026-12-13 (слово пользователя: «торговцам нужен корабль помощнее — баржа»); прежде «Клипер Торговый»
+const TRADER_DESIGN2 = 'Клипер Дальний';   // второй корабль торговца — близкие полёты (там же)   // корабль торговца NPC (ТЗ §8.38, План «Торговцы NPC»)   // старт игрока торговцем у колонии NPC (План «Старт торговцем», этап 1); NPC — START_DESIGN   // второй корабль стартовой колонии — подвоз внутри системы
 // Корабли под цели (2026-12-08): дизайн по роли. Гражданские — шахтёрский, колониальный, снабжения и
 // стартовые без роли; военные — охрана и оборона; дальний — разведка через несколько звёзд.
 const ROLE_DESIGN = { guard: 'Клипер Охраны', defense: 'Эсминец Обороны', explorer: 'Клипер Дальний',
   miner: 'Баржа Шахтёрская', colonial: 'Клипер Колониальный' };
 const ROLE_DESIGNS = Object.values(ROLE_DESIGN);
+// Типы кораблей по назначению (группы библиотеки конструктора, решение пользователя 2026-12-13).
+const SHIP_KINDS = [['transport', 'Транспортные'], ['mining', 'Добывающие'], ['military', 'Военные'], ['colonial', 'Колониальные (колонисты и армии)']];
+const PRESET_DESIGNS = () => SHIP_LIBRARY.filter(d => d.preset).map(d => d.name);
 const ROLE_NAME = { guard: 'охрана', defense: 'оборона', explorer: 'дальний полёт', miner: 'добыча и логистика',
   colonial: 'колониальный', sys: 'снабжение системы' };
 const shipRole = ship => (findDesign(ship.design) || {}).role || null;

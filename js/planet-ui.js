@@ -33,7 +33,7 @@ const PlanetUI = (() => {
     Ship.ensureStart(World.active());
     // СТАРТОВАЯ КОЛОНИЯ: условие и постройка — в colony.js (Ship.ensureStartColony), чтобы она
     // появлялась и на картах системы и галактики, а не только при заходе на экран планеты.
-    if (!col && !World.colonyList().length && ctxRef.gstar.id === World.startStarId()
+    if (!col && !World.colonyList().length && !World.isTrader() && ctxRef.gstar.id === World.startStarId()
         && ctxRef.planet.habitable && !lowOrbit) {
       found(World.active(), true);
     }
@@ -66,6 +66,9 @@ const PlanetUI = (() => {
     else if (r.noPower) Notify.shipAlert(ship, 'power',
       shipName(ship) + ' без энергии: нет ни заряда в баке, ни сырья на новый — экипаж продержится час', 'bad');
     else Notify.drop('ship' + ship.id + ':power');
+    // SOS (слово пользователя 2026-12-13): жизнеобеспечение кончилось — корабль встал и ждёт помощи.
+    if (r.sos) Notify.shipAlert(ship, 'sos', 'SOS: ' + shipName(ship) + ' — жизнеобеспечение кончилось, корабль встал. Нужна пища: колония или ремонтный корабль', 'bad');
+    else Notify.drop('ship' + ship.id + ':sos');
     if (col) Colony.advance(col, ctxRef.surf, now);
     World.save();
     render();
@@ -228,7 +231,7 @@ const PlanetUI = (() => {
   function panelColony() {
     if (!col) return '<div class="ph">Колония</div><div class="note">Колонии здесь нет.</div>';
     const d = Colony.dashboard(col, ctxRef.surf);
-    const m = x => n0(Math.round(x)) + ' у.е.';
+    const m = x => n0(Math.round(x)) + ' крипты';
     return '<div class="ph">Колония</div>' +
       '<div class="kv">' +
       row('Фракция', d.npc ? 'чужая' : 'ваша') +
@@ -540,9 +543,11 @@ const PlanetUI = (() => {
     const acts = here ? '<div class="actions">' +
       '<button data-act="unload" ' + (Ship.cargoUsed(ship) > 0 ? '' : 'disabled') + '>Выгрузить всё</button>' +
       '<button data-act="recharge" ' + (col.food > 0 && lifeF < 1 ? '' : 'disabled') + '>Зарядить пищей</button>' +
-      '<button data-act="holdfood" ' + ((ship.cargo || {}).food > 0 && lifeF < 1 ? '' : 'disabled') + '>Зарядить из трюма</button>' +
+      '<button data-act="holdfood" ' + ((ship.cargo || {}).food > 0 && lifeF < 1 && Ship.atPort(ship, col) ? '' : 'disabled') + ' title="Из трюма — при посадке (пополняется и само)">Зарядить из трюма</button>' +
       (Ship.tankOf(ship) ? '<button data-act="refuel" ' + (shipFuel(ship) < 1 - 1e-6 ? '' : 'disabled') + '>Заправить (' +
-        FUEL[Ship.tankOf(ship).key].name.toLowerCase() + ': трюм, склад)</button>' : '') + '</div>'
+        FUEL[Ship.tankOf(ship).key].name.toLowerCase() + ': трюм, склад)</button>' : '') +
+      ((I => I ? '<button data-act="tpfill" ' + (ship.tpE < I.cap - 1 ? '' : 'disabled') + ' title="Накопитель телепорта батареями из трюма и со склада; сам заряжается от топлива за час">Зарядить телепорт (' +
+        n0(ship.tpE) + ' / ' + n0(I.cap) + ')</button>' : '')(Ship.tpCharge(tbl, ship, Date.now()))) + '</div>'
       : '<div class="note">Перегрузка возможна, только когда корабль у этой планеты.</div>';
 
     return '<h4>Склад планеты</h4>' +
@@ -956,8 +961,9 @@ const PlanetUI = (() => {
     if (a === 'unpark') ship.mine = null;
     if (a === 'unload' && col) Ship.unload(ship, col);
     if (a === 'recharge' && col) Ship.recharge(tbl, ship, col);
-    if (a === 'holdfood') Ship.rechargeFromHold(tbl, ship);
+    if (a === 'holdfood' && !Ship.rechargeFromHold(tbl, ship) && !Ship.atPort(ship)) alert('Жизнеобеспечение из трюма пополняется только при посадке');
     if (a === 'refuel') { const r = Ship.refuel(ship, col); if (!(r.got > 0)) alert('Нечем заправить: нет ' + FUEL[Ship.tankOf(ship).key].name.toLowerCase() + ' ни в трюме, ни на складе'); }
+    if (a === 'tpfill') { const r = Ship.tpFill(tbl, ship, col, Date.now()); if (!(r.units > 0)) alert('Нечем зарядить телепорт: нет батарей ни в трюме, ни на складе'); }
     if (a === 'found') found(ship);
     if (a === 'land' && col) { const r = Colony.landPax(col, ship); if (r.err) alert(r.err); }
     if (a === 'dobuild' && modal) {

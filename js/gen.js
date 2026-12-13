@@ -135,7 +135,7 @@ function generateSystem(gstar) {
   }
 
   const outer = planets[planets.length - 1].a; // последняя орбита; граница системы — SYSTEM_RADIUS у всех
-  const { comets, streams } = generateSmallBodies(gstar, star);
+  const { comets, streams } = bhStrip(gstar, generateSmallBodies(gstar, star));
   const moons = [];
   const sectors = [];
   for (const p of planets) {
@@ -384,6 +384,19 @@ function bodyVel(sys, b, t) {
 // эксцентриситет, w — угол перицентра, m0 — средняя аномалия при t = 0, dir — +1 против часовой, −1 по ней.
 // Кометы: перицентр у звезды, афелий — не дальше края системы (пользователь). Время малых тел
 // ускорено в SMALL_BODIES.timeK раз — иначе они почти стоят (на них корабль и планеты не завязаны).
+// СИСТЕМА-ДОНОР ТЕРЯЕТ МАЛЫЕ ТЕЛА (решение пользователя 2026-12-13: «если чёрная дыра поглощает систему, астероидов и
+// комет там меньше — они втянутся быстрее, если это верно физически»). Физически так: приливное поле дыры первыми
+// срывает слабее всего связанные тела — кометы на вытянутых орбитах, уходящих к краю системы, и их потоки; пояс
+// астероидов связан крепче и редеет медленнее (это — только рисунок камней, BH_STRIP.belt в system.js; поля и сектора
+// с сырьём не тронуты). Доля оставшихся = 1 − BH_STRIP × индекс донора. Отбрасываются ПОСЛЕДНИЕ — бросков rng нет.
+function bhStrip(gstar, sb) {
+  if (!gstar.bh) return sb;
+  const keep = k => Math.max(0, 1 - k * gstar.bh.index);
+  const nC = Math.round(sb.comets.length * keep(BH_STRIP.comets)), nS = Math.round(sb.streams.length * keep(BH_STRIP.streams));
+  const comets = sb.comets.slice(0, nC);
+  const streams = sb.streams.slice(0, nS).map(o => (o.parent != null && o.parent >= nC ? Object.assign({}, o, { parent: null }) : o));
+  return { comets, streams };
+}
 function generateSmallBodies(gstar, star) {
   const rng = mulberry32(hashSeed(gstar.seed) ^ 0xc0e75);
   const rand = (x, y) => x + (y - x) * rng();
@@ -554,4 +567,43 @@ function composition(typeKey, starType, zone, lifeKey, bhIndex = 0, rKpc = null)
     const value = base > 0 ? Math.round(Math.max(0, base + mod) * zm * lm * bm * 100) / 100 : 0;
     return { key: r.key, bio: bi >= 0, value, base, mod, zoneMult: zm, lifeMult: bi >= 0 ? lm : null, bhMult: bhIndex ? bm : null };
   });
+}
+
+// ---------- АНТИМАТЕРИЯ В КАНАЛЕ ЧЁРНОЙ ДЫРЫ (ТЗ §5.2, решение пользователя 2026-12-13) ----------
+// Канал — та же кривая, что рисует поток донор → дыра (bhChannel): от звезды на 1,8 радиуса системы к дыре, с изгибом.
+// Сгустки рождаются В ПУСТОТЕ на ОДИН такт (10 минут) и исчезают; в следующий такт — новые. Всё из seed звезды и номера
+// такта своим rng (мир не сдвигается), поэтому одинаково у всех игроков и на всех экранах.
+// Координаты — мировые единицы системы, центр — звезда. Что уже подобрано, хранит World.amTaken.
+function bhChannel(gstar, stars, radius) {
+  if (!gstar.bh) return null;
+  const b = stars[gstar.bh.id];
+  const ang = Math.atan2(b.y - gstar.y, b.x - gstar.x), L = radius * 1.8;
+  const q = { x: Math.cos(ang) * L, y: Math.sin(ang) * L };
+  const m = { x: q.x / 2 - Math.sin(ang) * L * 0.22, y: q.y / 2 + Math.cos(ang) * L * 0.22 };
+  const at = t => { const u = 1 - t; return { x: 2 * u * t * m.x + t * t * q.x, y: 2 * u * t * m.y + t * t * q.y }; };
+  const tan = t => { const u = 1 - t; let dx = 2 * u * m.x + 2 * t * (q.x - m.x), dy = 2 * u * m.y + 2 * t * (q.y - m.y); const l = Math.hypot(dx, dy) || 1; return { x: dx / l, y: dy / l }; };
+  return { ang, L, m, q, at, tan };
+}
+// МЕСТО — В ПОЯСЕ ПЛАНЕТ (решение пользователя 2026-12-13: «антиматерия должна появляться в поясе планет, не за пределами
+// дальней орбиты, и чем ближе к поясу жизни, тем больше концентрация — чтоб мотивировать игрока уворачиваться от потоков
+// планет и потока солнца, которые в будущем будут наносить урон»): радиус — гаусс в логарифме вокруг середины пояса жизни
+// (d = 1,1, как у habitable 0,8…1,4: d = а. е. ÷ √светимости), σ = 0,45 по ln; не ближе двух запретных радиусов звезды и
+// не дальше последней орбиты планеты; угол — любой. Число за такт — по редкости (ANTIMATTER.perTick × индекс).
+function antimatterAt(gstar, sys, tick) {
+  if (!gstar.bh) return [];
+  const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(tick | 0, 0x2c1b3c6d) ^ 0x7a17) >>> 0));
+  const lum = sys.star.lum, hz = 1.1 * AU * Math.sqrt(lum);
+  const rMin = Math.max(2 * (sys.star.excl || 0), 0.15 * AU), rMax = Math.max(rMin * 1.5, sys.outer);
+  let left = Math.round(ANTIMATTER.perTick * gstar.bh.index);
+  const out = [];
+  for (let i = 0; left > 0 && i < 400; i++) {
+    const [a, b] = ANTIMATTER.clump;
+    const q = Math.min(left, a + Math.floor(rng() * (b - a + 1)));
+    const g = (rng() + rng() + rng() + rng() - 2) * Math.sqrt(3);             // ≈ гаусс, σ = 1
+    const r = Math.max(rMin, Math.min(rMax, hz * Math.exp(ANTIMATTER.sigmaLn * g)));
+    const an = rng() * Math.PI * 2;
+    left -= q;
+    out.push({ id: i, x: Math.cos(an) * r, y: Math.sin(an) * r, q, ph: rng() });
+  }
+  return out;
 }

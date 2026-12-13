@@ -23,7 +23,7 @@
 
   function loadSystem(gstar) {
     sys = generateSystem(gstar);
-    bhParticles = null;
+    bhParticles = null; planetFlows = null;
     simT = 0;
     selected = null;
     const rng = mulberry32(gstar.seed ^ 0x9e3779b9);
@@ -55,6 +55,8 @@
       b.col = [t, t - 10 - Math.floor(srng() * 20), t - 25 - Math.floor(srng() * 25)];
       b.craters = Array.from({ length: 2 + Math.floor(srng() * 2) }, () => [(srng() - 0.5) * 0.9, (srng() - 0.5) * 0.9, 0.08 + srng() * 0.12]);
     }
+    // Донор чёрной дыры: камней пояса меньше (bhStrip в gen.js). Прореживание ПОСЛЕ бросков формы — у оставшихся она та же.
+    if (gstar.bh) { const keep = 1 - BH_STRIP.belt * gstar.bh.index; belt = belt.filter((b, i) => (i * 0.6180339887) % 1 < keep); }
     const palette = ['#7a4cff', '#ff4f9a', '#3fb6ff', '#5fffc0'];
     nebula = sys.star.type.key !== 'nebula' ? [] : Array.from({ length: 16 }, () => {
       const ang = rng() * Math.PI * 2, d = Math.sqrt(rng()) * sys.radius * 1.2;
@@ -113,6 +115,27 @@
   // ---------- Корабль ----------
   // Вспышки сверхсветового скачка (мировые координаты): out — уход в скачок, иначе выход из него.
   const flashes = [], FLASH_T = 0.7;
+  // АНИМАЦИИ ПЕРЕХОДА (решение пользователя 2026-12-13): скачок — «от разгона до световой скорости как вытягивание
+  // корабля в линию и его исчезновение»; телепорт — «как возмущение пространства и растворение корабля». Идут по
+  // НАСТОЯЩЕМУ времени (performance.now), а не по времени игры: ускорение игры не должно их проглатывать.
+  // kind: 'out'/'in' — скачок, 'tpout'/'tpin' — телепорт; follow — эффект привязан к кораблю (выход: корабль уже летит).
+  const jumpFx = [];
+  const FX_T = { out: 0.8, in: 0.7, tpout: 1.8, tpin: 1.6 };
+  function addFx(kind, x, y, h, opts) {
+    const f = Object.assign({ kind, x, y, h, t0: performance.now(), T: FX_T[kind] }, opts || {});
+    if (kind === 'tpout' || kind === 'tpin') {   // частицы растворения: точки корпуса, разлёт наружу с завихрением
+      const rnd = mulberry32((Math.random() * 1e9) | 0);
+      f.parts = Array.from({ length: 90 }, () => {
+        const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd());
+        return { x: Math.cos(a) * r, y: Math.sin(a) * r * 0.45, d: 0.1 + rnd() * 0.45, sp: 0.6 + rnd() * 1.4, sw: (rnd() - 0.5) * 3 };
+      });
+    }
+    jumpFx.push(f);
+    return f;
+  }
+  const fxU = f => (performance.now() - f.t0) / 1000 / f.T;
+  let veilUntil = 0;   // корабль скрыт и между уходом и выходом (показ __dbg().fx)
+  const shipVeiled = () => performance.now() < veilUntil || jumpFx.some(f => f.veil && fxU(f) < 1);
   // Угловая скорость корабля на орбите парковки, рад/с: виток ≈ 30 с (было 0,9 — виток за 7 с,
   // пользователь: «крутится очень быстро»). Орбита парковки условная, не по Кеплеру.
   const PARK_ORBIT_W = 0.2;
@@ -137,8 +160,18 @@
   const ecoStart = () => ship.state === 'orbit' ? { planet: ship.planet }
     : { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, moving: ship.state !== 'idle' };
 
+  // SOS И ТРОС (слово пользователя 2026-12-13): без жизнеобеспечения корабль стоит и ждёт помощи; корабль на тросе
+  // летит только вместе с ремонтником.
+  function sosBlock() {
+    const a = World.active();
+    if (Ship.sosOf(a)) { say('SOS: жизнеобеспечение кончилось — корабль стоит. Нужна пища: колония или ремонтный корабль'); return true; }
+    if (a && a.towedBy) { say('Корабль на тросе у ремонтника — летит вместе с ним'); return true; }
+    return false;
+  }
   function orderFlyTo(target, mode = flightMode, opts = {}) {
+    if (sosBlock()) return;
     ship.jumpIn = false; ship.cruise = null;
+    if (!opts.tp) ship.tp = null;   // новый приказ отменяет ожидание телепорта
     // target: {planet} или {x, y}
     if (ship.state === 'landed') { ship.pending = { target, mode }; startTakeoff(); return; }
     if (ship.state === 'landing' || ship.state === 'takeoff') { ship.pending = { target, mode }; return; }
@@ -201,6 +234,7 @@
   }
   function startTakeoff() {
     if (ship.state !== 'landed') return;
+    if (sosBlock()) return;
     const T = takeoffOf(ship.planet), cost = T.thrust * ship.accel;
     if (cost > 0 && isFinite(ship.fuelMax) && ship.fuel < cost) {
       const sh = World.active(), r = Ship.topUp(sh, 'sys');           // попробовать долить из трюма
@@ -541,7 +575,7 @@
   // сделает его из сырья трюма.
   const DRIFT_HALT = 30;
   function haltNoPower(s, dt) {
-    if (s.fuel > 0) { s.halted = false; return; }
+    if (s.fuel > 0 && !Ship.sosOf(World.active())) { s.halted = false; return; }
     const k = Math.max(0, 1 - dt / DRIFT_HALT);
     s.vx *= k; s.vy *= k;
     if (Math.hypot(s.vx, s.vy) < 1e-4) { s.vx = 0; s.vy = 0; s.halted = true; }
@@ -555,13 +589,67 @@
   // перестраивают курс на ходу). Расстояние торможения со скорости света — десятки тысяч а. е., поэтому
   // корабль приходит из глубокого космоса, а камера, следящая за ним, может уйти за край системы.
   const WARP_STAR_STOP = 3 * AU; // без выбранной планеты — остановка в 3 а. е. от звезды, со стороны подлёта
+  // ---------- ТЕЛЕПОРТ (ТЗ §7.0, TELEPORT в data.js; Ship.teleportCheck/teleportSpend в colony.js) ----------
+  // Приказ с карты галактики (?warp=ID&wmode=tp): корабль летит к точке у края своей системы в сторону цели, останавливается
+  // и прыгает — если там нет планеты ближе PLANET_AU а. е. Выход — у края системы назначения со стороны, откуда пришёл, стоя.
+  const tpTbl = () => typeof partsTable === 'function' ? partsTable() : null;
+  function startTeleport(id, dest) {
+    const to = World.galaxy().stars[id], from = sys.gstar;
+    if (!to || to.id === from.id) return;
+    if (sosBlock()) return;
+    if (combatLocked('уход из системы')) return;
+    const kpc = Math.hypot(to.x - from.x, to.y - from.y), c = Ship.teleportCheck(tpTbl(), World.active(), kpc, Date.now());
+    if (!c.ok) { say('Телепорт: ' + c.why); return; }
+    let dx = to.x - from.x, dy = to.y - from.y; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    ship.tp = { id, dest, dx, dy, kpc, name: to.name };
+    const R = (TELEPORT.EDGE + 0.05) * SYSTEM_RADIUS;
+    if (tpReady()) return doTeleport();
+    orderFlyTo({ x: dx * R, y: dy * R }, 'fast', { tp: true });
+    say('Телепорт к ' + to.name + ': корабль идёт к краю системы, там остановится и прыгнет');
+  }
+  // Можно ли прыгать отсюда: стоит, у края, планеты далеко. Возвращает null или причину.
+  function tpBlock() {
+    const s = ship, r = Math.hypot(s.x, s.y), v = Math.hypot(s.vx || 0, s.vy || 0);
+    if (['landed', 'landing', 'takeoff', 'orbit', 'jumping', 'warpout'].includes(s.state)) return 'корабль не в открытом космосе';
+    if (v > TELEPORT.V) return 'корабль не остановился';
+    if (r < TELEPORT.EDGE * SYSTEM_RADIUS) return 'слишком близко к звезде — нужен край системы';
+    for (const p of sys.bodies || sys.planets) { const pp = planetPos(p, simT); if (Math.hypot(pp.x - s.x, pp.y - s.y) < TELEPORT.PLANET_AU * AU) return 'рядом ' + p.name + ' — гравитация мешает прыжку'; }
+    return null;
+  }
+  const tpReady = () => !tpBlock();
+  function tpStep() {
+    const s = ship, T = s.tp;
+    if (!T || s.state !== 'idle') return;
+    const why = tpBlock();
+    if (why) { say('Телепорт отменён: ' + why); s.tp = null; renderCard(true); return; }
+    doTeleport();
+  }
+  function doTeleport() {
+    const s = ship, T = s.tp, sh = World.active();
+    const c = Ship.teleportSpend(tpTbl(), sh, T.kpc, Date.now());
+    if (!c.ok) { say('Телепорт: ' + c.why); s.tp = null; return; }
+    if (typeof shipFuel === 'function' && isFinite(s.fuelMax)) s.fuel = shipFuel(sh) * s.fuelMax;   // экранный запас — по баку
+    World.setArrival({ tp: true, dx: T.dx, dy: T.dy, dest: T.dest ?? null, v: 0, dist: (TELEPORT.EDGE + 0.05) * SYSTEM_RADIUS, from: sys.gstar.id });
+    World.setCurrent(T.id);
+    s.state = 'jumping'; s.tp = null; World.setShip(null); World.save();
+    addFx('tpout', s.x, s.y, s.heading, { veil: true });
+    setTimeout(() => screenFade(1, 400), FX_T.tpout * 1000);
+    setTimeout(() => { location.href = World.systemUrl(T.id) + '&jumpin=1'; }, FX_T.tpout * 1000 + 450);
+  }
+  const fmtDays = d => !isFinite(d) ? '∞' : d < 1 ? Math.round(d * 24) + ' ч' : d.toFixed(1).replace('.', ',') + ' сут';
   function startWarp(id, dest, mode = 'fast') {
+    if (sosBlock()) return;
     const to = World.galaxy().stars[id], from = sys.gstar;
     if (!to || to.id === from.id) return;
     if (['landed', 'landing', 'takeoff'].includes(ship.state)) { say('Сначала взлетите с планеты'); return; }
     if (combatLocked('уход из системы')) return;
     if (!(ship.accel > 0)) { say('У корабля нет двигателей — лететь нечем'); return; }
     const est = warpEstimate(ship.stats, WARP_MODES[mode] ? mode : 'fast');
+    // ПИЩА ЗА СКАЧОК — ИЗ ЖИЗНЕОБЕСПЕЧЕНИЯ (ТЗ §7.0, 2026-12-13): не хватит — экипаж погибнет, поэтому не пускаем.
+    if (!est.noJump && typeof Ship !== 'undefined') {
+      const jc = Ship.jumpCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), Math.hypot(to.x - from.x, to.y - from.y));
+      if (!jc.ok) { say(`Жизнеобеспечения не хватит на скачок: путь — ${fmtDays(jc.needDays)} пищи экипажа, в запасе ${fmtDays(jc.haveDays)}. Летите прыжками через ближние звёзды — при посадке ЖО пополнится из трюма`); return; }
+    }
     if (isFinite(ship.fuelMax) && ship.fuel < est.fuel * ship.fuelMax) {
       // Быстро не тянет, экономно хватает — предлагаем экономный режим (решение пользователя).
       const eco = mode !== 'eco' ? warpEstimate(ship.stats, 'eco') : null;
@@ -588,11 +676,13 @@
       v: Math.max(0, s.vx * w.dx + s.vy * w.dy), phase: 'accel', p: w.p, fuelK: w.fuelK, jumpU: w.jumpU || WARP_JUMP_U,
     });
     s.state = 'jumping'; World.setShip(null);
-    screenFade(1, 400);
-    setTimeout(() => { location.href = World.galaxyUrl(); }, 450);
+    addFx('out', s.x, s.y, s.heading, { veil: true });   // вытянулся в линию и исчез — потом карта галактики
+    setTimeout(() => screenFade(1, 400), FX_T.out * 1000);
+    setTimeout(() => { location.href = World.galaxyUrl(); }, FX_T.out * 1000 + 450);
   }
   // Выход из скачка в этой системе (по ?jumpin=1 и World.takeArrival()).
   function jumpIn(a) {
+    if (a.tp) return tpIn(a);
     const s = ship, c = SHIP_LIGHT, dx = a.dx, dy = a.dy;
     const dest = a.dest != null ? sysBody(sys, a.dest) : null;
     const v0 = a.v ?? c, brake = a.dist ?? stopDistance(c, s.accel, AP_BRAKE); // с межзвёздного участка — у края системы
@@ -606,14 +696,31 @@
     s.state = 'flying'; s.planet = dest; s.target = dest ? null : { x: tx, y: ty };
     s.jumpIn = true;
     World.setShip(null);
-    flashes.push({ x: s.x, y: s.y, t: 0, out: false });
+    addFx('in', s.x, s.y, s.heading, { follow: true, veil: true });
     selected = dest;
     setFollow(true);
     renderCard(true);
   }
 
+  // Выход из телепорта: у края системы со стороны, откуда пришёл, стоя; цель (если выбрана) — выделена.
+  function tpIn(a) {
+    const s = ship, R = a.dist || (TELEPORT.EDGE + 0.05) * SYSTEM_RADIUS;
+    s.x = -a.dx * R; s.y = -a.dy * R; s.vx = s.vy = 0; s.heading = Math.atan2(a.dy, a.dx);
+    s.eco = null; s.capturing = false; s.trail = []; s.state = 'idle'; s.planet = null; s.target = null; s.jumpIn = true;
+    World.setShip(null);
+    addFx('tpin', s.x, s.y, s.heading, { follow: true, veil: true });
+    selected = a.dest != null ? sysBody(sys, a.dest) : null;
+    setFollow(true);
+    renderCard(true);
+  }
   function updateShip(dt) {
     const s = ship;
+    if (s.tp) tpStep();
+    // SOS в полёте: маршрут сброшен, корабль гасит скорость и встаёт (как без энергии — чтоб его можно было найти).
+    if ((s.state === 'flying' || s.state === 'coast') && Ship.sosOf(World.active())) {
+      s.state = 'adrift'; s.eco = null; s.target = null; s.planet = null; s.tp = null;
+      say('SOS: жизнеобеспечение кончилось — корабль гасит скорость и встаёт'); renderCard(true);
+    }
     // Пассивные системы едят энергию каждую секунду в космосе; на тяге это уже в расходе двигателя
     // (burnPerCycle), в дрейфе — здесь. На поверхности корабль на земле — не тратит (заправка).
     // ОРБИТА БЕСПЛАТНА (решение пользователя 2026-12-10: «пусть вращение вокруг планеты будет
@@ -655,7 +762,7 @@
     else if (s.state === 'coast') updateCoast(dt);
     else if (s.state === 'adrift') {
       // Ручной полёт без маршрута: по инерции под притяжением звезды; газ/тормоз — manualThrust.
-      if (throttle) manualThrust(s, dt);
+      if (throttle && !Ship.sosOf(World.active())) manualThrust(s, dt);
       propagate(s, dt, MU_SUN * sys.star.mass);
       haltNoPower(s, dt);
     }
@@ -668,9 +775,9 @@
       const ev = flightStep(s, simT, dt);
       useFuel((s.fuelUsed || 0) - before);
       if (ev && ev.jump) {
-        flashes.push({ x: ev.jump.x, y: ev.jump.y, t: 0, out: true, h: ev.jump.h });
-        flashes.push({ x: s.x, y: s.y, t: 0, out: false });
-        s.trail = []; s.hidden = 0.25;
+        addFx('out', ev.jump.x, ev.jump.y, ev.jump.h, { veil: false });
+        addFx('in', s.x, s.y, s.heading, { follow: true, veil: true, delay: 0.25 });
+        s.trail = [];
         if (cam.follow) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.4) / ev.jump.R;
         return;
       }
@@ -872,6 +979,7 @@
 
     drawSmallBodies(c);
     drawStar(c);
+    drawAntimatter();
 
     // Планеты.
     ctx.font = '12px system-ui, sans-serif';
@@ -904,6 +1012,7 @@
     }
 
     drawStations(c);
+    drawNpcShips();
 
     // Точка назначения.
     if (ship.state === 'flying' && ship.target) {
@@ -940,7 +1049,10 @@
     }
 
     flashes.forEach(drawFlash);
-    if (!(ship.hidden > 0)) drawShip();
+    for (let i = jumpFx.length - 1; i >= 0; i--) if (fxU(jumpFx[i]) >= 1) jumpFx.splice(i, 1);
+    drawRescue();
+    if (!(ship.hidden > 0) && !shipVeiled()) drawShip();
+    jumpFx.forEach(drawFx);
   }
 
   // Частицы хвоста кометы — свои у каждой кометы, детерминированы от seed системы и номера кометы.
@@ -1123,21 +1235,144 @@
   // чем ближе донор к дыре (индекс), тем быстрее. Поток привязан к миру (1,8 радиуса системы),
   // поэтому от масштаба экрана скорость не зависит.
   const FLOW_AU_PER_S = 1;
+  // Поток к чёрной дыре: центральная струя от звезды (канал — bhChannel в gen.js, по нему же рождается антиматерия) и
+  // СТРУИ С ПЛАНЕТ (решение пользователя 2026-12-13: «высасывание с планет — меньшими струями, что идут к центральной
+  // дугой»): от планеты к точке канала чуть дальше её проекции, входят в канал по касательной. Планеты обращаются —
+  // струи следуют за ними. Только частицы, без заливки (правило карты галактики).
+  let planetFlows = null;
   function drawBhStream(c, sr) {
     const bh = sys.gstar.bh;
     if (!bh) return;
-    const b = World.galaxy().stars[bh.id];
-    const ang = Math.atan2(b.y - sys.gstar.y, b.x - sys.gstar.x);
-    const Lw = sys.radius * 1.8, L = Lw * cam.zoom;
-    const q = { x: c.x + Math.cos(ang) * L, y: c.y + Math.sin(ang) * L };
-    const m = { x: (c.x + q.x) / 2 - Math.sin(ang) * L * 0.22, y: (c.y + q.y) / 2 + Math.cos(ang) * L * 0.22 };
+    const ch = bhChannel(sys.gstar, World.galaxy().stars, sys.radius);
+    const S = w => toScreen(w.x, w.y);
+    const q = S(ch.q), m = S(ch.m);
     const W0 = Math.max(sr * (1.3 + 0.8 * bh.index), sys.star.radius * 4 * cam.zoom, 4);
     if (!bhParticles) bhParticles = makeFlowParticles(sys.gstar.seed, 420);
     // makeFlowParticles: средняя скорость ~0,1 пути за единицу времени → переводим в а. е./с.
-    const rate = FLOW_AU_PER_S * (0.6 + 0.8 * bh.index) / (0.1 * (Lw / AU));
+    const rate = FLOW_AU_PER_S * (0.6 + 0.8 * bh.index) / (0.1 * (ch.L / AU));
     drawBezierFlow(ctx, c, m, q, W0, bhParticles, simT * rate, sys.star.color, 1.3);
+    if (!planetFlows) planetFlows = sys.planets.map((p, i) => makeFlowParticles((sys.gstar.seed ^ Math.imul(i + 1, 0x9e37)) >>> 0, 160));
+    sys.planets.forEach((p, i) => {
+      if (p.type === 'asteroid') return;
+      const P = planetPos(p, simT);
+      // Струя уходит от планеты В СТОРОНУ ДЫРЫ (вдоль канала) и дугой вливается в канал впереди планеты — без петель:
+      // в осях канала (s — вдоль, l — поперёк) вход J дальше планеты по s, вершина C — на полпути с поперечным сдвигом
+      // планеты; планеты за звездой обходят её сбоку (сдвиг не меньше 1,5 а. е.).
+      const ax = { x: Math.cos(ch.ang), y: Math.sin(ch.ang) }, pr = { x: -ax.y, y: ax.x };
+      const sP = P.x * ax.x + P.y * ax.y, lP = P.x * pr.x + P.y * pr.y;
+      const want = Math.max(sP, 0) + 2 * AU + 0.6 * Math.abs(lP);
+      let tj = 0.95;
+      for (let t = 0.02; t <= 0.95; t += 0.01) { const a = ch.at(t); if (a.x * ax.x + a.y * ax.y >= want) { tj = t; break; } }
+      const J = ch.at(tj), sJ = J.x * ax.x + J.y * ax.y;
+      const lC = sP < 0 ? Math.sign(lP || 1) * Math.max(Math.abs(lP), 1.5 * AU) : lP;
+      const sC = (Math.min(sP, sJ) + sJ) / 2;
+      const C = { x: ax.x * sC + pr.x * lC, y: ax.y * sC + pr.y * lC };
+      const dj = Math.hypot(C.x - P.x, C.y - P.y) + Math.hypot(J.x - C.x, J.y - C.y);
+      const ps = S(P), cs = S(C), js = S(J);
+      const col = PLANET_TYPES[p.type].colors[0];
+      // Струя планеты НЕ толще и НЕ гуще центральной (слово пользователя): ширина — меньше трети ширины канала в точке
+      // входа, частиц — по длине струи с плотностью вдвое ниже, чем у канала.
+      const W = Math.max(1, Math.min(planetScreenR(p) * 0.6, W0 * Math.pow(1 - tj, 1.25) * 0.3));
+      const nP = Math.max(6, Math.min(planetFlows[i].length, Math.round(bhParticles.length * 0.5 * dj / ch.L)));
+      const r2 = FLOW_AU_PER_S * (0.6 + 0.8 * bh.index) / (0.1 * Math.max(1, dj / AU));
+      drawBezierFlow(ctx, ps, cs, js, W, planetFlows[i].slice(0, nP), simT * r2, /^#[0-9a-f]{6}$/i.test(col) ? col : sys.star.color, 0.7);
+    });
   }
 
+  // ---------- АНТИМАТЕРИЯ В КАНАЛЕ (ТЗ §5.2) И ЗАХВАТ ГРУЗА ----------
+  // Сгустки на один такт (10 минут настоящего времени) — antimatterAt в gen.js; подобранное — World.amTaken.
+  // ПЕРВЫЙ щелчок по грузу — карточка у груза: что, сколько, масса, когда рассеется (как будет у контейнера обломков и
+  // выброшенного груза); ВТОРОЙ — корабль летит к нему, и, когда груз в радиусе захвата (captureOf: число и уровень
+  // грузовых отсеков), луч тянет его к кораблю тем медленнее, чем дальше (captureVel); ближе CAPTURE.catchAU — в трюме.
+  // Смещение груза лучом — только в памяти экрана (amMove), до конца такта.
+  const amTick = () => Math.floor(Date.now() / COL.TICK_MS);
+  let amCache = { key: '', list: [] }, amMove = {}, amSel = null;
+  function amList() {
+    if (!sys.gstar.bh) return [];
+    const t = amTick(), key = sys.gstar.id + ':' + t;
+    if (amCache.key !== key) { amCache = { key, list: antimatterAt(sys.gstar, sys, t) }; amMove = {}; }
+    const taken = World.amTaken(sys.gstar.id, t);
+    return amCache.list.map(a => { const mv = amMove[a.id]; return Object.assign({}, a, mv ? { x: mv.x, y: mv.y } : null, { left: a.q - (taken[a.id] || 0) }); }).filter(a => a.left > 0);
+  }
+  const resMass = k => (RESOURCES.find(r => r.key === k) || { mass: 1 }).mass;
+  function drawAntimatter() {
+    const list = amList(); if (!list.length) return;
+    const inT = (Date.now() % COL.TICK_MS) / 1000, live = COL.TICK_MS / 1000;
+    const fade = Math.min(1, inT / 15, (live - inT) / 15);       // рождаются и гаснут на стыке тактов
+    const tgt = ship.amPick && ship.amPick.tick === amTick() ? ship.amPick.id : -1;
+    const sel = amSel && amSel.tick === amTick() ? amSel.id : -1;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (const a of list) {
+      const s = toScreen(a.x, a.y);
+      if (s.x < -40 || s.y < -40 || s.x > cam.W + 40 || s.y > cam.H + 40) continue;
+      const fl = 0.75 + 0.25 * Math.sin(simT * 5 + a.ph * 40);
+      const r = Math.max(3, Math.min(14, (2.2 + a.left * 0.35) * Math.max(0.6, Math.min(2, cam.zoom * AU / 40))));
+      const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, r * 2.4);
+      g.addColorStop(0, `rgba(255,255,255,${0.95 * fade})`); g.addColorStop(0.18, `rgba(235,140,255,${0.85 * fade * fl})`);
+      g.addColorStop(0.5, `rgba(150,60,255,${0.35 * fade * fl})`); g.addColorStop(1, 'rgba(90,20,200,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, r * 2.4, 0, Math.PI * 2); ctx.fill();
+      for (let k = 0; k < 3; k++) {                               // искры: пространство вокруг «кипит»
+        const an = simT * (1.5 + k) + a.ph * 20 + k * 2.1, rr = r * (1.2 + 0.5 * Math.sin(simT * 3 + k));
+        ctx.fillStyle = `rgba(255,200,255,${0.7 * fade})`;
+        ctx.fillRect(s.x + Math.cos(an) * rr - 0.8, s.y + Math.sin(an) * rr - 0.8, 1.6, 1.6);
+      }
+      if (a.id === tgt || a.id === sel) {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.strokeStyle = a.id === tgt ? 'rgba(235,160,255,0.9)' : 'rgba(200,210,255,0.7)'; ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(s.x, s.y, r * 2.8, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+        if (a.id === sel) {
+          const min = Math.max(0, Math.ceil((live - inT) / 60));
+          const lines = ['Антиматерия · ' + a.left + ' шт.', 'масса ' + (a.left * resMass('antimatter')).toLocaleString('ru') + ' т · объём ' + a.left,
+            'рассеется через ' + min + ' мин', a.id === tgt ? 'подбираем…' : 'щёлкните ещё раз — подобрать'];
+          ctx.font = '12px system-ui'; ctx.textAlign = 'left';
+          const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 16;
+          let x0 = s.x + r * 3, y0 = Math.max(8, Math.min(cam.H - lines.length * 16 - 20, s.y - 34));
+          if (x0 + w > cam.W - 8) x0 = s.x - r * 3 - w;              // у правого края — карточка слева от груза
+          ctx.fillStyle = 'rgba(14,18,34,0.88)'; ctx.strokeStyle = 'rgba(200,150,255,0.5)';
+          ctx.beginPath(); ctx.roundRect(x0, y0, w, lines.length * 16 + 10, 6); ctx.fill(); ctx.stroke();
+          lines.forEach((l, i) => { ctx.fillStyle = i === 0 ? '#f0d8ff' : i === 3 ? '#b9c4ff' : '#c9c9e0'; ctx.fillText(l, x0 + 8, y0 + 18 + i * 16); });
+        }
+        ctx.globalCompositeOperation = 'lighter';
+      }
+    }
+    ctx.restore();
+    // Луч захвата — от корабля к грузу, пока он в радиусе.
+    if (ship.amBeam) {
+      const a = toScreen(ship.x, ship.y), b = toScreen(ship.amBeam.x, ship.amBeam.y);
+      ctx.save(); ctx.strokeStyle = 'rgba(190,150,255,0.45)'; ctx.lineWidth = 2; ctx.setLineDash([2, 5]);
+      ctx.lineDashOffset = -simT * 30; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.restore();
+    }
+  }
+  function amAt(sx, sy) {
+    let best = null, bd = 16;
+    for (const a of amList()) { const s = toScreen(a.x, a.y), d = Math.hypot(s.x - sx, s.y - sy); if (d < bd) { bd = d; best = a; } }
+    return best;
+  }
+  // Захват: каждый кадр, пока у корабля есть цель-груз. Тянет только свой корабль — других на экране системы нет,
+  // но captureVel принимает список, и второй корабль просто добавится в pullers.
+  function amPickStep(dt) {
+    ship.amBeam = null;
+    const P = ship.amPick; if (!P) return;
+    if (P.tick !== amTick()) { ship.amPick = null; say('Груз рассеялся — такт сменился'); return; }
+    const a = amList().find(x => x.id === P.id);
+    if (!a) { ship.amPick = null; return; }
+    if (ship.state === 'landed' || ship.state === 'landing' || ship.state === 'warpout') return;
+    const me = World.active(), cap = captureOf(shipDesign(me));
+    if (!(cap.reach > 0)) { ship.amPick = null; say('Нет грузового отсека — захватывать нечем'); return; }
+    const d = Math.hypot(ship.x - a.x, ship.y - a.y);
+    if (d > CAPTURE.catchAU * AU) {
+      if (d >= cap.reach) return;
+      const v = captureVel(a, [{ x: ship.x, y: ship.y, reach: cap.reach, force: cap.force }]);
+      amMove[a.id] = { x: a.x + v.x * dt, y: a.y + v.y * dt };
+      ship.amBeam = amMove[a.id];
+      return;
+    }
+    const got = Ship.pickUp(me, { antimatter: a.left });
+    ship.amPick = null; amSel = null;
+    if (got.antimatter) { World.amTake(sys.gstar.id, P.tick, a.id, got.antimatter); say(`Антиматерия в трюме: +${got.antimatter}`); }
+    else say('Трюм полон — антиматерию некуда взять');
+    renderCard(true);
+  }
 
   // Масштабная сетка 100 × 100 (линии — drawGridLines в viewport.js). Подпись — в а. е.
   // и в световом времени: 1 а. е. ≈ 8,317 световой минуты.
@@ -1223,7 +1458,13 @@
     const L = 13 * scale;
     ctx.save();
     ctx.translate(s.x, s.y);
-    ctx.rotate(ship.heading);
+    // ВЫТЯГИВАНИЕ ОТ СКОРОСТИ: с 20 % c корпус тянется вдоль скорости и сужается, у 0,98 c — втрое длиннее.
+    // Тянется по СКОРОСТИ, а не по носу: при торможении нос развёрнут назад, а след скорости — нет.
+    const beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
+    if (beta > 0.2 && ['flying', 'warpout', 'coast', 'adrift'].includes(ship.state)) {
+      const e = Math.min(1, ((beta - 0.2) / 0.78) ** 2), va = Math.atan2(ship.vy, ship.vx);
+      ctx.rotate(va); ctx.scale(1 + 2 * e, 1 - 0.45 * e); ctx.rotate(ship.heading - va);
+    } else ctx.rotate(ship.heading);
     if (ship.thrust) {
       ctx.fillStyle = `rgba(255,${150 + Math.random() * 80 | 0},80,0.9)`;
       ctx.beginPath();
@@ -1233,6 +1474,10 @@
     // КОРПУС — ПО ПАЛУБАМ ИЗ КОНСТРУКТОРА (viewport.js drawShipBody): форма не выдумана, это те же
     // клетки сетки 5 × 7, что игрок занял в конструкторе. Треугольник остаётся запасным вариантом,
     // если дизайн почему-то не нашёлся.
+    shipBody(L);
+    ctx.restore();
+  }
+  function shipBody(L) {
     const design = typeof shipDesign === 'function' ? shipDesign(World.active()) : null;
     if (design && typeof drawShipBody === 'function') drawShipBody(ctx, design, L);
     else {
@@ -1242,6 +1487,98 @@
       ctx.beginPath();
       ctx.moveTo(L, 0); ctx.lineTo(-L * 0.7, -L * 0.6); ctx.lineTo(-L * 0.4, 0); ctx.lineTo(-L * 0.7, L * 0.6);
       ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  }
+
+  // ---------- Анимации скачка и телепорта ----------
+  const fxSmooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  function drawFx(f) {
+    let u = fxU(f);
+    if (f.delay) { const d = f.delay / f.T; if (u < d) return; u = (u - d) / (1 - d); }
+    const wx = f.follow ? ship.x : f.x, wy = f.follow ? ship.y : f.y, h = f.follow ? ship.heading : f.h;
+    const p = toScreen(wx, wy), L = 13;
+    if (f.kind === 'out' || f.kind === 'in') drawStreak(p, h, L, f.kind === 'out' ? u : 1 - u, f.kind === 'out' ? 1 : -1);
+    else drawTeleport(f, p, h, L, u);
+  }
+  // СКАЧОК: фаза А — корпус тянется вперёд в линию и сужается; фаза Б — линия срывается вперёд, хвост догоняет нос,
+  // и она гаснет. Выход из скачка — то же в обратную сторону (u идёт от 1 к 0), линия приходит СЗАДИ (dir = −1).
+  function drawStreak(p, h, L, u, dir) {
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(h);
+    if (u < 0.55) {
+      const e = (u / 0.55) ** 2;
+      ctx.save(); ctx.translate(dir * e * 3 * L, 0); ctx.scale(1 + 8 * e, Math.max(0.08, 1 - 0.9 * e)); shipBody(L); ctx.restore();
+      ctx.globalCompositeOperation = 'lighter';
+      const g = ctx.createLinearGradient(-6 * L * e, 0, 12 * L * e, 0);
+      g.addColorStop(0, 'rgba(120,170,255,0)'); g.addColorStop(0.6, `rgba(200,225,255,${0.8 * e})`); g.addColorStop(1, `rgba(255,255,255,${e})`);
+      ctx.strokeStyle = g; ctx.lineWidth = 1 + 2 * e;
+      ctx.beginPath(); ctx.moveTo(dir * (-L - 6 * L * e), 0); ctx.lineTo(dir * (L + 12 * L * e), 0); ctx.stroke();
+    } else {
+      const w = (u - 0.55) / 0.45;
+      const head = dir * (13 * L + w * 40 * L), tail = dir * (-7 * L + w * w * 53 * L);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = `rgba(225,240,255,${1 - w})`; ctx.lineWidth = 2.5 * (1 - w) + 0.4;
+      ctx.beginPath(); ctx.moveTo(tail, 0); ctx.lineTo(head, 0); ctx.stroke();
+      if (w < 0.35) {   // вспышка в точке срыва
+        const r = 10 + 30 * w, a = 1 - w / 0.35, gr = ctx.createRadialGradient(dir * 13 * L, 0, 0, dir * 13 * L, 0, r);
+        gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(1, 'rgba(120,170,255,0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(dir * 13 * L, 0, r, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+  // ТЕЛЕПОРТ: рябь пространства — кольца вокруг корабля с картинкой фона, сжатой и растянутой по волне (как линза
+  // чёрной дыры на карте галактики); корпус тает и рассыпается частицами, рябь стягивается в точку. Прибытие —
+  // наоборот: частицы сходятся, корпус проявляется.
+  const fxCanvas = document.createElement('canvas'), fxCtx = fxCanvas.getContext('2d');
+  function drawTeleport(f, p, h, L, u) {
+    const into = f.kind === 'tpin', v = into ? 1 - u : u;   // v: 0 — корабль цел, 1 — растворился
+    const env = fxSmooth(u / 0.25) * (1 - fxSmooth((u - 0.75) / 0.25));
+    const R = 90, D = cam.DPR;
+    // 1) рябь: снимок области под кораблём, кольцами с волной масштаба
+    if (env > 0.01) {
+      const S = Math.ceil(2 * R * D);
+      if (fxCanvas.width !== S) { fxCanvas.width = S; fxCanvas.height = S; }
+      fxCtx.clearRect(0, 0, S, S);
+      fxCtx.drawImage(cvs, (p.x - R) * D, (p.y - R) * D, S, S, 0, 0, S, S);
+      const N = 14, ph = performance.now() / 1000 * 9 * (into ? -1 : 1);
+      for (let i = N - 1; i >= 0; i--) {
+        const r0 = R * i / N, r1 = R * (i + 1) / N, rm = (r0 + r1) / 2;
+        const k = 1 + 0.12 * env * Math.sin(rm / R * 9 - ph) * (1 - rm / R);
+        ctx.save(); ctx.beginPath(); ctx.arc(p.x, p.y, r1, 0, Math.PI * 2); ctx.arc(p.x, p.y, r0, 0, Math.PI * 2, true); ctx.clip();
+        ctx.clearRect(p.x - r1, p.y - r1, 2 * r1, 2 * r1);
+        ctx.drawImage(fxCanvas, p.x - R * k, p.y - R * k, 2 * R * k, 2 * R * k);
+        ctx.restore();
+      }
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      for (let j = 0; j < 3; j++) {
+        const rr = ((performance.now() / 1000 * 0.9 + j / 3) % 1) * R, ra = rr / R;
+        ctx.strokeStyle = `rgba(170,140,255,${0.55 * env * (into ? ra : 1 - ra)})`; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(p.x, p.y, into ? R - rr : rr, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // 2) корпус тает (и дрожит), 3) частицы разлетаются с завихрением
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(h);
+    const body = 1 - fxSmooth((v - 0.1) / 0.5);
+    if (body > 0.01) {
+      ctx.save(); ctx.globalAlpha = body;
+      const j = (1 - body) * 2.5; ctx.translate((Math.random() - 0.5) * j, (Math.random() - 0.5) * j);
+      ctx.scale(1, 1 - 0.3 * (1 - body)); shipBody(L); ctx.restore();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    for (const q of f.parts) {
+      const w = (v - q.d) / 0.45; if (w <= 0 || w >= 1) continue;
+      const dist = w * q.sp * 2.2 * L, ang = Math.atan2(q.y, q.x) + q.sw * w;
+      const x = q.x * L + Math.cos(ang) * dist, y = q.y * L + Math.sin(ang) * dist;
+      ctx.fillStyle = `rgba(${190 + 60 * (1 - w) | 0},${200 + 40 * (1 - w) | 0},255,${(1 - w) * 0.9})`;
+      ctx.beginPath(); ctx.arc(x, y, 1.6 * (1 - w) + 0.4, 0, Math.PI * 2); ctx.fill();
+    }
+    // 4) стягивание в точку в конце ухода (в начале прибытия — раскрытие из точки)
+    const pinch = into ? 1 - fxSmooth(u / 0.3) : fxSmooth((u - 0.7) / 0.2) * (1 - fxSmooth((u - 0.9) / 0.1));
+    if (pinch > 0.01) {
+      const r = 4 + 14 * pinch, g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+      g.addColorStop(0, `rgba(255,255,255,${pinch})`); g.addColorStop(1, 'rgba(160,120,255,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
     }
     ctx.restore();
   }
@@ -1330,7 +1667,64 @@
       take(e.star, e.planet, e.col);
       for (const k in (e.col && e.col.npcSubs) || {}) { const [st, pl] = k.split(':').map(Number); take(st, pl, e.col.npcSubs[k]); }
     }
+    for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) if (t.station) take(t.station.star, t.station.planet, t.station);
     return out;
+  }
+  // ---------- КОРАБЛИ NPC (2026-12-13, слово пользователя: «корабли и станции NPC не рисуются на картах — это первым делом») ----
+  // Где корабль — Npc.shipsView (флоты колоний через Routes.where, торговцы — по их работе). Стоит — у своего тела (на кольце
+  // вокруг него, разнесены по номеру); летит в системе — по прямой между телами по доле времени; межзвёздный — первая
+  // половина времени уходит от тела к краю системы в сторону цели, вторая — от края к телу назначения. Цвет: колонии NPC —
+  // красноватые, торговцы — жёлтые. Рисунок только показывает: расчёты полёта остаются у Routes и Npc.
+  let npcDrawn = [], npcView = [], npcViewAt = 0;
+  const npcShipAt = (sx, sy) => { let best = null; for (const n of npcDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < 12 && (!best || d < best.d)) best = { d, v: n.v }; } return best; };
+  function npcBodyPos(planet) {
+    const b = planet != null ? sysBody(sys, planet) : null;
+    return b ? { p: planetPos(b, simT), r: b.orbitR || b.r * 1.35 } : { p: { x: 0, y: 0 }, r: sys.star.r * 3 };
+  }
+  function npcEdge(fromStar, toStar) {
+    const g = World.galaxy().stars, a = g[fromStar], b = g[toStar];
+    let dx = b.x - a.x, dy = b.y - a.y; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    return { x: dx * SYSTEM_RADIUS, y: dy * SYSTEM_RADIUS };
+  }
+  function drawNpcShips() {
+    if (typeof Npc === 'undefined' || !Npc.shipsView) return;
+    const now = Date.now();
+    if (now - npcViewAt > 1000) { npcViewAt = now; try { npcView = Npc.shipsView(now); } catch (_) { npcView = []; } }
+    const here = sys.gstar.id; npcDrawn = [];
+    let i = 0;
+    for (const v of npcView) {
+      const a = v.at; let w = null, h = 0, L = 7;
+      if (a.fly) {
+        const f = a.from, t = a.to;
+        if (f.star === here && t.star === here) {
+          const p0 = npcBodyPos(f.planet).p, p1 = npcBodyPos(t.planet).p;
+          w = { x: p0.x + (p1.x - p0.x) * a.k, y: p0.y + (p1.y - p0.y) * a.k }; h = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+        } else if (f.star === here && a.k < 0.5) {
+          const p0 = npcBodyPos(f.planet).p, e = npcEdge(here, t.star), u = a.k * 2;
+          w = { x: p0.x + (e.x - p0.x) * u, y: p0.y + (e.y - p0.y) * u }; h = Math.atan2(e.y - p0.y, e.x - p0.x);
+        } else if (t.star === here && a.k >= 0.5) {
+          const p1 = npcBodyPos(t.planet).p, e = npcEdge(here, f.star), u = (a.k - 0.5) * 2;
+          w = { x: e.x + (p1.x - e.x) * u, y: e.y + (p1.y - e.y) * u }; h = Math.atan2(p1.y - e.y, p1.x - e.x);
+        }
+      } else if (a.star === here) {
+        const B = npcBodyPos(a.planet), ang = (v.ship.id * 2.399) % (Math.PI * 2) + simT * (a.landed ? 0 : 0.15);
+        const rr = B.r * (a.landed ? 0.6 : 1.25);
+        w = { x: B.p.x + Math.cos(ang) * rr, y: B.p.y + Math.sin(ang) * rr }; h = ang + Math.PI / 2;
+        if (a.landed) L = 6;
+      }
+      i++;
+      if (!w) continue;
+      const s = toScreen(w.x, w.y);
+      if (s.x < -20 || s.y < -20 || s.x > cam.W + 20 || s.y > cam.H + 20) continue;
+      const trader = v.kind === 'trader';
+      ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(h);
+      const style = trader ? { fill: '#fff0b8', stroke: '#e0a92a', line: 1 } : { fill: '#ffd0c8', stroke: '#e0584a', line: 1 };
+      const d = typeof shipDesign === 'function' ? shipDesign(v.ship) : null;
+      if (d && typeof drawShipBody === 'function') drawShipBody(ctx, d, L, style);
+      else { ctx.fillStyle = style.fill; ctx.beginPath(); ctx.moveTo(L, 0); ctx.lineTo(-L * 0.7, -L * 0.6); ctx.lineTo(-L * 0.7, L * 0.6); ctx.fill(); }
+      ctx.restore();
+      npcDrawn.push({ x: s.x, y: s.y, v });
+    }
   }
   function drawStations(c) {
     const list = stationsHere(); if (!list.length) return;
@@ -1386,7 +1780,7 @@
       ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(s.x, s.y, R * 0.36, 0, Math.PI * 2); ctx.fill();
       // Маячок: мигает раз в секунду.
       if (Math.floor(Date.now() / 600) % 2 === 0) {
-        ctx.fillStyle = col && col.npc ? '#ff6a5a' : '#6dff9a';
+        ctx.fillStyle = col && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
         ctx.beginPath(); ctx.arc(s.x, s.y - R * 0.36 - 2, Math.max(1.2, R * 0.08), 0, Math.PI * 2); ctx.fill();
       }
       if (b === selected) { ctx.strokeStyle = '#7fb6ff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2.2 + 4, 0, Math.PI * 2); ctx.stroke(); }
@@ -1470,7 +1864,19 @@
   // будет показывать сумму ресурсов того или иного типа»).
   let hoverKey = null;
   function hoverPlanet(sx, sy) {
-    const tip = $('tip'), p = planetAt(sx, sy);
+    const tip = $('tip'), n = npcShipAt(sx, sy);
+    if (n) {
+      hoverKey = null;
+      const d = n.v.ship.design || 'корабль', job = n.v.job;
+      const what = n.v.kind === 'trader' ? (job ? ({ fly: 'летит', mine: 'копает', idle: 'стоит' }[job.kind] || job.kind) + (job.why ? ' — ' + job.why : '') : '—')
+        : (typeof Routes !== 'undefined' && Routes.status ? Routes.status(n.v.ship, Date.now()) : '');
+      tip.innerHTML = `<b>${d}</b><div class="note">${n.v.kind === 'trader' ? 'Торговец NPC' : 'Корабль NPC'} · ${n.v.owner}</div><div>${what}</div>`;
+      tip.hidden = false;
+      tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
+      tip.style.top = Math.min(sy + 16, cam.H - tip.offsetHeight - 8) + 'px';
+      return;
+    }
+    const p = planetAt(sx, sy);
     if (!p) { tip.hidden = true; hoverKey = null; return; }
     if (hoverKey !== p) {
       hoverKey = p;
@@ -1484,6 +1890,15 @@
   }
 
   function handleTap(sx, sy) {
+    const am = amAt(sx, sy);
+    if (am) {
+      selected = null;
+      if (!amSel || amSel.id !== am.id || amSel.tick !== amTick()) amSel = { tick: amTick(), id: am.id };   // 1-й щелчок — карточка
+      else { ship.amPick = { tick: amTick(), id: am.id }; orderFlyTo({ x: am.x, y: am.y }); }       // 2-й — подобрать
+      renderCard(true);
+      return;
+    }
+    amSel = null;
     const best = planetAt(sx, sy);
     if (best) {
       // Только выбор: как лететь — кнопками «Экономно»/«Быстро» в карточке (пользователь).
@@ -1721,11 +2136,85 @@
 
   // ---------- Цикл ----------
   let last = performance.now(), hudTimer = 0;
+  // ---------- SOS, РЕМОНТНИКИ, ТРОС (слово пользователя 2026-12-13) ----------
+  // Свои корабли в этой системе: где стоят (планета или точка в космосе — ship.sx/sy, её пишет экран, пока корабль активный),
+  // в беде ли. Активный ремонтник рядом (RESCUE_R) может переложить пищу из трюма в их ЖО или взять корабль на трос.
+  const RESCUE_R = 2 * AU;   // «рядом» — допущение
+  const fleetPos = f => f.planet != null ? (b => b ? planetPos(b, simT) : null)(sysBody(sys, f.planet))
+    : f.sx != null ? { x: f.sx, y: f.sy } : null;
+  const fleetHere = () => { const a = World.active(); return World.fleet().filter(f => f !== a && f.star === sys.gstar.id && !f.route); };
+  let rescueT = 0, rescueKey = '';
+  function rescueStep(dt) {
+    const a = World.active(); if (!a) return;
+    a.sx = ship.x; a.sy = ship.y;
+    if ((rescueT += dt) < 0.5) return;
+    rescueT = 0;
+    if (a.tow) { World.towSync(); }
+    const tbl = typeof partsTable === 'function' ? partsTable() : null;
+    const rep = Ship.hasRepair(a), list = fleetHere().map(f => {
+      const p = fleetPos(f), d = p ? Math.hypot(p.x - ship.x, p.y - ship.y) : Infinity;
+      return { f, d, near: a.tow === f.id || d <= RESCUE_R || (f.planet != null && f.planet === a.planet) };
+    }).filter(x => Ship.sosOf(x.f) || x.f.dead || (rep && x.near) || a.tow === x.f.id);
+    let box = $('rescue');
+    if (!list.length) { if (box) box.hidden = true; rescueKey = ''; return; }
+    if (!box) {
+      box = document.createElement('div'); box.id = 'rescue';
+      box.style.cssText = 'position:fixed;left:12px;bottom:64px;z-index:20;max-width:340px;padding:8px 10px;border-radius:8px;background:rgba(10,14,24,.9);border:1px solid rgba(255,255,255,.15);font-size:13px;line-height:1.4';
+      document.body.appendChild(box);
+      box.addEventListener('click', e => {
+        const b = e.target.closest('button[data-r]'); if (!b) return;
+        const f = World.fleet().find(x => x.id === +b.dataset.id), me = World.active(), tb = typeof partsTable === 'function' ? partsTable() : null;
+        if (!f || !tb) return;
+        let r = null;
+        if (b.dataset.r === 'give') r = Ship.lifeGive(tb, me, f);
+        if (b.dataset.r === 'tow') { r = Ship.towAttach(tb, me, f); World.towSync(); }
+        if (b.dataset.r === 'untow') { Ship.towDetach(me, f); f.sx = ship.x; f.sy = ship.y; r = { ok: true }; }
+        if (b.dataset.r === 'go') { const p = fleetPos(f); if (p) orderFlyTo({ x: p.x, y: p.y }); return; }
+        if (r && r.err) say(r.err); else if (r && r.got) say('Передано пищи: ' + Math.round(r.got));
+        Object.assign(ship, (({ x, y, vx, vy }) => ({ x, y, vx, vy }))(ship), { accel: shipFromDesign().accel, stats: shipFromDesign().stats });
+        World.save(); rescueKey = '';
+      });
+    }
+    const key = list.map(x => [x.f.id, x.near, Ship.sosOf(x.f), Math.round(x.f.food || 0), a.tow, Math.round(x.d / AU)].join(':')).join('|') + rep + ((a.cargo || {}).food || 0);
+    if (key === rescueKey && !box.hidden) return;
+    rescueKey = key; box.hidden = false;
+    box.innerHTML = list.map(({ f, d, near }) => {
+      const st = f.dead ? 'экипаж погиб' : Ship.sosOf(f) ? '<b style="color:#ff6a5a">SOS</b> — нет жизнеобеспечения' : 'ЖО ' + Math.round(Ship.lifeShare(tbl, f, Ship.stats(tbl, f)) * 100) + ' %';
+      const where = a.tow === f.id ? 'на тросе' : isFinite(d) ? (d / AU).toFixed(1).replace('.', ',') + ' а. е.' : 'место неизвестно';
+      const btn = (r, t, off) => `<button data-r="${r}" data-id="${f.id}" ${off ? 'disabled' : ''}>${t}</button> `;
+      const acts = !rep ? (near ? '' : btn('go', 'Лететь')) + '<span class="note">Помочь может корабль с ремонтным модулем</span>'
+        : !near ? btn('go', 'Лететь')
+        : (f.dead ? '' : btn('give', 'Передать пищу в ЖО', !((a.cargo || {}).food > 0))) + (a.tow === f.id ? btn('untow', 'Отцепить') : btn('tow', 'Взять на трос', !!a.tow));
+      return `<div style="margin:2px 0">${shipName(f)} · ${st} · ${where}<br>${acts}</div>`;
+    }).join('');
+  }
+  // Метки своих кораблей в беде и трос до буксира.
+  function drawRescue() {
+    const a = World.active(); if (!a) return;
+    const blink = 0.5 + 0.5 * Math.sin(performance.now() / 250);
+    for (const f of fleetHere()) {
+      const p = fleetPos(f); if (!p) continue;
+      const s = toScreen(p.x, p.y);
+      if (a.tow === f.id) {
+        const m = toScreen(ship.x, ship.y);
+        ctx.save(); ctx.strokeStyle = 'rgba(200,220,255,.6)'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(s.x + 14, s.y); ctx.stroke(); ctx.restore();
+        continue;
+      }
+      if (!Ship.sosOf(f) && !f.dead) continue;
+      ctx.save();
+      ctx.strokeStyle = f.dead ? 'rgba(160,160,160,.8)' : `rgba(255,90,70,${0.4 + 0.6 * blink})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(s.x, s.y, 8 + 4 * blink, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle; ctx.font = '11px sans-serif'; ctx.fillText(f.dead ? 'погиб' : 'SOS', s.x + 12, s.y - 8);
+      ctx.restore();
+    }
+  }
   function frame(now) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     simT += dt;
     updateShip(dt);
+    rescueStep(dt);
+    amPickStep(dt);
     if (cam.follow) {
       const k = Math.min(1, dt * 4);
       cam.x += (ship.x - cam.x) * k; cam.y += (ship.y - cam.y) * k;
@@ -1754,6 +2243,17 @@
     // __dbg().hit() — имитировать попадание по кораблю: боя в игре ещё нет, а запрет посадки и ухода
     // из системы (5 с, ТЗ §5.5) проверить надо.
     hit: () => { takeHit(); return { hitT: ship.hitT, left: Combat.lockLeft(ship, simT) }; },
+    // __dbg().fx('jump' | 'tp') — показать анимацию на месте корабля: уход и через паузу выход. Механики телепорта ещё
+    // нет (формула ждёт слова пользователя), поэтому смотреть его можно только так.
+    fx: kind => {
+      const a = kind === 'tp' ? 'tpout' : 'out', b = kind === 'tp' ? 'tpin' : 'in';
+      addFx(a, ship.x, ship.y, ship.heading, { veil: true });
+      veilUntil = performance.now() + FX_T[a] * 1000 + 650;
+      setTimeout(() => addFx(b, ship.x, ship.y, ship.heading, { follow: true, veil: true }), FX_T[a] * 1000 + 600);
+      return { out: FX_T[a], in: FX_T[b] };
+    },
+    // __dbg().am() — сгустки антиматерии этого такта; am(id) — щёлкнуть по сгустку дважды (подобрать).
+    am: id => { if (id == null) return amList(); const a = amList().find(x => x.id === id); if (!a) return null; amSel = { tick: amTick(), id }; ship.amPick = { tick: amTick(), id }; orderFlyTo({ x: a.x, y: a.y }, 'fast'); return a; },
     lock: () => Combat.lockLeft(ship, simT) });
 
   loadSystem(World.currentStar());
@@ -1774,7 +2274,7 @@
     if (warp !== null || q.has('jumpin')) {
       q.delete('warp'); q.delete('dest'); q.delete('jumpin'); q.delete('wmode');
       history.replaceState(null, '', location.pathname + '?' + q); // перезагрузка не повторяет
-      if (warp !== null) startWarp(+warp, dest !== null ? +dest : null, wmode);
+      if (warp !== null) (wmode === 'tp' ? startTeleport : startWarp)(+warp, dest !== null ? +dest : null, wmode);
       else { const a = World.takeArrival(); if (a) { screenFade(1, 0); screenFade(0, 600); jumpIn(a); } }
     }
   }

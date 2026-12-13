@@ -99,12 +99,25 @@ const World = (() => {
   //   pax    — пассажиры (колонисты, армия) сверх экипажа: каждый ест пищу как колонист;
   //   mine   — гекс, который корабль добывает: {q, r, since} (мс);
   //   seen   — какие оповещения игрок уже видел.
+  // СТАРТ ТОРГОВЦЕМ (решение пользователя 2026-12-13, План «Старт торговцем», этап 2): НОВАЯ игра начинается на орбите
+  // планеты, где рождается первая колония NPC (та же стартовая звезда и планета, что раньше были у игрока), на корабле
+  // PLAYER_START_DESIGN, без своей колонии. Признак state.trader — у старых сохранений его нет, у них всё по-прежнему
+  // (стартовая колония игрока, Ship.ensureStartColony).
+  const PLAYER_START_CRYPTO = 1000;
   function initFleet() {
+    const fresh = !(state.star >= 0) && !state.ship;
     if (!(state.star >= 0)) state.star = startStarId();
+    if (fresh && typeof PLAYER_START_DESIGN === 'string') {
+      state.trader = true;
+      // КОШЕЛЁК БЕЗ КОЛОНИИ (этап 4, слово пользователя 2026-12-13: «стартовый баланс пока 1000 кредитов сделаем игроку»;
+      // кредит = крипта, единица одна). Первая колония игрока стартового капитала COL.CRYPTO_START уже не получает —
+      // кошелёк заведён (Colony.purseFunded).
+      state.crypto = PLAYER_START_CRYPTO;
+    }
     state.fleet = [{
-      id: 1, design: state.design || (typeof START_DESIGN === 'string' ? START_DESIGN : null),
+      id: 1, design: state.design || (state.trader ? PLAYER_START_DESIGN : typeof START_DESIGN === 'string' ? START_DESIGN : null),
       star: state.star, planet: state.ship ? state.ship.planet : startPlanetIndex(state.star),
-      landed: state.ship ? !!state.ship.landed : true,
+      landed: state.ship ? !!state.ship.landed : !state.trader,   // торговец — на орбите колонии NPC
       fuel: typeof state.fuel === 'number' ? state.fuel : 1,
       cargo: {}, food: null, pax: 0, mine: null, seen: {},
     }];
@@ -169,8 +182,18 @@ const World = (() => {
     return state.star;
   }
   function setCurrent(id) {
+    // Флот — ДО сравнения: на новой игре fleet() сам ставит state.star и корабль на стартовую планету. Раньше сравнение шло
+    // первым, initFleet срабатывал внутри ветки, и только что поставленный корабль тут же терял планету (найдено 2026-12-13).
+    fleet();
     if (state.star !== id) { state.ship = null; const a = active(); a.planet = null; a.landed = false; a.mine = null; }
-    state.star = id; active().star = id; save();
+    state.star = id; active().star = id; towSync(); save();
+  }
+  // БУКСИР (ремонтник тащит корабль, слово пользователя 2026-12-13): корабль на тросе всегда там же, где тягач.
+  function towSync() {
+    const a = active(); if (!a || !a.tow) return;
+    const t = fleet().find(s => s.id === a.tow);
+    if (!t) { a.tow = null; a.towT = 0; return; }
+    t.star = a.star; t.planet = a.planet; t.landed = a.landed; t.sx = a.sx; t.sy = a.sy;
   }
   // Где корабль внутри системы текущей звезды: номер планеты и сел ли он на неё.
   function setShip(planet, landed) {
@@ -178,7 +201,7 @@ const World = (() => {
     const a = active();
     a.planet = planet == null ? null : planet; a.landed = !!landed;
     if (!landed) a.mine = null; // взлетел — добыча прекращается
-    save();
+    towSync(); save();
   }
   // Корабль игрока — имя дизайна из конструктора (ships.js). Топливо — ДОЛЯ полного запаса энергии
   // (0…1): бак в штуках и заряд аккумуляторов живут у корабля (ship.tank/ship.charge, ships.js
@@ -229,6 +252,14 @@ const World = (() => {
     colonies()[colKey(star, planet)] = typeof Colony !== 'undefined' && Colony.wallet ? Colony.wallet(col) : col;
     save();
   }
+  // ---------- ТОРГОВЦЫ NPC (ТЗ §8.38) ----------
+  // Отдельные хозяева со своим кошельком: { id, colStar, crypto, ship, mem, born }. Список, не карта: торговец не привязан
+  // к планете. Логика — js/npc.js (Trader).
+  const traders = () => (state.traders = state.traders || []);
+  const traderList = () => traders();
+  function putTrader(t) { traders().push(t); save(); }
+  function dropTrader(id) { state.traders = traders().filter(t => t.id !== id); save(); }
+
   // ---------- КОЛОНИИ NPC (ТЗ §8.32) ----------
   // Лежат ОТДЕЛЬНО от колоний игрока: у них свой кошелёк (у игрока он общий на все его колонии,
   // §8.31), их не видит панель колонии и не трогают авторейсы. Ключ тот же — звезда и планета.
@@ -247,12 +278,45 @@ const World = (() => {
     });
   }
 
+  // ВЛАДЕЛЕЦ ПЛАНЕТЫ (решение пользователя 2026-12-13: «игрок и другие NPC пока не могут вести добычу и строительство на
+  // планетах, принадлежащих другому игроку — есть его постройки»). Владеет тот, чьи ЖИВЫЕ постройки стоят на теле: 'player' —
+  // колонии и вахты игрока, 'npc:<звезда колонии>' — колония NPC и её вахты (col.npcSubs). Нет построек — ничья.
+  // Карта пересобирается не чаще раза в 2 с (зовут на каждый съём). Проверки — Colony.foreign (colony.js).
+  let ownMap = null, ownAt = 0;
+  function planetOwner(star, planet) {
+    const now = Date.now();
+    if (!ownMap || now - ownAt > 2000) {
+      ownMap = {}; ownAt = now;
+      const built = c => c && Array.isArray(c.buildings) && c.buildings.some(b => !b.dead);
+      for (const e of colonyList()) if (built(e.col)) ownMap[e.star + ':' + e.planet] = 'player';
+      for (const e of npcList()) {
+        const who = 'npc:' + e.star;
+        if (built(e.col)) ownMap[e.star + ':' + e.planet] = who;
+        for (const k in (e.col && e.col.npcSubs) || {}) if (built(e.col.npcSubs[k])) ownMap[k] = who;
+      }
+      for (const t of traders()) if (t.station && built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = 'trader:' + t.id;
+    }
+    return ownMap[star + ':' + planet] || null;
+  }
+
   // Журнал снятых гексов текущего такта (js/colony.js, Ship.harvest): только снятые, сбрасывается
   // каждые 10 минут.
   const hexLog = () => (state.hexLog = state.hexLog || { t: -1, taken: {} });
+  // Подобранная антиматерия (ТЗ §5.2): { 'звезда:такт': { номер сгустка: взято штук } }. Хранится только текущий
+  // такт — сгустки живут один такт, старое чистится при каждой записи.
+  function amTaken(star, tick) { const m = state.amTaken || {}; return m[star + ':' + tick] || {}; }
+  function amTake(star, tick, id, q) {
+    const key = star + ':' + tick, m = state.amTaken = state.amTaken || {};
+    for (const k in m) if (+k.split(':')[1] < tick) delete m[k];
+    const e = m[key] = m[key] || {}; e[id] = (e[id] || 0) + q; save();
+  }
 
   return {
-    hexLog,
+    // ОБЩИЙ КОШЕЛЁК ИГРОКА (ТЗ §8.31) — в хранилище (state.crypto), а не только в колониях: у торговца колоний нет.
+    // Старые сохранения без state.crypto: undefined → кошелёк заводит первая колония (Colony.wallet), как раньше.
+    get crypto() { return state.crypto; },
+    set crypto(v) { state.crypto = v; },
+    hexLog, amTaken, amTake, planetOwner, towSync, isTrader: () => { fleet(); return !!state.trader; },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
     hitAt, setHitAt, hitLeft,
     ship: () => state.ship || null,
@@ -260,7 +324,7 @@ const World = (() => {
     currentStar: () => galaxy().stars[currentStarId()],
     fleet, active, addShip, setActive, activeId: () => active().id,
     startStarId, startPlanetIndex,   // где игрок начал: там его стартовая колония
-    colony, putColony, colonyList, npcList, putNpc, dropNpc, save,
+    colony, putColony, colonyList, npcList, putNpc, dropNpc, save, traderList, putTrader, dropTrader,
     galaxyUrl: () => `index.html?g=${seed}`,
     systemUrl: id => `system.html?g=${seed}&star=${id}`,
     planetUrl: (id, p) => `planet.html?g=${seed}&star=${id}&p=${p}`,

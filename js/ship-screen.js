@@ -79,9 +79,10 @@
   // всего корабля (роль 'dur'): второго расчёта прочности не заводим.
   // В ВЫСТРЕЛАХ она и задана, поэтому рядом показываем, сколько попаданий палуба держит, — делим
   // на урон кинетического орудия того же уровня (`damageTotal`, правило боя из components.js).
-  // ПОВРЕЖДЕНИЙ В ИГРЕ ПОКА НЕТ (боя нет, План §0г), поэтому полоска показывает не «сколько
-  // осталось», а насколько палуба крепка ОТНОСИТЕЛЬНО самой крепкой палубы этого корабля —
-  // так сразу видно слабое место. Появится урон — та же полоска покажет остаток.
+  // ПОЛОСКА — ОСТАТОК ПРОЧНОСТИ (замечание пользователя 2026-12-13: «почему прочность отображается не полная, если все
+  // палубы целые»). Прежде полоска показывала крепость палубы относительно самой крепкой на корабле, и целые палубы
+  // выглядели побитыми. Теперь: целая — полная. Урона в игре пока нет (боя нет, План §0г): повреждение палубы будет
+  // лежать в ship.deckDmg['ряд:столбец'], пока его никто не пишет. Сравнение с самой крепкой палубой — в подсказке.
   const deckDur = mods => mods.reduce((s, x) =>
     s + (SHIP_PART[modKey(x)] ? partDurability(modKey(x), modTier(x)) : 0), 0);
   // Самый частый уровень модулей палубы — по нему и считаем попадания: палуба из модулей 2 уровня
@@ -97,8 +98,7 @@
     const t = deckTier(mods), d = typeof damageTotal === 'function' ? damageTotal(tbl, 'gun_kinetic', t) : 0;
     return d > 0 ? Math.ceil(deckDur(mods) / d) : 0;
   };
-  // Цвет — ДОПУЩЕНИЕ (в таблицах пользователя шкалы цвета нет): треть и две трети от самой крепкой
-  // палубы корабля. Пороги те же, что у прочих полосок игры: слабое красным, среднее жёлтым.
+  // Цвет — ДОПУЩЕНИЕ (в таблицах пользователя шкалы цвета нет): треть и две трети остатка прочности. Пороги те же, что у прочих полосок игры: слабое красным, среднее жёлтым.
   const durTone = share => share < 1 / 3 ? 'bad' : share < 2 / 3 ? 'warn' : 'ok';
 
   // ---------- схема носом вверх ----------
@@ -120,9 +120,11 @@
       const dk = deckAt(d, r, c), sec = deckSector(r, c), key = r + ':' + c;
       if (!dk) { html += '<button class="cell void" disabled></button>'; continue; }
       const mods = ownDeck(r, c), u = deckUse(r, c, mods);
-      const dur = deckDur(mods), share = dur / best, hits = deckHits(mods);
+      const dur = deckDur(mods), rel = dur / best, hits = deckHits(mods);
+      const dmg = Math.min(dur, ((ship.deckDmg || {})[key]) || 0), share = dur > 0 ? (dur - dmg) / dur : 1;
       html += `<button class="cell built${sec === CITADEL_SECTOR ? ' citadel' : ''}${key === selDeck ? ' sel' : ''}"` +
-        ` data-r="${r}" data-c="${c}" title="${esc(SECTOR_NAMES[sec])} · прочность ${n0(dur)}` +
+        ` data-r="${r}" data-c="${c}" title="${esc(SECTOR_NAMES[sec])} · прочность ${n0(dur - dmg)} из ${n0(dur)}` +
+        ` (${Math.round(rel * 100)} % от самой крепкой палубы)` +
         (hits ? ` · держит ${hits} попад. кинетики ${deckTier(mods)} ур.` : '') +
         ` · слотов ${u.used} из ${u.cap}">` +
         `${sec === CITADEL_SECTOR ? 'Ц' : sec}<i>${u.used}/${u.cap}</i>` +
@@ -226,6 +228,8 @@
       ['Прочность модулей', n0(st.durability || 0)],
       ['Энергия', n0(st.energyGen || 0) + ' / с · запас ' + n0(st.energyStore || 0)],
       ['grp', 'Трюм'],
+      // Кошелёк игрока общий (ТЗ §8.31) и живёт без колонии (старт торговцем, 2026-12-13) — видно здесь.
+      ['Баланс игрока', n0(Math.round(World.crypto || 0)) + ' крипты'],
       ['Занято', n0(Ship.cargoUsed(ship)) + ' / ' + n0(st.capacity)],
       ['Груз', n0(Ship.cargoMass(ship)) + ' т · разгон × ' + n2(Ship.cargoK(tbl, ship, st))],
       ['grp', 'Экипаж'],
@@ -297,8 +301,66 @@
     $('sh-hold').innerHTML = html;
   }
 
+  // Колония NPC там, где корабль СЕЛ, — с ней можно торговать (План «Старт торговцем», этап 5; Colony.trade).
+  const npcHere = () => (ship && ship.landed && ship.planet != null)
+    ? (World.npcList().find(e => e.star === ship.star && e.planet === ship.planet) || {}).col || null : null;
+  function renderTrade(nc) {
+    const gs = World.galaxy().stars[nc.star];
+    const st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st), Q = Colony.tradeQuote(nc, surfOf()) || [];
+    const wallet = World.crypto || 0;
+    let html = `<div class="sub">Биржа колонии ${esc(gs ? gs.name : 'NPC')} · деньги колонии ${n0(nc.crypto || 0)} · ваши ${n0(wallet)}</div>` +
+      '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи.</div>';
+    html += '<div class="list">' + Q.map(q => {
+      const have = (ship.cargo || {})[q.key] || 0;
+      const nSell = Math.min(have, q.buyQty), nBuy = Math.min(q.sellQty, Math.floor(free), Math.floor(wallet / Math.max(1e-9, q.ask)));
+      const what = (q.buyQty > 0 ? 'берёт ' + n0(q.buyQty) + ' по ' + n0(Math.round(q.bid)) : 'не берёт') + ' · ' +
+        (q.sellQty > 0 ? 'даёт ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : 'не даёт');
+      return `<div class="tr${q.buyQty > 0 || q.sellQty > 0 ? '' : ' zero'}"><span>${esc(resName(q.key))}<i> ${what}</i></span>` +
+        `<b>${n0(have)}</b><input type="number" min="0" step="1" value="${Math.max(0, Math.floor(nSell || nBuy))}" data-q="trade:${esc(q.key)}">` +
+        `<button data-tsell="${esc(q.key)}" ${nSell > 0 ? '' : 'disabled'}>Продать</button>` +
+        `<button data-tbuy="${esc(q.key)}" ${nBuy > 0 ? '' : 'disabled'}>Купить</button></div>`;
+    }).join('');
+    html += '</div>' + rentHtml(nc) + '<div class="list">';
+    // КОЛОНИСТЫ (Colony.paxQuote = popPrice: безработные сверх запаса, цена замены жителя) — в колониальный модуль
+    const P = Colony.paxQuote(nc, surfOf());
+    if (P) {
+      const room = Math.max(0, paxCap(shipDesign(ship)) - (ship.pax || 0)), nP = Math.min(P.qty, room, Math.floor(wallet / Math.max(1e-9, P.ask)));
+      html += `<div class="tr${P.qty > 0 ? '' : ' zero'}"><span>Колонисты<i> ${P.qty > 0 ? 'даёт ' + n0(P.qty) + ' по ' + n0(Math.round(P.ask)) : 'безработных нет'} · мест на борту ${n0(room)}</i></span>` +
+        `<b>${n0(ship.pax || 0)}</b><input type="number" min="0" step="1" value="${Math.max(0, nP)}" data-q="trade:pax">` +
+        `<button disabled>Продать</button><button data-tbuy="pax" ${nP > 0 ? '' : 'disabled'}>Купить</button></div>`;
+    }
+    html += '</div>';
+    $('sh-store').innerHTML = html;
+  }
+  // АРЕНДА СКЛАДА И ЗАКАЗ ПРОИЗВОДСТВА у колонии NPC (Colony.rentPut/rentTake/jobQuote/jobPlace; своих расчётов нет)
+  function rentHtml(nc) {
+    const H = (nc.held || {}).player, J = Colony.jobQuote(nc, surfOf());
+    let h = `<div class="sub">Склад колонии внаём · ${Math.round(Colony.RENT.DAY * 100)} % ценности добра в сутки, платится при выдаче</div><div class="list">`;
+    const goods = H ? Object.keys(H.goods).filter(k => H.goods[k] >= 1) : [];
+    h += goods.length ? goods.map(k => `<div class="tr"><span>${esc(resName(k))}</span><b>${n0(H.goods[k])}</b>` +
+        `<input type="number" min="0" step="1" value="${Math.floor(H.goods[k])}" data-q="rent:${esc(k)}"><button data-rtake="${esc(k)}">Забрать</button></div>`).join('') +
+      `<div class="note">Долг за хранение: ${n0(Math.ceil(H.debt || 0))} крипты</div>`
+      : '<div class="note">Вашего добра здесь нет.</div>';
+    const cargo = Object.keys(ship.cargo || {}).filter(k => ship.cargo[k] >= 1);
+    if (cargo.length) h += `<div class="tr"><span>Сдать из трюма</span><select id="rent-key">${cargo.map(k => `<option value="${esc(k)}">${esc(resName(k))} · ${n0(ship.cargo[k])}</option>`).join('')}</select>` +
+      `<input type="number" min="0" step="1" value="0" id="rent-n"><button data-rput="1">На склад</button></div>`;
+    h += '</div>';
+    if (J) {
+      h += `<div class="sub">Заказ производству · ${J.lvl ? 'уровень ' + J.lvl + ', свободно ' + n0(J.freePerDay) + ' шт. в сутки' : 'производства нет'}` +
+        ` · работа ${Math.round(Colony.RENT.JOB * 100)} % цены компонента, сырьё по рецепту — из трюма, готовое — на склад внаём</div>`;
+      if (J.lvl && J.freePerDay > 0) {
+        const opts = [];
+        for (const c of COMPONENTS) for (let t = 1; t <= J.lvl; t++) opts.push(`<option value="${c.key}:${t}">${esc(Colony.compName(c.key, t) || c.key + t)} · ${n0(Math.round(J.fee(c.key, t)))} за шт.</option>`);
+        h += `<div class="list"><div class="tr"><span>Компонент</span><select id="job-key">${opts.join('')}</select>` +
+          `<input type="number" min="0" step="1" value="100" id="job-n"><button data-job="1">Заказать</button></div></div>`;
+      }
+    }
+    return h;
+  }
   function renderStore() {
     if (!col) {
+      const nc = npcHere();
+      if (nc) return renderTrade(nc);
       $('sh-store').innerHTML = '<div class="note">Корабль не на планете с колонией — склада рядом нет.</div>';
       return;
     }
@@ -354,9 +416,33 @@
 
   // ---------- действия ----------
   document.addEventListener('click', e => {
-    const b = e.target.closest('button[data-act],button[data-put],button[data-take]');
+    const b = e.target.closest('button[data-act],button[data-put],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job]');
     if (!b) return;
+    if (b.dataset.rtake || b.dataset.rput || b.dataset.job) {     // аренда склада и заказ производству у колонии NPC
+      const nc = npcHere(); if (!nc) return;
+      const st = Ship.stats(tbl, ship);
+      let r;
+      if (b.dataset.rtake) r = Colony.rentTake(nc, ship, b.dataset.rtake, amount('rent', b.dataset.rtake, Infinity), 'player', Ship.cargoFree(tbl, ship, st));
+      else if (b.dataset.rput) r = Colony.rentPut(nc, ship, $('rent-key').value, Math.floor(+$('rent-n').value || 0), 'player');
+      else { const [m, t] = $('job-key').value.split(':'); r = Colony.jobPlace(nc, surfOf(), ship, m, +t, Math.floor(+$('job-n').value || 0), 'player'); }
+      note(r.err ? 'Не вышло: ' + r.err : b.dataset.job ? 'Заказано ' + n0(r.qty) + ' шт., за работу ' + n0(Math.round(r.fee)) + ' крипты'
+        : b.dataset.rput ? 'Сдано на склад ' + n0(r.qty) : 'Забрано ' + n0(r.qty) + (r.paid ? ', за хранение ' + n0(Math.round(r.paid)) : ''));
+      return save();
+    }
     const act = b.dataset.act;
+    if (b.dataset.tsell || b.dataset.tbuy) {          // сделка с колонией NPC (Colony.trade)
+      const nc = npcHere(); if (!nc) return;
+      const key = b.dataset.tsell || b.dataset.tbuy, side = b.dataset.tsell ? 'sell' : 'buy';
+      const q = amount('trade', key, Infinity), st = Ship.stats(tbl, ship);
+      if (key === 'pax') {
+        const r = Colony.sellPax(nc, surfOf(), ship, q);
+        note(r.err ? 'Сделка не прошла: ' + r.err : 'Взято колонистов ' + n0(r.qty) + ' · ' + n0(Math.round(r.sum)) + ' крипты');
+        return save();
+      }
+      const r = Colony.trade(nc, surfOf(), ship, key, q, side, Ship.cargoFree(tbl, ship, st));
+      note(r.err ? 'Сделка не прошла: ' + r.err : (side === 'sell' ? 'Продано ' : 'Куплено ') + n0(r.qty) + ' · ' + n0(Math.round(r.sum)) + ' крипты');
+      return save();
+    }
     if (b.dataset.put) {
       const key = b.dataset.put, q = amount('hold', key, (ship.cargo || {})[key] || 0);
       if (q > 0 && col) { const r = Ship.unloadOne(ship, col, key, q); if (r.left > 0) note('Склад принял не всё: ' + n0(r.left) + ' осталось в трюме.'); }

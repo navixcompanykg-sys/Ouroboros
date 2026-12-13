@@ -71,7 +71,7 @@ const DEFAULT_PARAMS = [
   { key: 'capSolid',  name: 'Грузовая ёмкость твёрдое',  unit: 'ед.',     role: 'cap' },
   { key: 'capGas',    name: 'Грузовая ёмкость газовая',  unit: 'ед.',     role: 'cap' },
   { key: 'capEnergy', name: 'Ёмкость аккумулятора',      unit: 'ед.',     role: 'enCap' },
-  { key: 'lifeSup',   name: 'Запас жизнеобеспечения',    unit: 'циклов',  role: 'life' },
+  { key: 'lifeSup',   name: 'Запас жизнеобеспечения',    unit: 'суток',   role: 'life' },
   { key: 'dmgPhys',   name: 'Урон физический',           unit: '',        role: 'dmg' },
   { key: 'dmgRad',    name: 'Урон радиоактивный',        unit: '',        role: 'dmg' },
   { key: 'dmgHeat',   name: 'Урон тепловой',             unit: '',        role: 'dmg' },
@@ -339,6 +339,8 @@ function paramValue(tbl, partKey, paramKey, tier) {
     return SHIP_PART_ENERGY[partKey] === role ? partEnergy(partKey, tier) : 0;
   // Запас энергии — тоже число по уровню, а не из влияния (PART_CAP_VALUE в data.js).
   if (role === 'enCap') return partCap(partKey, tier);
+  // Жизнеобеспечение — сутки на одного по уровню (PART_LIFE_DAYS в data.js), не влияние компонентов.
+  if (role === 'life') return partLife(partKey, tier);
   const c = partComp(partKey);
   let s = 0;
   for (const m of MAT_TYPES) {
