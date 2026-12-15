@@ -259,6 +259,8 @@ const World = (() => {
   const traderList = () => traders();
   function putTrader(t) { traders().push(t); save(); }
   function dropTrader(id) { state.traders = traders().filter(t => t.id !== id); save(); }
+  // ОБЩАЯ БИРЖА ТОРГОВЫХ СТАНЦИЙ (План «Общая биржа…»): лоты и счёт сделок — в состоянии мира (логика — js/npc.js)
+  const exchange = () => (state.exchange = state.exchange || { lots: [], n: 0 });
 
   // ---------- КОЛОНИИ NPC (ТЗ §8.32) ----------
   // Лежат ОТДЕЛЬНО от колоний игрока: у них свой кошелёк (у игрока он общий на все его колонии,
@@ -324,7 +326,7 @@ const World = (() => {
     currentStar: () => galaxy().stars[currentStarId()],
     fleet, active, addShip, setActive, activeId: () => active().id,
     startStarId, startPlanetIndex,   // где игрок начал: там его стартовая колония
-    colony, putColony, colonyList, npcList, putNpc, dropNpc, save, traderList, putTrader, dropTrader,
+    colony, putColony, colonyList, npcList, putNpc, dropNpc, save, traderList, putTrader, dropTrader, exchange,
     galaxyUrl: () => `index.html?g=${seed}`,
     systemUrl: id => `system.html?g=${seed}&star=${id}`,
     planetUrl: (id, p) => `planet.html?g=${seed}&star=${id}&p=${p}`,

@@ -1,0 +1,13 @@
+      // Ночь 2026-12-14 (прогон 20→40): склады колоний полны своей добычей (свободно < 1 %), и запас места запретил ВСЕ покупки —
+      // за 20 суток ни одной сделки, у торговцев 16 SOS. Место под нужное — ещё и ИЗЛИШЕК пула торговли (сверх всех броней), но
+      // только более дешёвого сырья: его и так выбрасывает полный склад (store → makeRoom), а дорогое ради дешёвого не трогаем.
+      const PTr = ((col.queues || {}).pool || {}).trade || {}, vK = raw ? (RESOURCE_VALUE[ck] || 0) : Infinity;
+      const spareVol = Object.keys(PTr).reduce((a, k) => a + (k !== ck && isRawKey(k) && (RESOURCE_VALUE[k] || 0) < vK ? Math.min(PTr[k], col.stock[k] || 0) * volOf(k) : 0), 0);
+      n = Math.floor(Math.min(qty, lim, C[key] || 0, (col.crypto || 0) / price, (Math.max(0, roomLeft(col) - capacity(col) * TRADE.ROOM_KEEP) + spareVol) / Math.max(1e-9, volOf(ck))));
+
+---
+      if (!raw && roomLeft(col) < n * volOf(ck)) {   // компоненту место — из того же излишка дешёвого сырья, самое дешёвое первым
+        let lack = n * volOf(ck) - roomLeft(col);
+        for (const k of Object.keys(PTr).filter(k => isRawKey(k) && (RESOURCE_VALUE[k] || 0) < vK).sort((a, b) => (RESOURCE_VALUE[a] || 0) - (RESOURCE_VALUE[b] || 0))) {
+          if (!(lack > 0)) break; const q = Math.min(PTr[k], col.stock[k] || 0, lack / volOf(k)); if (!(q > 0)) continue;
+          col.stock[k] -= q; PTr[k] -= q; waste(col, k, q, 'buy'); lack -= q * volOf(k); } }

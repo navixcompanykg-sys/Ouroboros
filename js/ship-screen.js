@@ -302,13 +302,16 @@
   }
 
   // Колония NPC там, где корабль СЕЛ, — с ней можно торговать (План «Старт торговцем», этап 5; Colony.trade).
+  // Станция торговца — тоже биржа (ТЗ §8.38 «Биржа станции»): та же сделка Colony.trade, кошелёк станции — кошелёк торговца.
   const npcHere = () => (ship && ship.landed && ship.planet != null)
-    ? (World.npcList().find(e => e.star === ship.star && e.planet === ship.planet) || {}).col || null : null;
+    ? (World.npcList().find(e => e.star === ship.star && e.planet === ship.planet) || {}).col
+      || ((World.traderList ? World.traderList() : []).find(x => x.station && x.station.star === ship.star && x.station.planet === ship.planet) || {}).station
+      || null : null;
   function renderTrade(nc) {
     const gs = World.galaxy().stars[nc.star];
     const st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st), Q = Colony.tradeQuote(nc, surfOf()) || [];
     const wallet = World.crypto || 0;
-    let html = `<div class="sub">Биржа колонии ${esc(gs ? gs.name : 'NPC')} · деньги колонии ${n0(nc.crypto || 0)} · ваши ${n0(wallet)}</div>` +
+    let html = `<div class="sub">${nc.station ? 'Биржа ' + esc(nc.name || 'станции торговца') : 'Биржа колонии ' + esc(gs ? gs.name : 'NPC')} · деньги ${nc.station ? 'станции' : 'колонии'} ${n0(nc.crypto || 0)} · ваши ${n0(wallet)}</div>` +
       '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи.</div>';
     html += '<div class="list">' + Q.map(q => {
       const have = (ship.cargo || {})[q.key] || 0;
