@@ -746,6 +746,7 @@ async function runShared(N) {
   });
   const world = { galaxy: () => gal, colonies: cols, colonyAt: (s, i) => cols().find(c => c.star === s && c.planet === i) || null };
   const TR_HOLD = { v: 0 }, SHARED_TAKEN = new Set();
+  const CHAIN = new Set(((argv.find(x => x.startsWith('--nochain=')) || '').slice(10)).split(',').filter(Boolean).map(Number));
   let TICK = saved ? saved.slots[0].t : 0;
   for (let i = 0; i < N; i++) {
     const S = { purse: { v: 0 }, log: [], built: [], cur: null, done: false, taken: SHARED_TAKEN };
@@ -753,6 +754,7 @@ async function runShared(N) {
       Colony.usePurse(S.purse); G.__log = S.log; G.__built = S.built; Colony.setWorld(world);
       const o = 'npc:' + x.col.star;
       x.col.owner = o; x.col.npc = true; x.col.npcHome = x.col.star;
+      if (CHAIN.has(i)) x.col.needsChain = false;   // --nochain=0,3 — без цепочки нужд на этих ячейках (сравнение с прежним порядком)
       for (const k in x.subs || {}) x.subs[k].owner = o;
       for (const s of x.fleet || []) s.owner = o;
     };
