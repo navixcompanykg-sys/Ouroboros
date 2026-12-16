@@ -22,3 +22,6 @@ data/prices.*.bak.json
 # Прогоны мира (tools/colony.js --world --wsave/--json) — сохранения и отчёты, пересоздаются прогоном
 tools/.world*.json
 tools/.world*.txt
+
+# Сохранения прогонов рыночной модели (tools/market.js --run=…) — по суткам, десятки МБ
+tools/.market-run-*/
