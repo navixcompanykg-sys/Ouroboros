@@ -485,11 +485,9 @@ const Routes = (() => {
     p.crit = crit;
     return p;
   }
-  // Сколько буров каждого уровня уходит за один съём (шахтёры, сильные первыми, до 100 % гекса).
+  // Сколько буров уходит за один съём: один бур уровня первого шахтёра (Ship.harvest — один шахтёр на гекс).
   function drillsPer(ship) {
-    const out = {}; let s = 0;
-    for (const t of Ship.miners(ship)) { if (s >= 1 - 1e-9) break; out[t] = (out[t] || 0) + 1; s += COL.SHIP_MINER_SHARE[t - 1]; }
-    return out;
+    const m = Ship.miners(ship); return m.length ? { [m[0]]: 1 } : {};
   }
   const hasDrill = ship => Ship.miners(ship).some(t => ((ship.cargo || {})[Ship.drillKey(t)] || 0) >= 1);
   function prepare(tbl, ship, col, pick, env) {

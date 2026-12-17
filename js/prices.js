@@ -148,12 +148,12 @@
 
   function renderHex() {
     const st = hexStats(+$('hex-n').value || 150);
-    const K = COL.MINE_K; // в гексе показываем добычу за 10 минут
+    const K = COL.MINE_K * COL.MINE_LVL[1]; // добыча шахты 1 уровня за 10 минут
     const rows = RESOURCES.map(r => {
       const avg = (st.sum[r.key] || 0) / st.hexes, best = st.best(r.key);
       return `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]]}</td>` +
         `<td class="n">${n0(avg * K)}</td><td class="n">${n0(best * K)}</td>` +
-        `<td class="n">${n0(st.max[r.key] * K || 0)}</td><td class="n">${n0(best * K / 2)}</td></tr>`;
+        `<td class="n">${n0(st.max[r.key] * K || 0)}</td><td class="n">${n0(best * COL.MINE_K * COL.SHIP_MINE_K)}</td></tr>`;
     }).join('');
     const groups = ['s', 'c', 'e', 'b'].map(g => {
       const avg = st.groupSum[g] / st.hexes, best = st.bestGroup(g);
@@ -321,7 +321,7 @@
         const val = Object.keys(U.raw || {}).reduce((a, k) => a + U.raw[k] * (RESOURCE_VALUE[k] || 0), 0)
           + Object.keys(U.comp || {}).reduce((a, m) => a + U.comp[m] * compValue(m, U.tier), 0);
         const effect = U.radiation ? ' · −' + U.radiation + ' радиации' : B.key === 'prod' ? ' · компоненты ' + to + ' ур.'
-          : B.group ? ' · добыча +' + Math.round(((COL.MINE_LVL || {})[to] - 1) * 100) + ' %' : '';
+          : B.group ? ' · добыча ' + Math.round(((COL.MINE_LVL || {})[to] || 1) * 100) + ' % гекса' : '';
         rows.push('<tr><td>' + B.name + '</td><td>' + (to - 1) + ' → ' + to + '<i>' + effect + '</i></td><td>' + (comp || '—') +
           '</td><td>' + (raw || '—') + '</td><td class="n">' + (units ? n0(units) : '—') + '</td><td class="n">' + n0(val) +
           '</td><td class="n">' + (units && mineUnits ? (units / mineUnits).toFixed(1).replace('.', ',') : '—') + ' / ' +
