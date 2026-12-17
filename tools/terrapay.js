@@ -4,7 +4,7 @@
 // случаев оно окупит себя за пару-тройку месяцев».
 //
 // Мера — ШТУКИ сырья (шахта = 10 000; водород — тоже штуки). Терраформирование стоит компонентами 3 ур.
-// (цена из data/prices.json, компонент 3 ур. = 20 сырья), содержание — цена за upkeepDays суток.
+// (цена из data/prices.json, компонент 3 ур. = 20 сырья), содержание — 10 % цены в сутки (upkeepOf).
 //
 // ЧТО ОНО ДАЁТ (Colony.envOf / terraSurf):
 //   1. Условия → норма расы: ёмкость купола 10 × min(1, Q) становится полной. Та же колония из P жителей
@@ -24,7 +24,7 @@
 // ровно норма (без роста ×growEat). Планеты со смертельным фактором отброшены: колонии там нет,
 // строить некому.
 //
-// Запуск: node tools/terrapay.js [--stars=1500] [--pop=100] [--days=90] [--rate=K] [--active=N]
+// Запуск: node tools/terrapay.js [--stars=1500] [--pop=100] [--days=90] [--rate=K]
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -47,7 +47,7 @@ const DAY = COL.DAY_TICKS, HOURS = 24;
 const B = G.COL_BUILDING, T = B.terraform;
 const craft = t => G.CRAFT[t - 1].need.reduce((a, b) => a + b, 0);
 const TF_COST = Object.values(T.comp).reduce((a, x) => a + x, 0) * craft(T.compTier);   // штук сырья
-const TF_DAY = TF_COST / (T.upkeepDays || 30);                                            // содержание в сутки
+const TF_DAY = TF_COST * COL.UPKEEP_SHARE_UP;                                      // содержание в сутки (upkeepOf)
 // Водород на рабочего в сутки: жалованье (крипта) → энергия (TOKEN_PER_EN) → единицы водорода.
 // ВОДОРОД БОЛЬШЕ НЕ ТОПЛИВО (решение пользователя 2026-12-06: топливом стали энергоносители
 // energy1/2/3), поэтому `FUEL.hydrogen.yield` здесь и не нашёлся — инструмент падал. Энергия на
@@ -102,9 +102,8 @@ function costs(P, q, bio) {
     once: domes * build('dome') + farms * build('farm') + (bio ? build('mine_b') : 0), domes, farms };
 }
 
-// Ручки подбора (только для прогона): --rate=K множит скорости хода, --active=N — суток цены в активной фазе.
+// Ручки подбора (только для прогона): --rate=K множит скорости хода.
 if (argv.some(a => a.startsWith('--rate='))) for (const k in COL.TERRA.rate) COL.TERRA.rate[k] *= arg('rate', 1);
-if (argv.some(a => a.startsWith('--active='))) COL.TERRA.activeDays = arg('active', 30);
 const HORIZON = arg('days', 90);
 const pops = argv.some(a => a.startsWith('--pop=')) ? [arg('pop', 100)] : [50, 100, 200];
 const gal = G.generateGalaxy(1);
@@ -141,8 +140,7 @@ const bioOk = (P, food) => COL.MINE_K * food >= P;
 const pct = (a, f) => (a.length ? Math.round(a.filter(f).length / a.length * 100) : 0) + '%';
 const med = a => { const b = a.filter(isFinite).sort((x, y) => x - y); return b.length ? Math.round(b[b.length >> 1]) + ' сут' : '—'; };
 console.log('ОКУПАЕМОСТЬ ТЕРРАФОРМИРОВАНИЯ (' + arg('stars', 1500) + ' звёзд, ' + rows.length + ' пригодных твёрдых планет, ещё ' + lethal + ' смертельных — отброшены)');
-console.log('цена ' + TF_COST + ' шт. (' + TF_COST / 10000 + ' шахт); содержание: активная фаза — цена за ' + COL.TERRA.activeDays + ' сут ('
-  + Math.round(TF_COST / COL.TERRA.activeDays) + ' шт./сут), потом за ' + T.upkeepDays + ' (' + Math.round(TF_DAY) + '); скорости в сутки: '
+console.log('цена ' + TF_COST + ' шт. (' + TF_COST / 10000 + ' шахт); содержание ' + Math.round(TF_DAY) + ' шт./сут (10 % цены); скорости в сутки: '
   + Object.entries(COL.TERRA.rate).map(([k, v]) => k + ' ' + +v.toFixed(3)).join(', '));
 console.log('купол ' + Math.round(DOME_DAY) + ' шт./сут, ферма ' + Math.round(FARM_DAY) + ', биошахта ' + Math.round(BIO_DAY) + ' (рабочий ' + Math.round(WORKER_DAY) + ' водорода/сут); горизонт ' + HORIZON + ' сут');
 const L = rows.map(r => r.left + (HORIZON)).filter(x => x > HORIZON);

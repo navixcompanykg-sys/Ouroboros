@@ -1468,6 +1468,7 @@ const Routes = (() => {
         return lineWait(ship, T, col, 'телепорт не донесёт, а пищи на скачок нет');
       if (a0.gs.id !== b0.gs.id) { legSec(Ship.loaded(fly(ship), kOf(Ship.stats(tbl, ship).mass, Ship.cargoMass(ship))), a0.gs.id, a0.p, b0.gs.id, b0.p, true); eatJump(ship, a0.gs.id, b0.gs.id); }
     }
+    { const B = lineOf(col)[ship.id]; if (B) B.anchor = false; }   // ушёл с якоря — бронь маршрута снова держится
     r.phase = 'l-go'; r.t0 = T; r.until = T + out.sec * 1000;
     // ЗАХОД НА СТАНЦИЮ ТОРГОВЦА ЗА ЭНЕРГИЕЙ (слово пользователя 2026-12-14: «заряжать свои корабли на станциях торговли —
     // выгодный способ сэкономить на полётах»): станция в своей системе продаёт энергию дешевле батарей (с учётом потери
@@ -1503,6 +1504,12 @@ const Routes = (() => {
     r.idleNoted = why;
     r.phase = 'l-idle'; r.next = T + LINE.WAIT * TICK;
     ship.landed = true; ship.star = r.home.star; ship.planet = r.home.planet; ship.mine = null;
+    // НА ЯКОРЕ — БРОНИ НЕТ (догадка пользователя 2026-12-17: «бронь не снимается во время простоя корабля и не используется, а
+    // зазря копится; то же касается и батарей»): маршрут ждёт дома, потому что склад полон, и корабль стоит на якоре (Ship.anchorOf —
+    // ничего не ест и не жжёт) — его суточная пища и топливо не входят в бронь и в нужду фермы (Colony.lineUpkeep/lineFuelKeep).
+    // Ждёт пищи или топлива — бронь остаётся: она и есть то, чего он ждёт.
+    const B = lineOf(col)[ship.id];
+    if (B) B.anchor = /склад полон/.test(why) && typeof Ship.anchorOf === 'function' && Ship.anchorOf(ship);
   }
   // Улететь со стоянки: к следующей остановке или домой — с настоящей массой трюма.
   function lineLeave(tbl, ship, T, env) {

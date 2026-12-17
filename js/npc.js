@@ -1266,7 +1266,7 @@ const Npc = (() => {
       for (const m of places) {
         const sf = surfaceOf(m.star, m.planet); if (!sf) continue;
         let Q = null, PQ = null; try { Q = Colony.tradeQuote(m.col, sf) || []; PQ = m.main ? Colony.paxQuote(m.col, sf) : null; } catch (err) { continue; }
-        list.push(Object.assign({}, m, { q: Q.map(q => ({ key: q.key, bid: q.bid, ask: q.ask, buyQty: q.buyQty, sellQty: q.sellQty })), pax: PQ ? { qty: PQ.qty, ask: PQ.ask } : null }));
+        list.push(Object.assign({}, m, { q: Q.map(q => ({ key: q.key, bid: q.bid, ask: q.ask, buyQty: q.buyQty, sellQty: q.sellQty, reward: q.reward || 0 })), pax: PQ ? { qty: PQ.qty, ask: PQ.ask } : null }));
       }
     }
     mktCache = { slot, list };
@@ -2226,6 +2226,13 @@ const Npc = (() => {
       });
     }
   }
+  // МЕСТО ЯКОРЯ (Ship.anchorOf): станция торговца или колония — NPC, её вахта, колония игрока — с живым космодромом.
+  function dockProbe(star, planet) {
+    let e = null; try { e = marketAt(star, planet); } catch (err) { return false; } if (e) return e.station != null || !!(e.col && Colony.live(e.col).some(b => b.kind === 'port'));
+    if (typeof World.colonyList === 'function') for (const x of World.colonyList()) if (x.star === star && x.planet === planet)
+      return !!(x.col && Colony.live(x.col).some(b => b.kind === 'port'));
+    return false;
+  }
   function shipStep(tbl, t, surfaceOf, now, withStation) {
     const ship = t.ship; if (ship.dead) return;
     if (ship.towedBy) return;   // на тросе у спасателя — едет с ним (rescueStep), сам ничего не решает
@@ -2240,6 +2247,8 @@ const Npc = (() => {
     }
     for (let guard = 0; guard < 20; guard++) {
       const j = t.job || { kind: 'idle', until: 0 };
+      // НА ЯКОРЕ (слова пользователя 2026-12-17): простой — флаг для Ship.advance (место проверяет dockProbe)
+      ship.anchor = j.kind === 'idle' && !Ship.sosOf(ship);
       if (j.kind === 'fly') {
         if (j.until > now) { Ship.advance(tbl, ship, null, now); return; }
         Ship.advance(tbl, ship, null, j.until);
@@ -2470,6 +2479,7 @@ const Npc = (() => {
       try { orderStep(tbl, t, now); } catch (err) { t.err = 'верфь: ' + String(err && err.stack || err).slice(0, 300); }
     }
     if (Colony.setSosProbe) Colony.setSosProbe(sosProbe);
+    if (Ship.setDockProbe) Ship.setDockProbe(dockProbe);
     if (typeof Routes !== 'undefined' && Routes.setChargeProbe) Routes.setChargeProbe(chargeOffer);
     for (const e of World.npcList()) { const c = e.col || e; if (!c.rescuer || c.rescuer.dead) continue;
       try { rescueStep(tbl, colRescuer(e), surfaceOf, now); } catch (err) { c.rescueErr = String(err && err.stack || err).slice(0, 300); } }

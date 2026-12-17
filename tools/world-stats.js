@@ -19,6 +19,7 @@ const data = runs.map(r => {
   const det = L => L.detail || {};
   const sumObj = o => Object.values(o || {}).reduce((a, b) => a + b, 0);
   const nBld = L => sumObj(Object.fromEntries(Object.entries(det(L).buildings || {}).map(([k, v]) => [k, v.length])));
+  const trShips = t => [t.ship, t.ship2, t.rescue].concat((t.station || {}).fleet || [], t.prizes || []).filter(Boolean);
   const count = (L, k) => ((det(L).buildings || {})[k] || []).length;
   return { name: r.name, lives, alive, rows: {
     'Жизней всего': { v: lives.length },
@@ -52,6 +53,19 @@ const data = runs.map(r => {
     'Биомасса на складе': { s: stat(alive.map(L => (det(L).stock || {}).biomass || 0)) },
     'Компонентов на складе (штук)': { s: stat(alive.map(L => sumObj(det(L).comp))) },
     'Сносов за долги (все жизни)': { s: stat(lives.map(L => L.demolished || 0)) },
+    // СТАНЦИИ И ТОРГОВЦЫ (просьба пользователя 2026-12-17: «по ним нет данных в прогоне») — из r.f.traders, только читает
+    '— торговцы и их станции —': { h: true },
+    'Торговцев': { v: (r.f.traders || []).length },
+    'Крипта торговца': { s: stat((r.f.traders || []).map(t => t.crypto)) },
+    'Кораблей у торговцев (живых)': { v: (r.f.traders || []).reduce((a, t) => a + trShips(t).filter(x => !x.dead).length, 0) },
+    'Из них в SOS': { v: (r.f.traders || []).reduce((a, t) => a + trShips(t).filter(x => !x.dead && x.sos).length, 0) },
+    'Погибших кораблей торговцев': { v: (r.f.traders || []).reduce((a, t) => a + trShips(t).filter(x => x.dead).length, 0) },
+    'Станций с вахтой': { v: (r.f.traders || []).filter(t => t.station && (t.station.pop || 0) > 0).length },
+    'Вахта станции, жителей': { s: stat((r.f.traders || []).filter(t => t.station).map(t => t.station.pop || 0)) },
+    'Построек на станции': { s: stat((r.f.traders || []).filter(t => t.station).map(t => (t.station.buildings || []).filter(b => !b.dead).length)) },
+    'Пища на станции (в штуках 1 ур.)': { s: stat((r.f.traders || []).filter(t => t.station).map(t => { const C = t.station.comp || {}; return (C.food1 || 0) + (C.food2 || 0) * 8 / 3 + (C.food3 || 0) * 8; })) },
+    'Склад станции, сырья': { s: stat((r.f.traders || []).filter(t => t.station).map(t => sumObj(t.station.stock))) },
+    'Лотов на общей бирже': { v: ((r.f.exchange || {}).lots || []).length },
   } };
 });
 

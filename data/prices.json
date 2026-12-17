@@ -423,7 +423,6 @@
     "struct": 800,
     "compute": 40
    },
-   "upkeepDays": 90,
    "en": 100,
    "enMode": "work"
   },
@@ -541,7 +540,6 @@
     "struct": 1500
    },
    "compTier": 2,
-   "upkeepDays": 15,
    "upgrades": {
     "2": {
      "tier": 2,
