@@ -129,7 +129,7 @@ for (const s of gal.stars.slice(0, arg('stars', 1500))) for (const p of G.genera
     Colony.terraSurf(surf, col);
     const cu = Colony.compUpkeep(T, col.buildings[0], col);
     days.push({ q: Math.min(1, Colony.birthEnv(col, surf).all), food: bestBio(),
-      up: Object.values(cu.comp).reduce((a, x) => a + x, 0) * craft(T.compTier) * HOURS });
+      up: Object.values((cu && cu.multi) || {}).reduce((a, x) => a + x, 0) * craft(T.compTier) * HOURS });   // compUpkeep — окно в upkeepOf (2026-12-17)
   }
   rows.push({ type: p.type, q0: Math.min(1, k.all), food0, days, toNorm: col.tf.done ? days.findIndex((_, i) => i >= 0) : null,
     left: Colony.tfDaysLeft(col, surf) });

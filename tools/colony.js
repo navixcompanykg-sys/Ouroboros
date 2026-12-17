@@ -333,6 +333,7 @@ function* simulateGen(world, ticks, opts = {}) {
         : notes.some(x => /^Нет жилья/.test(x)) ? 'нет жилья (купол снесён или обесточен)'
         : food < 1 && (col.stock.water || 0) < 1 ? 'неполный набор: нет ни пищи, ни воды'
         : food < 1 ? 'неполный набор: нет пищи' : (col.stock.water || 0) < 1 ? 'неполный набор: нет воды'
+        : ((col.domes || {}).part || 0) > 0 ? 'неполный набор: пищи меньше набора'
         : 'убыль сытого купола (условия хуже нормы)';
       losses.push({ t, n: popWas - col.pop, cause });
       if (process.env.POPLOG) {   // отладка: откуда убыль жителей
@@ -369,7 +370,7 @@ function* simulateGen(world, ticks, opts = {}) {
       mark('base', planDone());
       mark('mfarm', L2.some(b => b.kind === 'mfarm'));
       mark('prod2', L2.some(b => b.kind === 'prod' && b.lvl >= 2));
-      mark('comps', Object.keys(PORT.comp).every(m => ((col.comp || {})[m + PORT.compTier] || 0) >= PORT.comp[m]));
+      mark('comps', Object.keys(PORT.comp || {}).every(m => ((col.comp || {})[m + (PORT.compTier || 1)] || 0) >= PORT.comp[m]));
       mark('port', L2.some(b => b.kind === 'port'));
       mark('science', L2.some(b => b.kind === 'science'));
     }
@@ -1005,7 +1006,7 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
     }
     if (argv.some(x => x === '--json' || x.startsWith('--json='))) fs.writeFileSync(path.resolve(ROOT, argv.find(x => x.startsWith('--json=')) ? argv.find(x => x.startsWith('--json=')).slice(7) : 'tools/.world.json'), JSON.stringify(lives, null, 1));
     process.exit(0);
-  }).catch(e => { console.error(e.message); process.exit(1); });
+  }).catch(e => { console.error(e.stack); process.exit(1); });
 }
 
 else if (argv.includes('--survive')) {

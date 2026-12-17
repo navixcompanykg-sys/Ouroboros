@@ -51,7 +51,7 @@ const tokensOf = c => {
 };
 
 // ---------- 1. СОДЕРЖАНИЕ ВСЕХ ЗДАНИЙ ----------
-console.log('СОДЕРЖАНИЕ — ' + f(100 * COL.UPKEEP_SHARE) + ' % ЦЕНЫ ЗДАНИЯ ЗА СУТКИ (' +
+console.log('СОДЕРЖАНИЕ — базовые 1 ур. ' + f(100 * COL.UPKEEP_SHARE) + ' % цены сырьём, со 2 ур. и прочие — ' + f(100 * COL.UPKEEP_SHARE_UP) + ' % цены (улучшений) ЗА СУТКИ (' +
   COL.UPKEEP_EVERY + ' тактов); долг ' + COL.GRACE + ' суток подряд — здание разбирают');
 console.log(pad('здание', 24) + padl('цена, токенов', 15) + padl('содержание/сутки', 18) + '  чем');
 for (const b of ctx.COL_BUILDINGS) {
