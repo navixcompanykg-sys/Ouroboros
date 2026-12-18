@@ -962,7 +962,8 @@ const Npc = (() => {
   const exPrice = (key, own) => { const a = exAvg(key); return a > 0 && own > 0 ? (own + a) / 2 : own > 0 ? own : a; };
   function exList(owner, st, key, qty, own, now, carry) {
     const n = Math.floor(qty); if (!(n >= 1)) return null;
-    const price = exPrice(key, own); if (!(price > 0)) return null;
+    // лот колонии («на биржу») — не дешевле её цены продажи: усреднение с биржей опускало его ниже себестоимости (2026-12-18)
+    const price = Math.max(exPrice(key, own), (carry && carry.floor) || 0); if (!(price > 0)) return null;
     const X = exch(), L = { id: (X.n = (X.n || 0) + 1), owner, st, key, qty: n, price, t: now };
     if (carry && carry.fee > 0) L.carry = { by: carry.by, unit: Math.min(price, carry.fee / n) };   // плата перевозчику — из выручки, за штуку
     exLots().push(L); const S = exStats(); S.listed++; S.listedQty += n;
@@ -1061,7 +1062,7 @@ const Npc = (() => {
     for (const [k, , a] of plan.sell || []) ask[k] = a;
     let listed = 0, bought = 0;
     for (const k in gave || {}) { const n = Math.floor(Math.min(gave[k], (ship.cargo || {})[k] || 0)); if (!(n >= 1)) continue;
-      if (exList(own, plan.tid, k, n, ask[k] || RESOURCE_VALUE[k] || 0, now)) { ship.cargo[k] -= n; if (!(ship.cargo[k] > 0)) delete ship.cargo[k]; listed += n; } }
+      if (exList(own, plan.tid, k, n, ask[k] || RESOURCE_VALUE[k] || 0, now, { floor: ask[k] || 0 })) { ship.cargo[k] -= n; if (!(ship.cargo[k] > 0)) delete ship.cargo[k]; listed += n; } }
     for (const [k, n0, bid] of plan.buy || []) {
       const n = Math.floor(Math.min(n0, room() / Math.max(1e-9, Colony.volOf(k)))); if (!(n >= 1)) continue;
       const r = exBuy(own, P, plan.tid, k, n, bid); if (r.qty) { Colony.add(ship.cargo = ship.cargo || {}, k, r.qty); bought += r.sum; }
@@ -1076,7 +1077,7 @@ const Npc = (() => {
   function exDeliver(t, ship, stTid, now) {
     const mine = (t.consign || {})[ship.id]; if (!mine || !mine.length) return;
     for (const x of mine) { const n = Math.floor(Math.min(x.n, (ship.cargo || {})[x.key] || 0)); if (!(n >= 1)) continue;
-      ship.cargo[x.key] -= n; if (!(ship.cargo[x.key] > 0)) delete ship.cargo[x.key]; exList(x.owner, stTid, x.key, n, x.own, now, { fee: (x.fee || 0) * n / x.n, by: x.by }); }
+      ship.cargo[x.key] -= n; if (!(ship.cargo[x.key] > 0)) delete ship.cargo[x.key]; exList(x.owner, stTid, x.key, n, x.own, now, { fee: (x.fee || 0) * n / x.n, by: x.by, floor: x.own }); }
     delete t.consign[ship.id];
   }
   const consigned = (t, ship, k) => ((t.consign || {})[ship.id] || []).reduce((a, x) => a + (x.key === k ? x.n : 0), 0);
@@ -1266,7 +1267,7 @@ const Npc = (() => {
       for (const m of places) {
         const sf = surfaceOf(m.star, m.planet); if (!sf) continue;
         let Q = null, PQ = null; try { Q = Colony.tradeQuote(m.col, sf) || []; PQ = m.main ? Colony.paxQuote(m.col, sf) : null; } catch (err) { continue; }
-        list.push(Object.assign({}, m, { q: Q.map(q => ({ key: q.key, bid: q.bid, ask: q.ask, buyQty: q.buyQty, sellQty: q.sellQty, reward: q.reward || 0 })), pax: PQ ? { qty: PQ.qty, ask: PQ.ask } : null }));
+        list.push(Object.assign({}, m, { q: Q.map(q => ({ key: q.key, bid: q.bid, ask: q.ask, buyQty: q.buyQty, sellQty: q.sellQty })), pax: PQ ? { qty: PQ.qty, ask: PQ.ask } : null }));
       }
     }
     mktCache = { slot, list };
@@ -2480,6 +2481,7 @@ const Npc = (() => {
     }
     if (Colony.setSosProbe) Colony.setSosProbe(sosProbe);
     if (Ship.setDockProbe) Ship.setDockProbe(dockProbe);
+    if (Colony.setMarketProbe) Colony.setMarketProbe((col, k) => exAsk(k, col.owner || 'npc:' + col.star));   // сверка «производить или покупать»
     if (typeof Routes !== 'undefined' && Routes.setChargeProbe) Routes.setChargeProbe(chargeOffer);
     for (const e of World.npcList()) { const c = e.col || e; if (!c.rescuer || c.rescuer.dead) continue;
       try { rescueStep(tbl, colRescuer(e), surfaceOf, now); } catch (err) { c.rescueErr = String(err && err.stack || err).slice(0, 300); } }
