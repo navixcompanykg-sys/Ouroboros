@@ -2825,8 +2825,11 @@ const Colony = (() => {
       + (exp ? ', экспедиция к ' + col.expedition.name : '') });
     // СПАСАТЕЛЬ (2026-12-14): один на колонию, когда виден чужой корабль с сигналом SOS, до которого можно долететь
     // (SOS_PROBE ставит npc.js — колония сама о чужих кораблях не знает). Без спасателя корабль в SOS забирает другой.
-    if (!col.rescuer && yard !== 'rescue' && SOS_PROBE && typeof ROLE_DESIGN !== 'undefined' && ROLE_DESIGN.rescue && SOS_PROBE(col))
-      now.push({ role: 'rescue', why: 'спасатель: рядом корабль с сигналом SOS' });
+    // ПЕРВЫЙ КОРАБЛЬ — С РЕМОНТНЫМ МОДУЛЕМ (слово пользователя 2026-12-18: «колонии и станции пусть первый корабль делают с
+    // ремонтным модулем, чтоб было кем спасать»): спасателя нет (или погиб) — он первый в плане, SOS рядом не ждём. Станции его
+    // заказывает торговец (npc.js orderStep) — у неё спасатель торговца.
+    if (!col.station && (!col.rescuer || col.rescuer.dead) && yard !== 'rescue' && typeof ROLE_DESIGN !== 'undefined' && ROLE_DESIGN.rescue)
+      now.unshift({ role: 'rescue', why: 'первый корабль — спасатель: ремонтный модуль' });
     if (n('defense') < 1) now.push({ role: 'defense', why: 'оборона колонии с космодромом' });
     if (n('guard') < Math.ceil(civil / 3)) now.push({ role: 'guard', why: 'охрана: 1 на 3 гражданских, гражданских ' + civil });
     if (n('explorer') < 1) later.push({ role: 'explorer', why: 'дальний полёт: атомный реактор, отдалённые системы' });
@@ -3605,7 +3608,10 @@ const Colony = (() => {
     const T = col.bankTask; T.left -= n; T.at = col.t || 0;
     const S = col.bankIn = col.bankIn || { n: 0, sum: 0, done: 0 }; S.n++; S.sum += sum; bankCount(T.k, n, sum);
     if (T.plan) { if (!col.veha || col.veha.id !== T.plan) col.veha = { id: T.plan, got: {} }; add(col.veha.got, T.k, n); }
-    if (!(T.left >= 1)) { S.done++; BANK.done++; note(col, 'Задание банка выполнено: ' + T.k + ' ' + T.qty); delete col.bankTask; bankStep(col); }
+    if (!(T.left >= 1)) { S.done++; BANK.done++; note(col, 'Задание банка выполнено: ' + T.k + ' ' + T.qty); delete col.bankTask;
+      // СТАНЦИЯ — СЛЕДУЮЩЕЕ ЗАДАНИЕ СО СВОИМ ТАКТОМ (2026-12-18): её нужды берутся из очередей склада, а они считаются раз в такт.
+      // Открытое сразу задание повторяло уже закрытую нужду: «99 осмирида» сдали подряд на 8 тыс., излишек ушёл в чужое задание
+      if (!col.station) bankStep(col); }
   }
   // СДЕЛКА ИГРОКА С КОЛОНИЕЙ NPC (План «Старт торговцем», этап 5). Цены — свои у колонии: bid (покупает) и ask (продаёт),
   // см. tradeQuote. (До 2026-12-13 сделка шла по средней V — я неверно понял слово «по средней»: оно про обмен двух колоний.) Колония покупает только то, что сама хочет купить (act 'buy' — недостача, 'speed' — ускорение), не
@@ -3910,18 +3916,20 @@ const Colony = (() => {
   // Колония собирает корабль из СВОИХ компонентов сверх брони (compKeep), только когда космодром свободен; цена — стоимость
   // компонентов + 20 % за работу (та же ставка, что у заказа производства, JOB_K), платится при заказе.
   const YARD_K = 0.2;
-  function shipOrderQuote(col, name) {
+  // role 'rescue' — спасатель торговца: бронь той же меркой, что у своего спасателя и добытчика (leanKeep, shipStep). Со всей бронью
+  // компонентов буксир не мог собрать ни один из 12 космодромов (проверка 2026-12-18).
+  function shipOrderQuote(col, name, role) {
     const d = typeof findDesign === 'function' ? findDesign(name) : null;
     if (!col || !d || d.name !== name) return { err: 'нет такой сборки' };
     if (!live(col).some(b => b.kind === 'port')) return { err: 'нет космодрома' };
     if (col.yard) return { err: 'космодром занят' };
     const cost = shipCost(null, d), C = col.comp || {};
-    const short = Object.keys(cost).filter(k => (C[k] || 0) - compKeep(col, k) < cost[k]);
+    const short = Object.keys(cost).filter(k => (C[k] || 0) - (role === 'rescue' ? leanKeep : compKeep)(col, k) < cost[k]);
     if (short.length) return { err: 'не хватает компонентов: ' + short.join(', '), short };
     return { ok: true, cost, price: Math.ceil(valueOfComps(cost) * (1 + YARD_K)), ticks: shipBuildTicks(d) };
   }
   function shipOrder(col, name, owner, role, pay) {
-    const q = shipOrderQuote(col, name); if (!q.ok) return q;
+    const q = shipOrderQuote(col, name, role); if (!q.ok) return q;
     if (!pay(q.price)) return { err: 'не хватает денег' };
     for (const k in q.cost) col.comp[k] -= q.cost[k];
     col.crypto = (col.crypto || 0) + q.price;
@@ -3959,7 +3967,7 @@ const Colony = (() => {
     if (!d || d.name !== name) return null;
     col.buildGoal = 'ship'; col.shipGoal = name;
     const cost = shipCost(null, d), C = col.comp = col.comp || {};
-    const keepOf = pick.role === 'miner' ? leanKeep : compKeep;
+    const keepOf = pick.role === 'miner' || pick.role === 'rescue' ? leanKeep : compKeep;
     if (!Object.keys(cost).every(k => (C[k] || 0) - keepOf(col, k) >= cost[k])) return null;
     for (const k in cost) C[k] -= cost[k];
     col.yard = { name, left: shipBuildTicks(d), role: pick.role };
@@ -4874,6 +4882,9 @@ const Colony = (() => {
       const miners0 = fleetOf(col).filter(x => Ship.hasMiner(x) && !militaryRole(typeof shipRole === 'function' ? shipRole(x) : null));
       const atWork = miners0.length && miners0.every(x => x.route && x.route.target === 'line'
         && !(x.route.idleTick != null && col.t - x.route.idleTick >= COL.DAY_TICKS));
+      // спасатель — первым (fleetPlan ставит его в начало): сравнение с шахтой ему не нужно, он не добывает. С бронью как у добытчика
+      // (leanKeep) — иначе он держал бы очередь, пока не наберётся вся бронь компонентов.
+      if (fp.afford && fp.now[0] && fp.now[0].role === 'rescue') return shipStep(col, fp.now[0]);
       const pick = fp.now.find(x => x.role === 'miner')
         || (fp.afford && atWork ? { role: 'miner', why: 'рост флота: крипта позволяет, добытчиков ' + miners0.length + ', все при деле' } : null);
       if (pick) {
@@ -7231,7 +7242,9 @@ const Ship = (() => {
     let got = 0;
     if (k === 'food') {
       got = Math.min(want, Colony.roomLeft(col));
-      col.food += got;
+      // СТАНЦИЯ — ПИЩА ОДНИМ ЗАПАСОМ (2026-12-18): паёк корабля = пища 1 ур., ложится туда же, куда пища фермы. Отдельный счёт
+      // (col.food) не видели ни ферма, ни нехватка пищи, ни паёк кораблей: на 12 станциях лежало 93 тыс. при голодных экипажах
+      if (col.station) { col.comp = col.comp || {}; col.comp.food1 = (col.comp.food1 || 0) + got; } else col.food += got;
     } else if (/^meal\d$/.test(k)) {                 // пища куполов — в их запас
       got = Math.min(want, Colony.roomLeft(col));
       col.comp = col.comp || {};

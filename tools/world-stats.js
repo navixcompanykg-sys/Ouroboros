@@ -63,6 +63,14 @@ const data = runs.map(r => {
     'Станций с вахтой': { v: (r.f.traders || []).filter(t => t.station && (t.station.pop || 0) > 0).length },
     'Вахта станции, жителей': { s: stat((r.f.traders || []).filter(t => t.station).map(t => t.station.pop || 0)) },
     'Построек на станции': { s: stat((r.f.traders || []).filter(t => t.station).map(t => (t.station.buildings || []).filter(b => !b.dead).length)) },
+    // КОРАБЛИ СТАНЦИЙ (просьба пользователя 2026-12-18) — флот снабжения (station.fleet) и полученное с верфей (stats.shipsGot)
+    'Кораблей у станции': { s: stat((r.f.traders || []).filter(t => t.station).map(t => (t.station.fleet || []).filter(x => !x.dead).length)) },
+    'Кораблей станций всего, по сборкам': { v: (() => { const m = {}; let n = 0; for (const t of r.f.traders || []) for (const x of (t.station || {}).fleet || []) if (!x.dead) { n++; m[x.design] = (m[x.design] || 0) + 1; }
+      return n + (n ? ' (' + Object.entries(m).map(([k, v]) => k + ' ' + v).join(', ') + ')' : ''); })() },
+    'Кораблей получено торговцами с верфей': { v: (r.f.traders || []).reduce((a, t) => a + ((t.stats || {}).shipsGot || 0), 0) },
+    'Построек станций всего, по видам': { v: (() => { const m = {}; let n = 0; for (const t of r.f.traders || []) for (const b of (t.station || {}).buildings || []) if (!b.dead) { n++; m[b.kind] = (m[b.kind] || 0) + 1; }
+      return n + (n ? ' (' + Object.entries(m).map(([k, v]) => k + ' ' + v).join(', ') + ')' : ''); })() },
+    'Паёк на складе станции (отдельный счёт)': { s: stat((r.f.traders || []).filter(t => t.station).map(t => t.station.food || 0)) },
     'Пища на станции (в штуках 1 ур.)': { s: stat((r.f.traders || []).filter(t => t.station).map(t => { const C = t.station.comp || {}; return (C.food1 || 0) + (C.food2 || 0) * 8 / 3 + (C.food3 || 0) * 8; })) },
     'Склад станции, сырья': { s: stat((r.f.traders || []).filter(t => t.station).map(t => sumObj(t.station.stock))) },
     'Лотов на общей бирже': { v: ((r.f.exchange || {}).lots || []).length },
