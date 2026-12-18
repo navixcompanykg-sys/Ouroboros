@@ -994,7 +994,8 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
           .map(b => b.kind + (b.lvl || 1) + (b.unpaid > st.t ? ' стоит: нечем платить' : '') + (b.off ? ' без энергии' : '') + (b.missed ? ' долг ' + b.missed : ''));
         const E = Lg.energy || {};
         console.log('  #' + (t.id - 2000000) + ' вахта ' + (st.pop || 0) + ' + экипажей на станции ' + hands + ' · ' + (B.join(', ') || 'рабочих модулей нет')
-          + ' · крипта ' + f(t.crypto) + ' · батарей ' + f((st.comp || {}).energy1 || 0) + ', пищи ' + f((st.comp || {}).food1 || 0) + ', буров ' + f((st.comp || {}).equip1 || 0));
+          + ' · крипта ' + f(t.crypto) + ' · батарей ' + f((st.comp || {}).energy1 || 0) + ', пищи ' + f((st.comp || {}).food1 || 0) + ', буров ' + f((st.comp || {}).equip1 || 0)
+          + ', паёк ' + f(st.food || 0) + ' · кораблей ' + (st.fleet || []).filter(x => !x.dead).length + ', с верфей ' + ((t.stats || {}).shipsGot || 0));
         console.log('     энергия за такт: спрос ' + f(E.demand || 0) + ' · получено ' + f(E.got || 0) + ' из ' + f(E.need || 0) + ' · батарей делать до ' + f(E.makeDay || 0) + '/сут, расход ' + f(E.battOut || 0) + '/сут');
         for (const [k, r] of Object.entries(Lg.raw || {}).sort((a, b) => (a[1].days ?? 1e9) - (b[1].days ?? 1e9)))
           console.log('     ' + k.padEnd(9) + ' приход ' + f(r.in).padStart(7) + ' · расход ' + f(r.out).padStart(7) + ' · запас ' + f(r.stock).padStart(8)
