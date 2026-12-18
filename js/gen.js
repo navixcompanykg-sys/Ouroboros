@@ -81,7 +81,7 @@ function generateSystem(gstar) {
 
     // Период обращения по 3-му закону Кеплера: T ∝ a^1.5 / sqrt(M).
     // 240 реальных секунд на оборот на 1 а.е. у звезды массой Солнца.
-    const period = 240 * Math.pow(a / AU, 1.5) / Math.sqrt(star.mass);
+    const period = 240 * Math.pow(a / AU, 1.5) / Math.sqrt(star.mass) * ORBIT_SLOW;   // × ORBIT_SLOW — data.js
 
     // Состояние жизни: только там, где у типа планеты есть биомасса в базе.
     const habitable = type === 'rocky' && d > 0.8 && d < 1.4;
@@ -197,7 +197,7 @@ function stationBody(sys, i) {
   if (!host || slot >= STATION_ORBITS || slot < (host.moons || []).length) return null;
   const lo = host.orbitR + 2.5, hi = host.clearR - 1.5;
   const ma = lo + (hi - lo) * (slot + 0.5) / STATION_ORBITS;
-  const period = MOONS.period0 * Math.pow(Math.max(1, ma) / Math.max(1, lo), 1.5);
+  const period = MOONS.period0 * Math.pow(Math.max(1, ma) / Math.max(1, lo), 1.5) * ORBIT_SLOW;
   return { index: i, moonOf: host.index, station: true, slot, name: host.name + ' — станция ' + (slot + 1),
     type: 'station', a: host.a, d: host.d, phase: host.phase, omega: host.omega, period: host.period, tempK: host.tempK,
     ma, mphase: slot * 1.047, momega: 2 * Math.PI / period, r: 0.5, clearR: 1, orbitR: 0.9,
@@ -271,7 +271,7 @@ function generateMoons(gstar, star, p) {
     const ma = lo + (hi - lo) * (k + 0.5 + rand(-0.3, 0.3)) / n;
     const size = big ? rand(1.3, 1.7) : rand(0.7, 1.1);
     const retro = k === n - 1 && n >= 3 && rng() < 0.25;                  // дальняя — иногда захваченная, обратная
-    const period = MOONS.period0 * Math.pow(Math.max(1, ma) / Math.max(1, lo), 1.5);
+    const period = MOONS.period0 * Math.pow(Math.max(1, ma) / Math.max(1, lo), 1.5) * ORBIT_SLOW;
     const idx = moonIndex(p.index, k);
     out.push({
       index: idx, moonOf: p.index, moonNo: k, kind, kindName: K.name,
@@ -481,7 +481,7 @@ function fitOrbits(planets, star, sqrtL) {
   for (let i = k + 1; i < n; i++) {
     const p = planets[i];
     p.d = p.a / (AU * sqrtL);
-    p.period = 240 * Math.pow(p.a / AU, 1.5) / Math.sqrt(star.mass);
+    p.period = 240 * Math.pow(p.a / AU, 1.5) / Math.sqrt(star.mass) * ORBIT_SLOW;
     p.omega = (Math.PI * 2) / p.period;
     p.tempK = Math.round(278 * Math.pow(star.lum, 0.25) / Math.sqrt(p.a / AU));
   }

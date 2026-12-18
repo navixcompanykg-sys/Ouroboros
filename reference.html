@@ -184,7 +184,7 @@
         `<td>${KIND[GUN_ANIM[k].kind]}: ${howFire(GUN_ANIM[k])}</td>` +
         `<td>${speedCell(k, t)}</td><td>${f(gunFlightTime(k, t, gunRange(k, t)), 2)} с</td>` +
         `<td>${f(gunDamage(k, t))}</td><td>${GUN_ANIM[k].hits}</td>` +
-        `<td>${f(gunBurstDamage(k, t))}</td><td>${gunBurstAmmo(k) || '—'}</td>` +
+        `<td>${f(gunBurstDamage(k, t))}</td><td>${(gunBurstAmmo(k) || '—') + (GUN_CELL[k] ? ' + энергоблок ' + t + ' ур.' : '')}</td>` +
         `<td style="color:${col.body}">${col.name}</td></tr>`;
     }).join('')).join('');
   $('guns-note').innerHTML =

@@ -88,6 +88,76 @@ const Npc = (() => {
   const dead = col => !col || (col.pop <= 0 && !(col.ship && col.ship.pax > 0)) ||
     (Colony.live(col).length === 0 && (col.t - (col.born || col.t)) >= GRACE_DAYS * COL.DAY_TICKS);
 
+  // ---------- ЦВЕТ КОЛОНИИ (слово пользователя 2026-12-18: «дай 12 колониям 12 цветов») ----------
+  // Цвет — по номеру места col.npcSlot (0…11), а не по звезде: погибшая колония отдаёт место, новая берёт первое свободное.
+  // Старым сохранениям номер раздаётся при первом обращении. Только показ — на экономику не влияет.
+  const NPC_COLORS = ['#ff5a5a', '#ff9f3a', '#ffd83a', '#9be83a', '#2fd47a', '#2fe0d0',
+    '#3ab4ff', '#4a6dff', '#9a5aff', '#e05aff', '#ff5ab4', '#c8a07a'];
+  function slotOf(col) {
+    if (!col) return null;
+    if (col.npcSlot == null) {
+      const used = new Set(World.npcList().map(e => e.col && e.col.npcSlot).filter(x => x != null));
+      let s = 0; while (used.has(s) && s < NPC_COLORS.length - 1) s++;
+      col.npcSlot = s;
+    }
+    return col.npcSlot;
+  }
+  const colorOf = col => { const s = slotOf(col); return s == null ? null : NPC_COLORS[s % NPC_COLORS.length]; };
+  // Колония NPC по звезде её дома (вахты и станции помнят дом в col.npcHome / владельце 'npc:<звезда>').
+  const homeCol = star => { const e = World.npcList().find(x => x.star === star); return e ? e.col : null; };
+  // Хозяйства колоний NPC у звезды: [{ planet, col — то, что стоит на теле, home — колония-хозяин, color, pop, sub }].
+  // Колония — всегда (и пока колонисты ещё на корабле), вахта или станция — когда на ней есть живые постройки.
+  function ownedAt(star) {
+    const out = [];
+    for (const e of World.npcList()) {
+      const color = colorOf(e.col);
+      if (e.star === star) out.push({ planet: e.planet, col: e.col, home: e.col, color, pop: e.col.pop || 0 });
+      for (const k in (e.col && e.col.npcSubs) || {}) {
+        const [st, pl] = k.split(':').map(Number), sub = e.col.npcSubs[k];
+        if (st === star && Colony.live(sub).length) out.push({ planet: pl, col: sub, home: e.col, color, pop: sub.pop || 0, sub: true });
+      }
+    }
+    return out;
+  }
+  // ЧЕМ ЗАНЯТ КОРАБЛЬ (слово пользователя 2026-12-19: «на кораблях, которые видимы, не написано при наведении, чем они заняты
+  // сейчас»): v — запись shipsView. Маршрут или путевой лист — Routes.status (корабли колоний и снабженцы станций), иначе — работа
+  // торговца (job: летит / копает / стоит и почему), SOS и трос — первыми. Только текст, решений здесь нет.
+  const placeCache = {};
+  function placeName(star, planet) {
+    const k = star + ':' + planet; if (placeCache[k]) return placeCache[k];
+    const st = World.galaxy().stars[star]; if (!st) return '?';
+    let b = null; if (planet != null) { try { b = sysBody(generateSystem(st), planet); } catch (e) { b = null; } }
+    return (placeCache[k] = b ? b.name : 'звезда ' + st.name);
+  }
+  function doing(v, now) {
+    const sh = v.ship, j = v.job;
+    const left = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 90 ? s + ' с' : s < 5400 ? Math.round(s / 60) + ' мин' : (s / 3600).toFixed(1).replace('.', ',') + ' ч'; };
+    if (Ship.sosOf && Ship.sosOf(sh)) return 'SOS — жизнеобеспечение кончилось, ждёт помощи';
+    if (sh.towedBy) return 'на тросе у спасателя';
+    const rs = sh.route && typeof Routes !== 'undefined' && Routes.status ? Routes.status(sh, now) : null;
+    if (rs) return rs;
+    if (j && j.kind === 'fly' && j.to) return 'летит к ' + placeName(j.to.star, j.to.planet) + (j.why ? ' — ' + j.why : '') + (j.until > now ? ' · прилёт через ' + left(j.until - now) : '');
+    if (j && j.kind === 'mine') return 'копает на ' + placeName(sh.star, sh.planet);
+    const at = (sh.landed ? 'стоит на ' : 'на орбите ') + placeName(sh.star, sh.planet);
+    if (j && j.kind === 'idle') return at + (j.why ? ' — ' + j.why : '') + (j.until > now ? ' · новое решение через ' + left(j.until - now) : ' · ждёт решения');
+    return at + (v.kind === 'trader' ? ' · ждёт решения' : '');
+  }
+  // Звёзды с колониями NPC для карты галактики: [{ star, color, pop }] — население дома и вахт вместе.
+  function colonyStars() {
+    return World.npcList().map(e => {
+      let pop = e.col.pop || 0;
+      for (const k in e.col.npcSubs || {}) pop += e.col.npcSubs[k].pop || 0;
+      return { star: e.star, color: colorOf(e.col), pop };
+    });
+  }
+  // Цвет корабля по хозяину (shipsView: v.home — звезда дома): флот колонии — цвет колонии; торговец — цвет колонии ЕГО
+  // системы (слово пользователя 2026-12-18: «торговцам те же цвета, как у колоний в их системе»), отличает их форма метки.
+  function shipColor(v) {
+    if (!v || (v.kind !== 'npc' && v.kind !== 'trader') || v.home == null) return null;
+    return colorOf(homeCol(v.home));
+  }
+  const traderColor = t => t ? colorOf(homeCol(t.colStar)) : null;
+
   // ---------- посев и поддержание числа ----------
   // Доводит число живых колоний NPC до NPC_COLONIES. Зовётся и при первом запуске (посев), и
   // после смерти (возрождение на другой случайной звезде) — это одно и то же действие.
@@ -103,7 +173,10 @@ const Npc = (() => {
       if (!spot) break;                                   // свободных мест не нашлось — не зацикливаемся
       const surf = surfaceOf(spot.star, spot.planet);
       if (!surf) { taken.push(spot.star); continue; }
-      World.putNpc(spot.star, spot.planet, born(now, spot, surf));
+      const nc = born(now, spot, surf);
+      World.putNpc(spot.star, spot.planet, nc);
+      slotOf(nc);                                         // цвет — первое свободное место
+      World.save();
       taken.push(spot.star);
       made++;
     }
@@ -268,7 +341,7 @@ const Npc = (() => {
     const ship = traderShip(now, id, TRADER_DESIGN, e.star, e.planet);
     const t = { id, colStar: e.star, crypto: TRADER_CRYPTO, ship, mem: {}, born: now };
     if (typeof TRADER_DESIGN2 === 'string') t.ship2 = traderShip(now, id + 1000000, TRADER_DESIGN2, e.star, e.planet);
-    t.station = stationBorn(now, t, e.star);
+    t.station = stationBorn(now, t, e.star); stationPurse(t);   // кошелёк станции — сразу торговца, не игрока
     if (t.station) for (const sh of [t.ship, t.ship2]) if (sh) { sh.star = t.station.star; sh.planet = t.station.planet; sh.landed = true; }   // старт — со станции
     return t;
   }
@@ -1445,7 +1518,13 @@ const Npc = (() => {
     const st = t.station; if (!st) return null;
     if (st.food > 0) { st.comp = st.comp || {}; st.comp.food1 = (st.comp.food1 || 0) + st.food; st.food = 0; }   // прежний отдельный счёт пайка — в общий запас
     const d = Object.getOwnPropertyDescriptor(st, 'crypto');
-    if (!d || !d.get) Object.defineProperty(st, 'crypto', { get: () => t.crypto, set: v => { t.crypto = v; }, enumerable: false, configurable: true });
+    // Colony.blank уже повесил на станцию окно в кошелёк ИГРОКА (Colony.wallet) — его заменяем тоже (найдено 2026-12-18: колонии
+    // платили торговцам за товар со станции деньгами игрока — стартовая 1 000 уходила за пару часов). Окно прогона (__purse) не трогаем.
+    const g = d && d.get;
+    if (!g || (!g.__trader && !g.__purse)) {
+      const get = () => t.crypto; get.__trader = true;
+      Object.defineProperty(st, 'crypto', { get, set: v => { t.crypto = v; }, enumerable: false, configurable: true });
+    }
     return st;
   }
   function traderFill(now) {
@@ -2748,19 +2827,23 @@ const Npc = (() => {
     for (const e of World.npcList()) {
       const home = gs[e.star] ? gs[e.star].name : '?';
       for (const sh of (e.col && e.col.fleet) || []) if (!sh.dead)
-        out.push({ ship: sh, kind: 'npc', owner: 'колония ' + home, at: typeof Routes !== 'undefined' && Routes.where ? Routes.where(sh, now) : pos(sh) });
+        out.push({ ship: sh, kind: 'npc', home: e.star, owner: 'колония ' + home, at: typeof Routes !== 'undefined' && Routes.where ? Routes.where(sh, now) : pos(sh) });
+      // спасатель колонии и угнанные ею корабли (colRescuer) живут вне col.fleet — без этого их не было на картах
+      const c = e.col || {};
+      if (c.rescuer && !c.rescuer.dead) out.push({ ship: c.rescuer, kind: 'npc', home: e.star, owner: 'колония ' + home + ', спасатель', job: c.rjob, at: pos(c.rescuer, c.rjob) });
+      for (const sh of c.prizes || []) if (!sh.dead) out.push({ ship: sh, kind: 'npc', home: e.star, owner: 'колония ' + home + ', угнанный', at: pos(sh) });
     }
     // свои корабли игрока (кроме активного — его рисует экран отдельно): опознаны всегда
     if (typeof World.fleet === 'function') { const act = World.activeId(); for (const sh of World.fleet()) if (!sh.dead && sh.id !== act)
       out.push({ ship: sh, kind: 'own', owner: 'мой корабль', at: typeof Routes !== 'undefined' && Routes.where ? Routes.where(sh, now) : pos(sh) }); }
     if (typeof World.traderList === 'function') for (const t of World.traderList()) {
       const nm = 'торговец #' + (t.id - TRADER_ID);
-      if (t.ship && !t.ship.dead) out.push({ ship: t.ship, kind: 'trader', owner: nm, job: t.job, at: pos(t.ship, t.job) });
-      if (t.ship2 && !t.ship2.dead) out.push({ ship: t.ship2, kind: 'trader', owner: nm, job: t.job2, at: pos(t.ship2, t.job2) });
+      if (t.ship && !t.ship.dead) out.push({ ship: t.ship, kind: 'trader', home: t.colStar, owner: nm, job: t.job, at: pos(t.ship, t.job) });
+      if (t.ship2 && !t.ship2.dead) out.push({ ship: t.ship2, kind: 'trader', home: t.colStar, owner: nm, job: t.job2, at: pos(t.ship2, t.job2) });
       for (const sh of (t.station && t.station.fleet) || []) if (!sh.dead)
-        out.push({ ship: sh, kind: 'trader', owner: nm + ', снабжение станции', at: typeof Routes !== 'undefined' && Routes.where ? Routes.where(sh, now) : pos(sh) });
-      if (t.rescue && !t.rescue.dead) out.push({ ship: t.rescue, kind: 'trader', owner: nm + ', спасатель', job: t.rjob, at: pos(t.rescue, t.rjob) });
-      for (const sh of t.prizes || []) if (!sh.dead) out.push({ ship: sh, kind: 'trader', owner: nm + ', угнанный', at: pos(sh) });
+        out.push({ ship: sh, kind: 'trader', home: t.colStar, owner: nm + ', снабжение станции', at: typeof Routes !== 'undefined' && Routes.where ? Routes.where(sh, now) : pos(sh) });
+      if (t.rescue && !t.rescue.dead) out.push({ ship: t.rescue, kind: 'trader', home: t.colStar, owner: nm + ', спасатель', job: t.rjob, at: pos(t.rescue, t.rjob) });
+      for (const sh of t.prizes || []) if (!sh.dead) out.push({ ship: sh, kind: 'trader', home: t.colStar, owner: nm + ', угнанный', at: pos(sh) });
     }
     // SOS (слово пользователя 2026-12-13: «корабли с сигналом SOS видно на карте галактики»): сигнал открытый — его видят все,
     // и вне зоны обсерватории тоже (карта рисует его отдельно).
@@ -2930,5 +3013,5 @@ const Npc = (() => {
   }
 
   if (Colony.setBankProbe) Colony.setBankProbe({ mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake });   // сразу: экраны читают цены до первого пульса
-  return { beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, allShips, sosList, keyOf, TRADER_CRYPTO, TR, RESCUE, exch, exLots, exStats, exList, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive };
+  return { NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, allShips, sosList, keyOf, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, exStats, exList, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive };
 })();

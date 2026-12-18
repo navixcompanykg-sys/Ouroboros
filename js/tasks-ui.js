@@ -11,7 +11,7 @@ const TasksUI = (() => {
   const bodyName = (s, p) => { const st = World.galaxy().stars[s], b = st && sysBody(generateSystem(st), p); return b ? b.name : st ? st.name : '—'; };
   const kpc = (a, b) => { const g = World.galaxy().stars; return Math.hypot(g[a].x - g[b].x, g[a].y - g[b].y).toFixed(2).replace('.', ',') + ' кпк'; };
   const npcCol = (s, p) => (World.npcList().find(e => e.star === s && e.planet === p) || {}).col || null;
-  const station = (s, p) => (World.traderList().find(t => t.station && t.station.star === s && t.station.planet === p) || {}).station || null;
+  const station = (s, p) => { const T = World.traderList().find(t => t.station && t.station.star === s && t.station.planet === p); return T ? (Npc.stationPurse ? Npc.stationPurse(T) : T.station) : null; };   // кошелёк станции — торговца
   const row = (head, sub, btn) => `<div class="task-row"><div><b>${head}</b><span>${sub}</span></div>${btn || ''}</div>`;
   function html(ship, star, planet) {
     if (typeof Npc === 'undefined') return '';

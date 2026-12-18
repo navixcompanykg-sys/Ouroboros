@@ -168,6 +168,12 @@ const Routes = (() => {
       if (to) return { fly: true, from: { star: r.leg.star, planet: r.leg.planet }, to: { star: to.star, planet: to.planet },
         k: Math.max(0, Math.min(1, (now - r.leg.t0) / Math.max(1, r.until - r.leg.t0))) };
     }
+    // ДОЛЕТЕЛ, НО ПРИЛЁТ ЕЩЁ НЕ ЗАСЧИТАН (такт колонии — раз в 10 минут): в полёте у корабля нет тела (ship.planet = null), и карта
+    // рисовала его в центре системы, у звезды (найдено 2026-12-19: «корабли NPC летают куда-то вообще»). До такта — у цели рейса.
+    if (ph && ship.planet == null) {
+      const to = ph === 'home' ? r.home : r.dest;
+      if (to) return { star: to.star, planet: to.planet, landed: false };
+    }
     return { star: ship.star, planet: ship.planet, landed: !!ship.landed };
   }
   const galNow = () => (typeof World !== 'undefined' && typeof World.galaxy === 'function' && World.galaxy()) || Colony.galaxyOf();

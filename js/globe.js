@@ -149,8 +149,68 @@ const Globe = (() => {
       c.stroke();
     });
 
-    // Постройки — коробки на стойках: основание на плите, верх приподнят по нормали.
+    // Постройки: МОДЕЛЬКИ (BModels, слово пользователя 2026-12-18) стоят на плите; несколько построек гекса — по кругу вокруг
+    // центра плиты, дальние (к горизонту) рисуются первыми. Стройка — кружок прогресса на стойке, прочие метки — коробка.
+    // Подпись — только у гекса под курсором и выделенного (o.hover, o.sel): полное имя каждой постройки.
+    const byHex = new Map();
+    for (const m of (o.marks || [])) if (m.model) { const k = m.q + ',' + m.r; byHex.set(k, (byHex.get(k) || 0) + 1); }
+    const seenHex = new Map(), models = [], labels = new Map();
     for (const m of (o.marks || [])) {
+      if (!m.model) continue;
+      const h = hexes.find(x => x.q === m.q && x.r === m.r); if (!h) continue;
+      const cell = L.first.get(h); if (!cell) continue;
+      const k = m.q + ',' + m.r, n = byHex.get(k), i = seenHex.get(k) || 0; seenHex.set(k, i + 1);
+      // место на плите: касательные оси ячейки — «восток» t1 (от оси планеты) и «север» t2; несколько построек — по кругу
+      const cell2 = cell.p, ref = Math.abs(cell2[1]) < 0.95 ? [0, 1, 0] : [1, 0, 0];
+      const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const nz = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+      const cs = Math.sqrt(4 * Math.PI / L.S.cells.length);           // размер плиты на единичном шаре
+      const off = n > 1 ? 0.22 * cs : 0, a = i * 2 * Math.PI / Math.max(1, n);
+      let e1 = nz(cr(ref, cell2)), e2 = cr(cell2, e1);
+      const P0 = nz([0, 1, 2].map(j => cell2[j] + (e1[j] * Math.cos(a) + e2[j] * Math.sin(a)) * off));
+      e1 = nz(cr(ref, P0)); e2 = cr(P0, e1);
+      const cen = spin(P0, view.yaw, view.pitch);
+      if (cen.z <= 0.03) continue;
+      models.push({ m, P0, e1, e2, k: cs * (n > 1 ? 0.17 : 0.27), z: cen.z });
+      if (m.label && (h === o.hover || h === o.sel)) { const L2 = labels.get(h) || { x: 0, y: 1e9, list: [] }; labels.set(h, L2);
+        const kk = cs * (n > 1 ? 0.17 : 0.27), top = toScreen(spin(P0.map((v, j) => v * (1 + kk * 2.4)), view.yaw, view.pitch), view);
+        L2.list.push(m); L2.x += top.x; L2.y = Math.min(L2.y, top.y - 6); L2.n = (L2.n || 0) + 1; }
+    }
+    // 3D: каждая модель — грани в своей системе (BModels.mesh) → точка шара → поворот шара → экран. Основания цвета хозяина —
+    // первыми (лежат на плите), грани всех моделей — от дальних к ближним, спиной к зрителю — не рисуются.
+    if (typeof BModels !== 'undefined' && models.length) {
+      const W = (M0, lp) => M0.P0.map((v, j) => v + (lp[0] * M0.e1[j] + lp[1] * M0.e2[j] + lp[2] * M0.P0[j]) * M0.k);
+      const faces = [];
+      for (const M0 of models) {
+        const own = M0.m.color || M0.m.stroke;
+        if (own) {
+          c.beginPath();
+          for (let s2 = 0; s2 <= 20; s2++) { const t = s2 / 20 * Math.PI * 2;
+            const p = toScreen(spin(W(M0, [Math.cos(t) * 1.2, Math.sin(t) * 1.2, 0.02]), view.yaw, view.pitch), view);
+            s2 ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y); }
+          c.closePath(); c.fillStyle = 'rgba(8,14,26,0.5)'; c.fill();
+          c.strokeStyle = own; c.lineWidth = Math.max(1.2, view.rad * M0.k * 0.12); c.stroke();
+        }
+        for (const f of BModels.mesh(M0.m.model)) {
+          const nw = [0, 1, 2].map(j => f.n[0] * M0.e1[j] + f.n[1] * M0.e2[j] + f.n[2] * M0.P0[j]);
+          const ns = spin(nw, view.yaw, view.pitch);
+          if (ns.z <= 0.001) continue;
+          const pts = f.pts.map(lp => spin(W(M0, lp), view.yaw, view.pitch));
+          faces.push({ f, ns, pts, z: pts.reduce((s, p) => s + p.z, 0) / pts.length });
+        }
+      }
+      faces.sort((A, B) => A.z - B.z);
+      c.lineJoin = 'round';
+      for (const F of faces) {
+        c.beginPath();
+        F.pts.forEach((p, j) => { const s = toScreen(p, view); j ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); });
+        c.closePath();
+        c.fillStyle = BModels.shade(F.f, F.ns); c.fill();
+        if (!F.f.a) { c.strokeStyle = 'rgba(0,0,0,0.28)'; c.lineWidth = 0.6; c.stroke(); }   // стекло (купол) — без сетки рёбер
+      }
+    }
+    for (const m of (o.marks || [])) {
+      if (m.model) continue;
       const h = hexes.find(x => x.q === m.q && x.r === m.r); if (!h) continue;
       const cell = L.first.get(h); if (!cell) continue;
       const cen = spin(cell.p, view.yaw, view.pitch);
@@ -194,6 +254,21 @@ const Globe = (() => {
         pts.forEach((p, k) => { const s = toScreen(p, view); k ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); });
         c.closePath();
         c.strokeStyle = '#ffffff'; c.lineWidth = 2.5; c.stroke();
+      });
+    }
+    // ПОДПИСИ ПОСТРОЕК гекса под курсором и выделенного — плашка над моделями, строка на постройку
+    for (const L2 of labels.values()) {
+      const fs = 12, lh = 16, x = L2.x / L2.n;
+      c.font = fs + 'px system-ui, sans-serif';
+      const w = Math.max(...L2.list.map(m => c.measureText(m.label).width)) + 22, hgt = L2.list.length * lh + 8;
+      const bx = x - w / 2, by = Math.max(4, L2.y - hgt);
+      c.fillStyle = 'rgba(10,16,30,0.9)'; c.strokeStyle = 'rgba(143,180,255,0.6)'; c.lineWidth = 1;
+      c.beginPath(); if (c.roundRect) c.roundRect(bx, by, w, hgt, 6); else c.rect(bx, by, w, hgt); c.fill(); c.stroke();
+      c.textAlign = 'left'; c.textBaseline = 'middle';
+      L2.list.forEach((m, i) => {
+        const yy = by + 4 + lh * i + lh / 2;
+        c.fillStyle = m.color || m.stroke || '#8fb4ff'; c.beginPath(); c.arc(bx + 9, yy, 3.5, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#e6eeff'; c.fillText(m.label, bx + 17, yy + 0.5);
       });
     }
     c.restore();

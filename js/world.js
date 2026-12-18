@@ -104,6 +104,7 @@ const World = (() => {
   // PLAYER_START_DESIGN, без своей колонии. Признак state.trader — у старых сохранений его нет, у них всё по-прежнему
   // (стартовая колония игрока, Ship.ensureStartColony).
   const PLAYER_START_CRYPTO = 1000;
+  const WARM_MS = 86400000;   // сутки
   function initFleet() {
     const fresh = !(state.star >= 0) && !state.ship;
     if (!(state.star >= 0)) state.star = startStarId();
@@ -113,6 +114,10 @@ const World = (() => {
       // кредит = крипта, единица одна). Первая колония игрока стартового капитала COL.CRYPTO_START уже не получает —
       // кошелёк заведён (Colony.purseFunded).
       state.crypto = PLAYER_START_CRYPTO;
+      // МИР ЖИВЁТ ДО ИГРОКА (слово пользователя 2026-12-18: «старт игрока делай спустя сутки со старта мира перемоткой, чтоб
+      // мир был уже более-менее оживлённым»): колонии NPC и торговцы рождаются WARM_MS назад, пульс (heartbeat.js) прокручивает
+      // их до «сейчас» по тактам; state.warm.t — докуда дошли (перезагрузка продолжает с него), null — готово.
+      state.warm = { t: Date.now() - WARM_MS };
     }
     state.fleet = [{
       id: 1, design: state.design || (state.trader ? PLAYER_START_DESIGN : typeof START_DESIGN === 'string' ? START_DESIGN : null),
@@ -319,6 +324,7 @@ const World = (() => {
     get crypto() { return state.crypto; },
     set crypto(v) { state.crypto = v; },
     hexLog, amTaken, amTake, planetOwner, towSync, isTrader: () => { fleet(); return !!state.trader; },
+    warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
     hitAt, setHitAt, hitLeft,
     ship: () => state.ship || null,
