@@ -119,6 +119,29 @@ const Npc = (() => {
     }
     return out;
   }
+  // ЧЕМ ЗАНЯТ КОРАБЛЬ (слово пользователя 2026-12-19: «на кораблях, которые видимы, не написано при наведении, чем они заняты
+  // сейчас»): v — запись shipsView. Маршрут или путевой лист — Routes.status (корабли колоний и снабженцы станций), иначе — работа
+  // торговца (job: летит / копает / стоит и почему), SOS и трос — первыми. Только текст, решений здесь нет.
+  const placeCache = {};
+  function placeName(star, planet) {
+    const k = star + ':' + planet; if (placeCache[k]) return placeCache[k];
+    const st = World.galaxy().stars[star]; if (!st) return '?';
+    let b = null; if (planet != null) { try { b = sysBody(generateSystem(st), planet); } catch (e) { b = null; } }
+    return (placeCache[k] = b ? b.name : 'звезда ' + st.name);
+  }
+  function doing(v, now) {
+    const sh = v.ship, j = v.job;
+    const left = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 90 ? s + ' с' : s < 5400 ? Math.round(s / 60) + ' мин' : (s / 3600).toFixed(1).replace('.', ',') + ' ч'; };
+    if (Ship.sosOf && Ship.sosOf(sh)) return 'SOS — жизнеобеспечение кончилось, ждёт помощи';
+    if (sh.towedBy) return 'на тросе у спасателя';
+    const rs = sh.route && typeof Routes !== 'undefined' && Routes.status ? Routes.status(sh, now) : null;
+    if (rs) return rs;
+    if (j && j.kind === 'fly' && j.to) return 'летит к ' + placeName(j.to.star, j.to.planet) + (j.why ? ' — ' + j.why : '') + (j.until > now ? ' · прилёт через ' + left(j.until - now) : '');
+    if (j && j.kind === 'mine') return 'копает на ' + placeName(sh.star, sh.planet);
+    const at = (sh.landed ? 'стоит на ' : 'на орбите ') + placeName(sh.star, sh.planet);
+    if (j && j.kind === 'idle') return at + (j.why ? ' — ' + j.why : '') + (j.until > now ? ' · новое решение через ' + left(j.until - now) : ' · ждёт решения');
+    return at + (v.kind === 'trader' ? ' · ждёт решения' : '');
+  }
   // Звёзды с колониями NPC для карты галактики: [{ star, color, pop }] — население дома и вахт вместе.
   function colonyStars() {
     return World.npcList().map(e => {
@@ -2935,5 +2958,5 @@ const Npc = (() => {
   }
 
   if (Colony.setBankProbe) Colony.setBankProbe({ mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake });   // сразу: экраны читают цены до первого пульса
-  return { NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, allShips, sosList, keyOf, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, exStats, exList, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive };
+  return { NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, allShips, sosList, keyOf, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, exStats, exList, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive };
 })();

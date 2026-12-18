@@ -138,6 +138,8 @@
   const shipVeiled = () => performance.now() < veilUntil || jumpFx.some(f => f.veil && fxU(f) < 1);
   // Угловая скорость корабля на орбите парковки, рад/с: виток ≈ 30 с (было 0,9 — виток за 7 с,
   // пользователь: «крутится очень быстро»). Орбита парковки условная, не по Кеплеру.
+  const DEPART_TOL = 0.15;     // рад (~9°): допуск «скорость кружения смотрит на цель» при сходе с орбиты
+  const STATION_SPIN = 0.25;   // рад/с: вращение станции (рисунок) и пристыкованного к ней корабля
   const PARK_ORBIT_W = 0.2 / ORBIT_SLOW;   // кружение у планеты медленнее в ORBIT_SLOW раз (data.js), как планеты и луны
   // Уход с орбиты и захват на орбиту — плавные (пользователь: «корабль как останавливается и
   // начинает лететь»): настоящий импульс длится доли секунды, но орбита парковки нарисована в
@@ -171,12 +173,14 @@
   function orderFlyTo(target, mode = flightMode, opts = {}) {
     if (sosBlock()) return;
     ship.jumpIn = false; ship.cruise = null;
+    if (!opts.keepAfter) ship.after = null;   // «после прилёта — добывать» держится только через взлёт и ожидание курса
     if (!opts.tp) ship.tp = null;   // новый приказ отменяет ожидание телепорта
     // target: {planet} или {x, y}
     if (ship.state === 'landed') { ship.pending = { target, mode }; startTakeoff(); return; }
     if (ship.state === 'landing' || ship.state === 'takeoff') { ship.pending = { target, mode }; return; }
     if (target.planet && ship.state === 'orbit' && ship.planet === target.planet) return;
     if (mode === 'eco') {
+      ship.depart = null;
       // Экономно = 1/10 топлива быстрого полёта к той же цели (ECO_FUEL_SHARE), самой быстрой дугой.
       const plan = planEco(orbitWorld(), ecoStart(), target, simT, { dvCap: estimateFast(target).fuel * ecoShare() });
       if (!plan) { say('Дугу к цели не найти — попробуйте быстрый режим'); return; }
@@ -190,6 +194,11 @@
       const est = estimateFast(target);
       if (est.fuel > ship.fuel) { say(`Не хватит топлива: нужно ${fmtDv(est.fuel)}, есть ${fmtDv(ship.fuel)}`); return; }
       ship.eco = null;
+      // СХОД С ОРБИТЫ НА КУРСЕ (слово пользователя 2026-12-19: «у корабля, который вращается по орбите планеты, стартовая скорость не
+      // нулевая — он может дождаться поворота в нужную сторону и сойти с орбиты с унаследованной скоростью вращения»): с орбиты корабль
+      // ждёт точки, где скорость кружения смотрит на цель (DEPART_TOL), и уходит оттуда (opts.now — уже дождался).
+      if (ship.state === 'orbit' && !opts.now && !ship.eco) { ship.depart = { target }; say('Ждём выхода на курс — корабль сойдёт с орбиты, когда скорость кружения повернётся к цели'); renderCard(true); return; }
+      ship.depart = null;
       ship.state = 'flying';
       World.setShip(null);
       ship.planet = target.planet || null;
@@ -220,6 +229,7 @@
     if (ship.state === 'landed' && ship.planet.sector) {      // в секторе: снова встать на добычу
       const me = World.active(); me.mine = { q: ship.planet.sectorNo, r: 0, since: Date.now() }; World.save(); renderCard(true); return;
     }
+    ship.depart = null;   // посадка отменяет ожидание выхода на курс
     if (ship.state !== 'orbit' || !(ship.planet.station || (PLANET_TYPES[ship.planet.type] || {}).landable)) return;   // станция — стыковка
     if (combatLocked('посадка')) return;
     ship.eco = null;
@@ -596,7 +606,7 @@
     if (['landed', 'landing', 'takeoff', 'warpout', 'jumping'].includes(st) || s.tp) { say('Сейчас ручное управление недоступно — сначала взлёт'); return; }
     if (sosBlock()) return;
     if (st === 'orbit') World.setShip(null);
-    setThrottle(0);
+    setThrottle(0); s.depart = null;
     s.eco = null; s.pending = null; s.cruise = null; s.capturing = false; s.planet = null; s.target = null; s.jumpIn = false;
     s.state = 'manual';
     if (s.heading == null) s.heading = Math.hypot(s.vx, s.vy) > 1e-3 ? Math.atan2(s.vy, s.vx) : -Math.PI / 2;
@@ -1043,12 +1053,16 @@
       // Угловая скорость кружения: на поверхности корабль стоит; при взлёте она плавно растёт от 0
       // до орбитальной, при посадке — падает до 0 (пользователь: «на взлёте постепенно разгоняться»).
       // Кружит корабль в ту сторону, в какую подлетел (orbitDir: +1 — против часовой, −1 — по ней).
-      const dir = s.orbitDir || 1, W = dir * PARK_ORBIT_W;
+      // У СТАНЦИИ кружит с её вращением и в ту же сторону — на орбите, при стыковке и отстыковке (слово пользователя 2026-12-19:
+      // «пусть после отстыковки кружит со скоростью станции»).
+      const dir = p.station ? 1 : (s.orbitDir || 1), W = p.station ? STATION_SPIN : dir * PARK_ORBIT_W;
       let w = W;
       if (s.state === 'orbit' && s.eco && s.eco.phase === 'wait') w = phaseRate(s);
-      else if (s.state === 'landed') w = 0;
-      else if (s.state === 'takeoff') w = W * smooth(s.anim);
-      else if (s.state === 'landing') w = W * (1 - smooth(s.anim));
+      // ПРИСТЫКОВАННЫЙ К СТАНЦИИ ВРАЩАЕТСЯ С НЕЙ (слово пользователя 2026-12-19: «станция вращается — пристыкованный корабль должен
+      // вращаться вместе с ней»): угловая скорость — та же, что у рисунка станции (STATION_SPIN, drawStations); на планете стоит.
+      else if (s.state === 'landed') w = p.station ? STATION_SPIN : 0;
+      else if (s.state === 'takeoff') w = p.station ? W : W * smooth(s.anim);   // у станции — без провала скорости
+      else if (s.state === 'landing') w = p.station ? W : W * (1 - smooth(s.anim));
       const cur = s.orbitW ?? w;
       if (s.capturing) {
         // После захвата корабль кружит со скоростью подлёта и плавно замедляется до орбитальной
@@ -1071,6 +1085,14 @@
       if (s.state === 'orbit') {
         s.x = ox; s.y = oy; s.vx = ovx; s.vy = ovy;
         turnTo(s.orbitAng + Math.sign(w || dir) * Math.PI / 2, dt * 2);
+        // ждём выхода на курс: скорость кружения (касательная) смотрит на цель — сходим с орбиты с ней
+        if (s.depart) {
+          const T = s.depart.target, tp = T.planet ? planetPos(T.planet, simT) : T;
+          const want = Math.atan2(tp.y - s.y, tp.x - s.x), tang = s.orbitAng + Math.sign(w || dir) * Math.PI / 2;
+          const diff = Math.atan2(Math.sin(want - tang), Math.cos(want - tang));
+          s.departLeft = Math.abs(w) > 1e-6 ? (((Math.sign(w) * diff) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / Math.abs(w) : 0;
+          if (Math.abs(diff) < DEPART_TOL) { const D = s.depart; s.depart = null; orderFlyTo(D.target, 'fast', { now: true, keepAfter: true }); if (D.cruise && s.state === 'flying') s.cruise = D.cruise; }
+        }
       } else {
         // Посадка/взлёт: корабль скользит между орбитой и поверхностью.
         if (s.state === 'landing') s.anim = Math.min(1, s.anim + dt / 1.6);
@@ -1104,7 +1126,7 @@
         else if (s.anim >= 1 && s.state === 'takeoff') {
           s.state = 'orbit'; renderCard();
           World.setShip(s.planet.index, false);
-          if (s.pending) { const p = s.pending; s.pending = null; orderFlyTo(p.target, p.mode); if (p.cruise && s.state === 'flying') s.cruise = p.cruise; }
+          if (s.pending) { const p = s.pending; s.pending = null; orderFlyTo(p.target, p.mode, { keepAfter: true }); if (p.cruise && s.state === 'flying') s.cruise = p.cruise; else if (p.cruise && s.depart) s.depart.cruise = p.cruise; }
         }
       }
     }
@@ -1157,6 +1179,11 @@
     // На орбите камера приближается к планете.
     if (cam.follow) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.14) / p.orbitR;
     renderCard();
+    // ПРИЛЕТЕЛ К СТАНЦИИ — сразу её окно со «Стыковкой» (иначе пришлось бы снова искать станцию двойным щелчком)
+    if (p.station) openPoint({ planet: p }, p.name, 'станция');
+    // «ЛЕТЕТЬ И ДОБЫВАТЬ» (слово пользователя 2026-12-19: «при выделении поля астероидов нет кнопок встать на орбиту или добывать»):
+    // прилетел к сектору — сразу на добычу (та же посадка, startLanding)
+    if (ship.after && ship.after.land === p.index) { ship.after = null; startLanding(); }
   }
 
   // ---------- Отрисовка ----------
@@ -2056,7 +2083,7 @@
         g.addColorStop(0, 'rgba(' + glow + ',0.35)'); g.addColorStop(1, 'rgba(' + glow + ',0)');
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2.2, 0, Math.PI * 2); ctx.fill();
       }
-      const rot = simT * 0.25 + b.index;
+      const rot = simT * STATION_SPIN + b.index;
       ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(rot);
       // Солнечные панели — два крыла поперёк оси.
       const pw = R * 0.32, pl = R * 0.95;
@@ -2183,9 +2210,7 @@
     const tip = $('tip'), n = npcShipAt(sx, sy);
     if (n) {
       hoverKey = null;
-      const d = n.v.ship.design || 'корабль', job = n.v.job;
-      const what = n.v.kind === 'trader' ? (job ? ({ fly: 'летит', mine: 'копает', idle: 'стоит' }[job.kind] || job.kind) + (job.why ? ' — ' + job.why : '') : '—')
-        : (typeof Routes !== 'undefined' && Routes.status ? Routes.status(n.v.ship, Date.now()) : '');
+      const d = n.v.ship.design || 'корабль', what = Npc.doing ? Npc.doing(n.v, Date.now()) : '';   // чем занят — Npc.doing
       tip.innerHTML = `<b>${d}</b><div class="note">${n.v.kind === 'trader' ? 'Торговец NPC' : 'Корабль NPC'} · ${n.v.owner}</div><div>${what}</div>`;
       tip.hidden = false;
       tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
@@ -2295,10 +2320,16 @@
     if (!pt) { box.hidden = true; return; }
     box.hidden = false;
     $('pt-name').textContent = pt.title; $('pt-type').textContent = pt.sub;
+    // СТЫКОВКА ИЗ ОКНА СТАНЦИИ (слово пользователя 2026-12-19: «нет кнопки посадки на станцию при её выделении — кораблю невозможно
+    // сесть»): корабль на орбите станции — «Стыковка» (та же посадка, startLanding), пристыкован — «Отстыковка» (взлёт).
+    const atSt = pt.target.planet && pt.target.planet.station && ship.planet && ship.planet.index === pt.target.planet.index;
+    $('pt-dock').hidden = !(atSt && (ship.state === 'orbit' || ship.state === 'landed'));
+    $('pt-dock').textContent = ship.state === 'landed' ? 'Отстыковка' : 'Стыковка';
     if (pt.target.planet && ship.planet && ship.planet.index === pt.target.planet.index && ship.state !== 'flying') {   // уже здесь — лететь некуда
       $('pt-v').textContent = '—'; $('pt-est').innerHTML = '<div>Корабль здесь' + (ship.state === 'landed' ? ' (пристыкован)' : ' (на орбите)') + '.</div>';
-      $('pt-fly').disabled = true; $('pt-eco').hidden = true; return;
+      $('pt-fly').disabled = true; $('pt-fly').hidden = !$('pt-dock').hidden; $('pt-eco').hidden = true; return;
     }
+    $('pt-fly').hidden = false;
     const F = pt.full, k = pt.k / 100;
     const cap = F && k < 1 ? Math.max(1, F.peak * k) : null;
     const E = F ? (cap ? estimateFast(pt.target, cap) : F) : null;
@@ -2319,6 +2350,7 @@
     orderFlyTo(target, 'fast');
     if (cap && ship.state === 'flying') ship.cruise = cap;   // orderFlyTo сбрасывает cruise — потолок ставим после
     else if (cap && ship.pending) ship.pending.cruise = cap;
+    else if (cap && ship.depart) ship.depart.cruise = cap;   // ждёт выхода на курс
   }
   function flyPoint(target) {                          // без окна, с последней скоростью
     if (!(ship.accel > 0)) { say('У корабля нет двигателей — лететь нечем'); return; }
@@ -2333,6 +2365,16 @@
     pt = null; renderPt();
     flyCapped(target, cap);
   };
+  // Кнопка стыковки следует за состоянием корабля (посадка и взлёт идут анимацией) — раз в 0,2 с, без пересчёта полёта.
+  function ptDockSync() {
+    if (!pt || !pt.target.planet || !pt.target.planet.station) return;
+    const here = ship.planet && ship.planet.index === pt.target.planet.index, on = here && (ship.state === 'orbit' || ship.state === 'landed');
+    $('pt-dock').hidden = !on; $('pt-dock').textContent = ship.state === 'landed' ? 'Отстыковка' : 'Стыковка';
+    if (here && ship.state !== 'flying') {
+      $('pt-fly').hidden = on; $('pt-est').innerHTML = '<div>Корабль здесь' + (ship.state === 'landed' ? ' (пристыкован)' : ship.state === 'orbit' ? ' (на орбите)' : '') + '.</div>';
+    }
+  }
+  $('pt-dock').onclick = () => { if (ship.state === 'landed') startTakeoff(); else startLanding(); renderPt(); };   // стыковка / отстыковка у станции
   $('pt-eco').onclick = () => { if (!pt) return; const target = pt.target; pt = null; renderPt(); orderFlyTo(target, 'eco'); };
 
   // ---------- Интерфейс ----------
@@ -2385,6 +2427,7 @@
   $('c-close').onclick = () => { selected = null; renderCard(true); };
   $('b-fly').onclick = () => selected && orderFlyTo({ planet: selected }, 'fast');
   $('b-eco').onclick = () => selected && orderFlyTo({ planet: selected }, 'eco');
+  $('b-mine').onclick = () => { if (!selected) return; const p = selected; orderFlyTo({ planet: p }, 'fast'); ship.after = { land: p.index }; renderCard(true); };
   // Режим для щелчка по карте (к планете или в точку); в карточке — обе кнопки.
   function renderMode() { $('b-mode').textContent = flightMode === 'eco' ? 'Режим: экономно' : 'Режим: быстро'; }
   $('b-mode').onclick = () => { flightMode = flightMode === 'eco' ? 'fast' : 'eco'; try { localStorage.setItem('ouro.v3.mode', flightMode); } catch (_) { /* приватный режим */ } renderMode(); };
@@ -2439,7 +2482,7 @@
         : s.halted ? 'Нет энергии — корабль встал' : 'Нет энергии — корабль гасит скорость';
       case 'manual': return 'Ручное управление · Q/E поворот, W газ, S тормоз, A/D вбок · R — выход';
       case 'mstop': return 'Гасим скорость…';
-      case 'orbit': return `На орбите ${pn}`;
+      case 'orbit': return s.depart ? `Ждём выхода на курс: ${Math.ceil(s.departLeft || 0)} с · на орбите ${pn}` : `На орбите ${pn}`;
       case 'landing': return `Посадка на ${pn}…`;
       case 'landed': return s.planet && s.planet.sector ? `Добыча: ${pn}` : `На поверхности ${pn}`;
       case 'takeoff': return `Взлёт с ${pn}…`;
@@ -2521,7 +2564,7 @@
       $('c-swatch').style.background = 'radial-gradient(circle at 35% 35%, #f2f6fb, #8796a8 60%, #3a4456)';
       $('c-facts').innerHTML = `<div><span>Орбита</span>${(p.a / AU).toFixed(2)} а.е.</div>`;
       $('c-desc').textContent = here0 ? 'Корабль на орбите станции.' : '';
-      for (const id of ['b-eco', 'b-scan', 'c-pay', 'c-est', 'c-res']) $(id).hidden = true;
+      for (const id of ['b-eco', 'b-mine', 'b-scan', 'c-pay', 'c-est', 'c-res']) $(id).hidden = true;
       $('b-fly').hidden = here0; $('b-fly').disabled = false; $('b-fly').textContent = 'Лететь';
       // СТЫКОВКА — та же посадка (startLanding): у станции торгуют и берут задания, когда корабль «сел» (экран корабля, планеты)
       $('b-land').hidden = !(here0 && ship.state === 'orbit'); $('b-land').textContent = 'Стыковка';
@@ -2560,6 +2603,10 @@
     const enRoute = (here && ship.state === 'flying') || ecoTo;
     show('b-fly', !here || enRoute);
     show('b-eco', !here && !enRoute);
+    // ДОЛЕТЕТЬ И СЕСТЬ / ДОБЫВАТЬ (слово пользователя 2026-12-19: «та же проблема, что и со станциями, с крупными астероидами в поясе»):
+    // у любого тела, где можно сесть (планета, луна, крупный астероид, сектор поля), — долететь «Быстро» и сразу сесть (ship.after)
+    show('b-mine', (!!p.sector || !!T.landable) && !here && !(ship.after && ship.after.land === p.index));
+    $('b-mine').textContent = p.sector ? 'Лететь и добывать' : T.lowOrbit ? 'Лететь на низкую орбиту' : 'Лететь и сесть';
     show('c-pay', !here && !enRoute);
     mountEcoPay($('c-pay'), () => renderCard(true));
     $('b-fly').disabled = enRoute;
@@ -2699,6 +2746,7 @@
       $('h-ship').textContent = shipStatus();
       renderGauges();
       renderGuns();
+      ptDockSync();
       const v = Math.hypot(ship.vx, ship.vy);
       $('h-speed').textContent = '';
       renderCard();

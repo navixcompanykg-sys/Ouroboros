@@ -455,6 +455,8 @@
         for (const v of known) { const k = (v.sos ? 'SOS — ' : '') + v.owner + (v.sos ? ' (' + (v.ship.design || 'корабль') + (v.towed ? ', на тросе' : '') + ')' : ''); by[k] = (by[k] || 0) + 1; }
         const lines = Object.entries(by).map(([o, c]) => o + (c > 1 ? ' × ' + c : ''));
         if (unk) lines.push((known.length ? 'ещё не опознано: ' : 'Корабли: ') + unk + (known.length ? '' : ' — вне зоны обсерватории'));
+        // чем занят (Npc.doing) — у опознанных, до трёх строк
+        if (Npc.doing) for (const v of known.slice(0, 3)) lines.push('  ' + (v.ship.design || 'корабль') + ': ' + Npc.doing(v, Date.now()));
         const keep = shipTip && Math.hypot(shipTip.ax - hoverXY.x, shipTip.ay - hoverXY.y) <= 10;
         shipTip = { ax: keep ? shipTip.ax : hoverXY.x, ay: keep ? shipTip.ay : hoverXY.y, lines, gx: g.x, gy: g.y + g.r };
       } else if (!(shipTip && Math.hypot(shipTip.ax - hoverXY.x, shipTip.ay - hoverXY.y) <= 10)) shipTip = null;

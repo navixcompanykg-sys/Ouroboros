@@ -392,6 +392,35 @@ const PlanetUI = (() => {
         : '<div class="note">Ресурсов нет.</div>') +
       '<div class="note">Гекс вмещает 100: сырьё и пустая порода (' + n0(h.waste) + ').</div></div>';
 
+    // 1б. ДОБЫЧА КОРАБЛЁМ С ЭТОГО ГЕКСА (слово пользователя 2026-12-19: «при щелчке на гекс нет кнопки добывать») — те же действия, что
+    // в разделе «Управление» (act: harvest / park / unpark → Ship.harvest), чужая планета — отказ с причиной (Colony.foreign).
+    {
+      const ship = World.active(), st = Ship.stats(tbl, ship);
+      const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit);
+      const fo = Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index);
+      let mine = '';
+      if (ship.route) mine = '<div class="note">Корабль в авторейсе — добычей управляет колония (раздел «Рейсы»).</div>';
+      else if (!here) mine = '<div class="note">Корабль не на этой планете — посадите его, чтобы добывать.</div>';
+      else if (!Ship.hasMiner(ship)) mine = '<div class="note">Нет модуля «Шахтёр» — снимать добычу нечем.</div>';
+      else if (fo) mine = '<div class="note">Планета занята: на ней постройки ' + Colony.ownerName(fo) + ' — добывать нельзя.</div>';
+      else {
+        const y = Object.values(Colony.shipOutput(h, Ship.mineShare(ship))).reduce((a, v) => a + v, 0);
+        // ждать: корабль уже снимал в этом такте (harvestWait) или этот гекс снят кем-то в этом такте (Ship.hexesTaken) — до следующего такта
+        // + журнал самого корабля (ship.hv): этот гекс он уже снимал в этом такте
+        const now0 = Date.now(), hv = (ship.hv || {})[ctxRef.gstar.id + ':' + ctxRef.planet.index];
+        const taken = Ship.hexesTaken(ctxRef.gstar.id, ctxRef.planet.index, now0).some(x => x.q === h.q && x.r === h.r) || !!(hv && hv.t >= Colony.tickAt(now0) && hv.q === h.q && hv.r === h.r);
+        const wait = Ship.harvestWait(ship, ctxRef.gstar.id, ctxRef.planet.index, h, now0) || (taken ? Math.ceil((COL.TICK_MS - (now0 % COL.TICK_MS)) / 1000) : 0), free = Ship.cargoFree(tbl, ship, st);
+        const parked = ship.mine && ship.mine.q === h.q && ship.mine.r === h.r;
+        mine = '<div class="kv"><span>Отдаст кораблю за съём</span><b>' + n0(y) + ' ед.</b></div>' +
+          '<div class="actions"><button data-act="harvest" class="primary" ' + (wait || free <= 0 ? 'disabled' : '') + '>' +
+          (wait ? 'Быстрый съём через ' + Math.floor(wait / 60) + ':' + String(wait % 60).padStart(2, '0') : free <= 0 ? 'Трюм полон' : lowOrbit ? 'Зачерпнуть газ' : 'Снять добычу') + '</button>' +   // отсчёт до следующего такта — окно перерисовывается раз в секунду
+          '<button data-act="' + (parked ? 'unpark' : 'park') + '">' + (parked ? 'Снять с добычи' : 'Добывать до полного трюма') + '</button></div>' +
+          (parked ? '<div class="note">Корабль стоит на этом гексе и берёт добычу каждые 10 минут до полного трюма (пока есть пища и топливо).</div>'
+            : wait ? '<div class="note">С этого гекса в этом такте уже снимали. Оставьте корабль на добыче — он снимет сам в следующий такт и дальше до полного трюма.</div>' : '');
+      }
+      out += '<div class="sect"><div class="rg-h">Добыча кораблём</div>' + mine + '</div>';
+    }
+
     // 2. что на нём стоит — и что с этим можно сделать
     const list = col ? Colony.hexInfo(col, ctxRef.surf, h.q, h.r) : [];
     if (list.length) {
@@ -917,7 +946,7 @@ const PlanetUI = (() => {
         '#sect-body [data-task],#sect-body [data-tsell],#sect-body [data-tbuy],#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
         '#sect-body [data-order],#sect-body [data-take],#sect-body [data-put],#sect-body [data-rgo],' +
         '#sect-body [data-rtarget],#sect-body [data-upg],#sect-body [data-shut],' +
-        '#hex-body [data-open],#hex-body [data-shut],#hex-body [data-build],#hex-body [data-cancel],' +
+        '#hex-body [data-open],#hex-body [data-shut],#hex-body [data-build],#hex-body [data-cancel],#hex-body [data-act],' +
         '#p-rb [data-wh],' +
         '#colony [data-act],#colony [data-open],' +
         '#colony [data-ship],#colony [data-pick],#colony [data-order],#colony [data-take],' +
@@ -959,7 +988,7 @@ const PlanetUI = (() => {
       else if (b.dataset.build) startBuild(b.dataset.build, ship);
       else if (b.dataset.cancel) cancelBuild(b.dataset.cancel);
       else if (b.dataset.open) modal = b.dataset.open;
-      else if (b.dataset.act) act(b.dataset.act, ship, sel);
+      else if (b.dataset.act) act(b.dataset.act, ship, b.closest('#hex-body') && hexOpen ? hexOpen : sel);   // кнопки окна гекса — для этого гекса
       else if (b.dataset.ship) buildShip(b.dataset.ship);
       else if (b.dataset.pick) pickShip(+b.dataset.pick);
       else if (b.dataset.order) setOrder(b.dataset.order);
