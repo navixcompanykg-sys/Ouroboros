@@ -305,7 +305,7 @@
   // Станция торговца — тоже биржа (ТЗ §8.38 «Биржа станции»): та же сделка Colony.trade, кошелёк станции — кошелёк торговца.
   const npcHere = () => (ship && ship.landed && ship.planet != null)
     ? (World.npcList().find(e => e.star === ship.star && e.planet === ship.planet) || {}).col
-      || ((World.traderList ? World.traderList() : []).find(x => x.station && x.station.star === ship.star && x.station.planet === ship.planet) || {}).station
+      || (T => T && Npc.stationPurse ? Npc.stationPurse(T) : null)((World.traderList ? World.traderList() : []).find(x => x.station && x.station.star === ship.star && x.station.planet === ship.planet))   // кошелёк станции — торговца
       || null : null;
   function renderTrade(nc) {
     const gs = World.galaxy().stars[nc.star];

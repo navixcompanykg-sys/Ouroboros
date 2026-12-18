@@ -24,6 +24,9 @@ const GunFx = (() => {
   const TAU = Math.PI * 2;
   const hyp = (x, y) => Math.sqrt(x * x + y * y);
   const FLASH = 0.35;            // сколько видна вспышка попадания, с
+  // СЛЕД ТРАССЕРА (2026-12-19): снаряд кинетики летит настоящей долей скорости света и живёт на экране считанные кадры —
+  // за ним тянется полоса от орудия, она гаснет TRACE с после разрыва; иначе очередь глазом не увидеть.
+  const TRACE = 0.5;
   const BOOM = 0.55;             // сколько виден взрыв ракеты, с
   const FRAG_MIN = 3, FRAG_MAX = 5;   // осколков кинетического снаряда (слова пользователя)
   const FRAG_R = 0.012;          // радиус разлёта осколков — доля расстояния до цели (допущение)
@@ -90,7 +93,7 @@ const GunFx = (() => {
         // Долетел до своей точки прицеливания или выбрал дальность — взрыв с осколками.
         const toAim = (p.aim.x - p.x) * p.vx + (p.aim.y - p.y) * p.vy;
         if (toAim <= 0 || hyp(p.x - sh.from.x, p.y - sh.from.y) >= sh.range) {
-          p.done = true;
+          p.done = true; p.endT = sh.t;   // след трассера гаснет ещё TRACE с
           burst(sh, p.x, p.y, hyp(p.vx, p.vy));
         }
       } else if (A.kind === 'missile') {
@@ -121,7 +124,7 @@ const GunFx = (() => {
     sh.flashes = sh.flashes.filter(f => f.t < FLASH);
     sh.booms = sh.booms.filter(b => b.t < BOOM);
     sh.frags = sh.frags.filter(g => g.t < g.life);
-    return sh.parts.some(p => !p.done) || sh.flashes.length || sh.booms.length || sh.frags.length;
+    return sh.parts.some(p => !p.done || (p.endT != null && sh.t - p.endT < TRACE)) || sh.flashes.length || sh.booms.length || sh.frags.length;
   }
 
   // Взрыв кинетического снаряда: вспышка и 3–5 осколков на небольшой радиус (слова пользователя).
@@ -147,23 +150,36 @@ const GunFx = (() => {
       const ex = sh.from.x + (sh.to.x - sh.from.x) * p.head;
       const ey = sh.from.y + (sh.to.y - sh.from.y) * p.head;
       const [x0, y0] = px(sh.from.x, sh.from.y), [x1, y1] = px(ex, ey);
-      const w = Math.max(1.2, A.width * sh.range * k) * (0.85 + 0.15 * Math.sin(sh.t * 22));
+      const w = Math.min(6, Math.max(2.2, A.width * sh.range * k)) * (0.85 + 0.15 * Math.sin(sh.t * 22));   // в пикселях: виден на любом масштабе
       c.globalAlpha = 0.28; c.strokeStyle = col.glow; c.lineWidth = w * 3.2;
       c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
       c.globalAlpha = 1; c.strokeStyle = col.body; c.lineWidth = w;
       c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
     }
+    if (A.kind === 'burst') for (const p of sh.parts) {          // следы трассеров: от орудия до снаряда (или места разрыва)
+      if (!p.live) continue;
+      const fade = p.done ? 1 - (sh.t - (p.endT || sh.t)) / TRACE : 1; if (fade <= 0) continue;
+      const [x0, y0] = px(sh.from.x, sh.from.y), [x1, y1] = px(p.x, p.y);
+      const g = c.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, col.body);
+      c.globalAlpha = 0.55 * fade; c.strokeStyle = g; c.lineWidth = 1.4;
+      c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+    }
+    c.globalAlpha = 1;
     for (const p of sh.parts) {
       if (!p.live || p.done) continue;
       if (A.kind === 'burst') {
         // Снаряд — короткая яркая черта по направлению полёта (трассер).
-        const sp = hyp(p.vx, p.vy) || 1, L = Math.max(2, A.len * sh.range * k) / k;
+        // ВИДЕН НА ЛЮБОМ МАСШТАБЕ (слово пользователя 2026-12-19: «по аналогии с кораблём»): длина в пикселях 10…36, растёт с
+        // приближением мягко, толщина постоянная; на конце — светящаяся головка.
+        const sp = hyp(p.vx, p.vy) || 1, L = Math.min(36, Math.max(10, A.len * sh.range * k)) / k;
         const [x1, y1] = px(p.x, p.y);
         const [x0, y0] = px(p.x - p.vx / sp * L, p.y - p.vy / sp * L);
-        c.globalAlpha = 0.35; c.strokeStyle = col.glow; c.lineWidth = 3.4;
+        c.globalAlpha = 0.4; c.strokeStyle = col.glow; c.lineWidth = 5;
         c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
-        c.globalAlpha = 1; c.strokeStyle = col.body; c.lineWidth = 1.6;
+        c.globalAlpha = 1; c.strokeStyle = col.body; c.lineWidth = 2;
         c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+        c.fillStyle = col.body; c.beginPath(); c.arc(x1, y1, 2.2, 0, TAU); c.fill();
       } else if (A.kind === 'missile') {
         // След траектории — гаснущий хвост по пройденным точкам.
         for (let i = 1; i < p.trail.length; i++) {
@@ -175,12 +191,12 @@ const GunFx = (() => {
           c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx, by); c.stroke();
         }
         // Сама ракета — вытянутое светящееся тело по курсу.
-        const L = Math.max(4, A.len * sh.range * k) / k;
+        const L = Math.min(44, Math.max(14, A.len * sh.range * k)) / k;   // в пикселях 14…44 — виден на любом масштабе
         const [x1, y1] = px(p.x, p.y);
         const [x0, y0] = px(p.x - Math.cos(p.a) * L, p.y - Math.sin(p.a) * L);
-        c.globalAlpha = 0.5; c.strokeStyle = col.glow; c.lineWidth = 6;
+        c.globalAlpha = 0.5; c.strokeStyle = col.glow; c.lineWidth = 7;
         c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
-        c.globalAlpha = 1; c.strokeStyle = col.body; c.lineWidth = 2.6;
+        c.globalAlpha = 1; c.strokeStyle = col.body; c.lineWidth = 3;
         c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
       }
     }

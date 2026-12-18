@@ -349,7 +349,7 @@
   // (Colony.observeZones) корабль безлик: серая точка, без цвета владельца и без линии пути; при наведении — только число.
   // Свои корабли игрока опознаны всегда. Станции торговцев — жёлтый ромб у звезды (это не корабль).
   const CLUSTER_PX = 8;
-  let npcGView = [], npcGAt = 0, shipDots = [], hoverXY = null;
+  let npcGView = [], npcGAt = 0, shipDots = [], hoverXY = null, shipTip = null;   // shipTip — липкая подсказка точки корабля
   const KIND_RGB = { trader: '255,214,90', npc: '255,120,100', own: '111,255,176' }, UNKNOWN_RGB = '190,200,220';
   function drawNpcGalaxy() {
     if (typeof Npc === 'undefined' || !Npc.shipsView) return;
@@ -367,10 +367,25 @@
       } catch (_) { npcGView = []; }
     }
     const S = gal.stars;
+    // ЗВЁЗДЫ КОЛОНИЙ NPC (слово пользователя 2026-12-18): кольцо цвета колонии и число жителей (дом и вахты вместе).
+    if (Npc.colonyStars) {
+      ctx.save(); ctx.font = 'bold 10px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const c of Npc.colonyStars()) {
+        if (!S[c.star]) continue;
+        const p = starPos(S[c.star]);
+        if (p.x < -40 || p.y < -40 || p.x > cam.W + 40 || p.y > cam.H + 40) continue;
+        ctx.strokeStyle = c.color; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI * 2); ctx.stroke();
+        const txt = String(Math.round(c.pop)), w = ctx.measureText(txt).width + 8;
+        ctx.fillStyle = c.color; ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(p.x - w / 2, p.y - 25, w, 13, 6); else ctx.rect(p.x - w / 2, p.y - 25, w, 13);
+        ctx.fill(); ctx.fillStyle = '#0b1020'; ctx.fillText(txt, p.x, p.y - 18.5);
+      }
+      ctx.restore();
+    }
     for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) {
       if (!t.station || !S[t.station.star]) continue;
       const p = starPos(S[t.station.star]), r = 4;
-      ctx.fillStyle = 'rgba(255,210,90,0.9)'; ctx.beginPath();
+      ctx.fillStyle = (Npc.traderColor && Npc.traderColor(t)) || 'rgba(255,210,90,0.9)'; ctx.beginPath();
       ctx.moveTo(p.x + 9, p.y - r - 5); ctx.lineTo(p.x + 9 + r, p.y - 5); ctx.lineTo(p.x + 9, p.y + r - 5); ctx.lineTo(p.x + 9 - r, p.y - 5); ctx.fill();
     }
     // точки на экране: стоящий — со сдвигом от звезды (не закрывать её), летящий — на линии пути
@@ -403,7 +418,13 @@
       // тёмная обводка и светлое кольцо — чтобы точку корабля не спутать со звездой
       ctx.fillStyle = 'rgba(' + rgb + ',0.95)'; ctx.strokeStyle = 'rgba(8,12,24,0.95)'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = 'rgba(' + rgb + ',0.55)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(g.x, g.y, g.r + 2.5, 0, Math.PI * 2); ctx.stroke();
+      // кольцо — цвет колонии-хозяина, если вся группа опознана и одного цвета (слово пользователя 2026-12-18); торговец — ромб
+      const cols = new Set(g.list.map(v => v.known && Npc.shipColor ? Npc.shipColor(v) : null));
+      const oc = cols.size === 1 ? [...cols][0] : null, R = g.r + 3;
+      ctx.strokeStyle = oc || 'rgba(' + rgb + ',0.55)'; ctx.lineWidth = oc ? 1.4 : 1; ctx.beginPath();
+      if (oc && kinds.size === 1 && kinds.has('trader')) { ctx.moveTo(g.x, g.y - R); ctx.lineTo(g.x + R, g.y); ctx.lineTo(g.x, g.y + R); ctx.lineTo(g.x - R, g.y); ctx.closePath(); }
+      else ctx.arc(g.x, g.y, g.r + 2.5, 0, Math.PI * 2);
+      ctx.stroke();
       if (n > 1 && g.r >= 5) { ctx.font = '9px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#0b1020'; ctx.fillText(String(n), g.x, g.y + 3); }
     }
     // КОРАБЛИ С СИГНАЛОМ SOS (слово пользователя 2026-12-13: «корабли с сигналом SOS видно на карте галактики»): красная
@@ -425,6 +446,8 @@
     groups.push(...sosGroups);
     shipDots = groups; window.__shipDots = groups;   // для отладки из консоли
     // подсказка при наведении: опознанные — кто это, прочие — только число
+    // ЛИПКАЯ (слово пользователя 2026-12-18: «пусть текст не исчезает, пока игрок не сдвинет мышь»): точка уехала из-под неподвижного
+    // курсора — подсказка остаётся на месте, пока курсор в пределах 10 px от того, где она появилась.
     if (hoverXY) {
       const g = groups.find(g => Math.hypot(g.x - hoverXY.x, g.y - hoverXY.y) <= g.r + 4);
       if (g) {
@@ -432,12 +455,17 @@
         for (const v of known) { const k = (v.sos ? 'SOS — ' : '') + v.owner + (v.sos ? ' (' + (v.ship.design || 'корабль') + (v.towed ? ', на тросе' : '') + ')' : ''); by[k] = (by[k] || 0) + 1; }
         const lines = Object.entries(by).map(([o, c]) => o + (c > 1 ? ' × ' + c : ''));
         if (unk) lines.push((known.length ? 'ещё не опознано: ' : 'Корабли: ') + unk + (known.length ? '' : ' — вне зоны обсерватории'));
-        ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'left';
-        const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 12, h = lines.length * 15 + 8;
-        const x = Math.min(g.x + 10, cam.W - w - 4), y = Math.min(g.y + g.r + 8, cam.H - h - 4);   // под точкой: над ней — имя звезды
-        ctx.fillStyle = 'rgba(10,16,32,0.88)'; ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#dbe5f7'; lines.forEach((l, i) => ctx.fillText(l, x + 6, y + 16 + i * 15));
-      }
+        const keep = shipTip && Math.hypot(shipTip.ax - hoverXY.x, shipTip.ay - hoverXY.y) <= 10;
+        shipTip = { ax: keep ? shipTip.ax : hoverXY.x, ay: keep ? shipTip.ay : hoverXY.y, lines, gx: g.x, gy: g.y + g.r };
+      } else if (!(shipTip && Math.hypot(shipTip.ax - hoverXY.x, shipTip.ay - hoverXY.y) <= 10)) shipTip = null;
+    } else shipTip = null;
+    if (shipTip) {
+      const { lines } = shipTip;
+      ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'left';
+      const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 12, h = lines.length * 15 + 8;
+      const x = Math.min(shipTip.gx + 10, cam.W - w - 4), y = Math.min(shipTip.gy + 8, cam.H - h - 4);   // под точкой: над ней — имя звезды
+      ctx.fillStyle = 'rgba(10,16,32,0.88)'; ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = '#dbe5f7'; lines.forEach((l, i) => ctx.fillText(l, x + 6, y + 16 + i * 15));
     }
   }
   function draw() {

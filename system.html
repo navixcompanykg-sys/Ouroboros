@@ -31,7 +31,9 @@
 </div>
 
 <div id="h-scale" class="glass above-status"></div>
-<div id="gauges" class="glass"><div id="g-speed"></div><div id="g-fuel"></div><div id="g-rad" title="Излучение звезды в открытом космосе в точке корабля, 0…100. Растёт к звезде; на планете его гасит атмосфера."></div></div>
+<div id="gauges" class="glass"><button id="g-mode" title="Режим: полёт или бой (клавиша R). Бой — ручное управление Q/E, W/S, A/D, щелчок по объекту — огонь"></button><div id="g-speed"></div><div id="g-fuel"></div><div id="g-rad" title="Излучение звезды в открытом космосе в точке корабля, 0…100. Растёт к звезде; на планете его гасит атмосфера."></div></div>
+<div id="g-guns" class="glass" hidden></div>
+<div id="gun-menu" class="glass" hidden></div>
 <div id="status" class="glass"><span id="h-ship"></span><span id="h-speed"></span></div>
 <div id="thr"><button id="b-brake" title="Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша S)">Тормоз (S)</button><button id="b-gas" title="Газ: пока зажато — двигатель тянет по носу корабля (клавиша W)">Газ (W)</button></div>
 
@@ -57,7 +59,21 @@
   <div id="c-res" hidden></div>
 </div>
 
-<div id="hint">Щелчок по планете — выбрать (лететь — кнопками в карточке) · по пустому месту — лететь в точку · W/S или «Газ»/«Тормоз» — ручная тяга · колесо — масштаб · перетаскивание — обзор</div>
+<!-- Полёт в точку или к кораблю: подтверждение и скорость (js/system.js openPoint/renderPt) -->
+<div id="pt-card" class="glass" hidden>
+  <div class="c-head">
+    <div><div id="pt-name"></div><div id="pt-type"></div></div>
+    <button id="pt-close" aria-label="Закрыть">✕</button>
+  </div>
+  <label class="pt-speed"><span>Скорость</span><input id="pt-k" type="range" min="5" max="100" step="5" value="100"><b id="pt-v"></b></label>
+  <div id="pt-est"></div>
+  <div class="actions">
+    <button id="pt-fly" class="primary">Лететь</button>
+    <button id="pt-eco" title="По дуге под притяжением звезды: дольше, топлива — доля «Быстро»">Экономно</button>
+  </div>
+</div>
+
+<div id="hint">Щелчок — выделить планету, станцию, корабль или точку · двойной щелчок — открыть окно (по пустому месту — сразу лететь с последней скоростью) · R — ручное управление (Q/E, W/S, A/D) · W/S или «Газ»/«Тормоз» — ручная тяга · колесо — масштаб · перетаскивание — обзор</div>
 
 <script src="js/serve-guard.js"></script>
 <script src="js/esc-menu.js"></script>
@@ -68,6 +84,7 @@
 <script src="js/surface.js"></script>
 <script src="js/viewport.js"></script>
 <script src="js/ships.js"></script>
+<script src="js/gunfx.js"></script>
 <script src="js/store.js"></script>
 <script src="js/components.js"></script>
 <script src="js/parts-preset.js"></script>

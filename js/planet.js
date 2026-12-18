@@ -125,12 +125,13 @@
     const mx = layer === 'terrain' ? 0 : maxOf(layer);
     const marks = (typeof PlanetUI !== 'undefined' ? PlanetUI.marks() : []).map(m => ({
       q: m.q, r: m.r, text: m.text, ring: m.ring,   // ring — доля готовности стройки, globe.js рисует кружок
+      model: m.model, label: m.label, color: m.color,   // постройка — моделька (js/bmodels.js), подпись при наведении и выделении
       fill: m.kind === 'ship' ? 'rgba(255,205,120,0.92)' : m.kind === 'site' ? 'rgba(130,160,210,0.75)' : 'rgba(14,22,40,0.88)',
-      stroke: m.ring != null ? '#ffb454' : m.kind === 'ship' ? '#ffd48a' : '#8fb4ff',
+      stroke: m.color || (m.ring != null ? '#ffb454' : m.kind === 'ship' ? '#ffd48a' : '#8fb4ff'),   // color — хозяин (колония NPC)
       ink: m.kind === 'ship' ? '#2a1c04' : '#dce7ff',
     }));
     Globe.draw(ctx, surf.hexes, surf.radius, globeView(),
-      { paint: h => hexColor(h, mx), marks, sel: selected });
+      { paint: h => hexColor(h, mx), marks, sel: selected, hover: hoverHex });
     drawFamily();
   }
 
@@ -196,7 +197,7 @@
     if (!h || familyAt(sx, sy)) { tip.hidden = true; hoverHex = null; return; }
     if (h !== hoverHex || layer !== hoverLayer) {
       hoverHex = h; hoverLayer = layer;
-      const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
+      const col = typeof PlanetUI !== 'undefined' ? (PlanetUI.shown ? PlanetUI.shown() : PlanetUI.colony()) : null;
       const bld = col && typeof Colony !== 'undefined' && Colony.hexInfo
         ? Colony.hexInfo(col, surf, h.q, h.r).map(b => b.name + (b.lvl > 1 ? ' · ур. ' + b.lvl : '')) : [];
       tip.innerHTML = `<b>${SURFACE_TYPES[h.type].name}</b>` +
@@ -325,7 +326,7 @@
   // энергии, работает или нет; с куполами показывать, сколько из скольких заселено»).
   // Числа берутся у Colony.hexInfo — тем же кодом, что считает такт колонии; здесь только показ.
   function bldRows(h) {
-    const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
+    const col = typeof PlanetUI !== 'undefined' ? (PlanetUI.shown ? PlanetUI.shown() : PlanetUI.colony()) : null;
     if (!col || typeof Colony === 'undefined' || !Colony.hexInfo) return '';
     const list = Colony.hexInfo(col, surf, h.q, h.r);
     if (!list.length) return '';
@@ -370,6 +371,7 @@
   if (typeof PlanetUI !== 'undefined') PlanetUI.renderLayersHook = renderLayers;
 
   window.__dbg = () => ({ planet, surf, cam, colony: () => PlanetUI.colony(), ship: () => World.active(),
+    face: (q, r) => faceHex(surf.hexes.find(h => h.q === q && h.r === r)),   // повернуть шар к гексу (проверка построек)
     // Прокрутить время вперёд: такт колонии 10 реальных минут, живьём не посмотреть.
     skip(mins = 60) {
       const back = mins * 60 * 1000;
