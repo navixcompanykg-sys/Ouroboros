@@ -313,6 +313,7 @@
     const wallet = World.crypto || 0;
     let html = `<div class="sub">${nc.station ? 'Биржа ' + esc(nc.name || 'станции торговца') : 'Биржа колонии ' + esc(gs ? gs.name : 'NPC')} · деньги ${nc.station ? 'станции' : 'колонии'} ${n0(nc.crypto || 0)} · ваши ${n0(wallet)}</div>` +
       '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи.</div>';
+    html += '<div class="sub">Задания</div>' + TasksUI.html(ship, ship.star, ship.planet);   // один блок с экраном планеты (js/tasks-ui.js)
     html += '<div class="list">' + Q.map(q => {
       const have = (ship.cargo || {})[q.key] || 0;
       const nSell = Math.min(have, q.buyQty), nBuy = Math.min(q.sellQty, Math.floor(free), Math.floor(wallet / Math.max(1e-9, q.ask)));
@@ -419,8 +420,9 @@
 
   // ---------- действия ----------
   document.addEventListener('click', e => {
-    const b = e.target.closest('button[data-act],button[data-put],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job]');
+    const b = e.target.closest('button[data-act],button[data-put],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job],button[data-task]');
     if (!b) return;
+    if (b.dataset.task) { note(TasksUI.click(b, tbl, ship, surfOf())); return save(); }
     if (b.dataset.rtake || b.dataset.rput || b.dataset.job) {     // аренда склада и заказ производству у колонии NPC
       const nc = npcHere(); if (!nc) return;
       const st = Ship.stats(tbl, ship);

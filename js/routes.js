@@ -610,6 +610,7 @@ const Routes = (() => {
     const claim = keys => { for (const k of keys) taken[k] = ship.id; };
     for (const k in taken) if (String(k).startsWith('sub:') && taken[k] === ship.id) delete taken[k];
     if (lineJob(tbl, ship, col, env, T != null ? T : (ship.at || 0))) return { started: true };   // постоянный маршрут
+    if (shipRenew(tbl, ship, col, env)) return { started: true };                                 // лишний корабль разобран
     if (supplyJob(tbl, ship, col, env, T != null ? T : (ship.at || 0))) return { started: true };
     // биржа — только свободному кораблю: у колонии нет нужды в сырье (иначе корабли улетали торговать вместо подвоза — Працеце c погибла)
     if (!isFinite(sysDays) && !isFinite(critDays) && exchJob(tbl, ship, col, env, T != null ? T : (ship.at || 0))) return { started: true };
@@ -1080,7 +1081,8 @@ const Routes = (() => {
       }
     }
     const sec = legsL.reduce((a, l) => a + l.sec, 0) + r.line.stops.reduce((a, s) => a + s.n, 0) * TICK / 1000;
-    const rate = {}; for (const k in per) rate[k] = sec > 0 ? per[k] * 86400 / sec : 0;
+    const vol = Object.values(per).reduce((a, v) => a + v, 0), cap = cargoCapacity(shipDesign(ship)), f = vol > cap ? cap / vol : 1;   // не больше трюма за круг
+    const rate = {}; for (const k in per) rate[k] = sec > 0 ? per[k] * f * 86400 / sec : 0;
     return rate;
   }
   // Сводка маршрута у колонии — её читает проверка космодрома и интерфейс.
@@ -1102,11 +1104,12 @@ const Routes = (() => {
     // круга (ждёт топлива), подвозом не считается — иначе космодром строился бы под обещание.
     for (const k of [].concat(...L.stops.map(s => s.keys))) rate[k] = L.loops > 0 ? (L.got[k] || 0) / days : 0;
     lineOf(col)[ship.id] = { keys: [].concat(...L.stops.map(s => s.keys)), stops: L.stops.map(s => s.name), stars: L.stops.map(s => s.star), loops: L.loops, rate, est: L.est || {}, measured: L.loops > 0,
-      day: L.day || {}, loopFuel: L.loopFuel || {},
+      day: L.day || {}, loopFuel: L.crit ? {} : L.loopFuel || {},   // убыточный круг за критичным — свободным топливом, не бронью
+     
       // время круга, сутки (ноги + стоянки) — по нему срок запаса того, что возит маршрут (Colony.riskDays)
       loopDays: ((L.legs || []).reduce((a, l) => a + (isFinite(l.sec) ? l.sec : 0), 0) + L.stops.reduce((a, s) => a + (s.n || 0), 0) * TICK / 1000) / 86400,
       // Топливо по факту, штук в сутки с начала круга (счётчик корабля ship.burnU); есть только после первого круга.
-      burn: burnRate(col, ship, L) };   // расход маршрута — в брони содержания колонии (Colony.lineUpkeep)
+      burn: L.crit ? null : burnRate(col, ship, L) };   // расход маршрута — в брони содержания колонии (Colony.lineUpkeep)
   }
   // ПОСТОЯННЫЙ КРУГ (решение пользователя 2026-12-11: «делаем постоянные маршруты без пересчёта… маршруты
   // пересчитываются раз в 2 часа со смещением в 10 минут для каждой колонии, чтоб одновременно это не делать;
@@ -1134,13 +1137,142 @@ const Routes = (() => {
     // дорогое из годных: батареи 3 уровня колония сделать не могла, очередь содержания не закрывалась, и
     // автостройка за 30 суток не довела до космодрома ни одну колонию из 18.
     const fk = [deep ? 'energy2' : 'energy1'].concat(FUEL_PRIORITY[deep ? 'deep' : 'sys']).find(k => isFinite(L.fuelU[k])) || null;
-    const perDay = loopSec > 0 ? 86400 / loopSec : 0;
+    // круг без добычи — только снабжение вахты: летит по нужде, не чаще раза в сутки (как подвоз рабочих). Без этого прикидка давала
+    // 930 кругов в сутки, и бронь 5224:0 держала 24,8 тыс. батарей (прогон 20→25 2026-12-18)
+    const perDay = loopSec > 0 ? (L.stops.some(x => x.n > 0) ? 86400 / loopSec : Math.min(1, 86400 / loopSec)) : 0;
     L.day = { food1: Ship.crew(ship) * COL.FOOD_PER_POP * COL.DAY_TICKS };
-    if (fk) { L.day[fk] = L.fuelU[fk] * perDay; L.loopFuel = { [fk]: L.fuelU[fk] }; }
+    if (fk) { if (!L.crit) L.day[fk] = L.fuelU[fk] * perDay; L.loopFuel = { [fk]: L.fuelU[fk] }; }
     L.loopSec = loopSec;
     L.planned = true;
   }
   // Сдвиг пересчёта колонии внутри двухчасового окна: 10 минут (такт) × номер колонии по месту.
+  // ===== ОКУПАЕМОСТЬ МАРШРУТА (слова пользователя 2026-12-18: «маршрут должен окупаться… для всех маршрутов; либо сокращать
+  // маршрут, либо брать другой, либо дольше вести добычу, чтоб окупить, забивая трюм») =====
+  // Даннузе-546 d: межзвёздный круг ни разу не летал, но его 10 266 углеводородов в сутки стояли в брони содержания, весь водород
+  // колонии был заперт, генератор и майнинг стояли. linePay — за один круг: ценность улова (RESOURCE_VALUE, не больше трюма, без того,
+  // что дом выбрасывает) против топлива, пищи экипажа и буров. Считается тем же linePlan, что и бронь колонии.
+  function stopCatch(env, col, s, share) {
+    const surf = env.surface(s.star, s.planet), W = {}; if (!surf) return { vol: 0, val: 0 };
+    for (const k of s.keys) W[k] = 1;
+    let best = null, bv = 0;
+    for (const h of surf.hexes) { const v = s.keys.reduce((a, k) => a + stopYield(h, k, share), 0); if (v > bv) { bv = v; best = h; } }
+    if (!best) return { vol: 0, val: 0 };
+    const out = surf.field ? Object.fromEntries(s.keys.map(k => [k, stopYield(best, k, share)])) : Colony.shipOutput(best, share);
+    let vol = 0, val = 0;
+    for (const k in out) { if (!(out[k] > 0) || Colony.dumping(col, k)) continue; vol += out[k]; val += out[k] * (RESOURCE_VALUE[k] || 0); }
+    return { vol, val };
+  }
+  function linePay(tbl, ship, col, env, home, stops) {
+    const R = { home, line: { stops } }, L = R.line; linePlan(tbl, ship, env, R);
+    const share = Ship.mineShare(ship), cap = cargoCapacity(shipDesign(ship)), C = stops.map(x => stopCatch(env, col, x, share));
+    const fly1 = L.legs.reduce((a, l) => a + l.sec, 0); if (!isFinite(fly1)) return { val: 0, cost: Infinity, net: -Infinity, C, cap, perDay: 0 };
+    const path = [home].concat(stops, [home]); let jT = 0;
+    for (let i = 1; i < path.length; i++) jT += path[i - 1].star === path[i].star || tpLeg(ship, path[i - 1].star, path[i].star, null) ? 0 : jumpT(path[i - 1].star, path[i].star, fly(ship).decks);
+    const st = Ship.stats(tbl, ship), room = Ship.lifeCap(tbl, st) / (Ship.crew(ship) * COL.FOOD_PER_POP) - Math.ceil(fly1 / (TICK / 1000)) - jT - ROUTE.LIFE_SPARE - 6;
+    const n0 = stops.reduce((a, x) => a + x.n, 0), cut = n0 > 0 ? Math.max(0, Math.min(1, room / n0)) : 1;   // съёмов — сколько даёт жизнеобеспечение
+    const vol = stops.reduce((a, x, i) => a + C[i].vol * x.n * cut, 0), k = vol > cap ? cap / vol : 1;        // и трюм
+    const val = stops.reduce((a, x, i) => a + C[i].val * x.n * cut * k, 0), n = n0 * cut * k;
+    const fk = Object.keys(L.loopFuel || {})[0], fuel = fk ? L.loopFuel[fk] * compValue('energy', +fk.slice(-1)) : Infinity;
+    const ticks = fly1 / (TICK / 1000) + jT + n, food = Ship.crew(ship) * COL.FOOD_PER_POP * ticks * compValue('food', 1);
+    const drill = n * compValue('equip', 1), cost = fuel + food + drill;
+    return { val, cost, net: val - cost, fuel, food, drill, C, cap, n, room, perDay: (val - cost) * COL.DAY_TICKS / Math.max(1, ticks) };
+  }
+  // Круг, который окупается, из этих остановок: { stops, how } или null. k — поправка ценности по факту прошлых кругов (≤ 1).
+  // Порядок: (1) как есть; (2) дольше копать — до полного трюма; (3) без самых убыточных остановок; (4) другие остановки на то же
+  // сырьё (lineStops; убыточные помечены col.lineLoss для этой сборки — другая сборка может их взять). Остановки со своей вахтой и
+  // с закладкой не снимаются: круг — их единственное снабжение.
+  // КРИТИЧНОЕ ДЛЯ СОДЕРЖАНИЯ (слова пользователя 2026-12-18: «для критически важных ресурсов на содержание корабль отправляется, даже
+  // если полёт убыточен, но есть свободные ресурсы на сам полёт»): сырьё, которого не хватает очереди «содержание» и чего своя добыча
+  // не закроет (Colony.needs). Окупающегося круга за ним нет — летим в убыток (L.crit), но топливом СВЕРХ брони (fuelAvail): в бронь
+  // содержания топливо такого круга не идёт и генератору не заказывается — иначе он сам запрёт водород колонии (Даннузе-546 d).
+  const critKeys = col => col.station ? new Set() : new Set(Object.keys((Colony.needs(col).byQ || {}).upkeep || {}));
+  function lineMakePay(tbl, ship, col, env, home, stops0, k) {
+    const M = lineSeekPay(tbl, ship, col, env, home, stops0, k), cr = critKeys(col), has = new Set(M ? [].concat(...M.stops.map(x => x.keys)) : []);
+    const miss = x => x.keys.filter(q => cr.has(q) && !has.has(q));
+    const add = stops0.filter(x => x.n > 0 && miss(x).length).map(x => Object.assign({}, x, { keys: miss(x) }));
+    if (!add.length) return M;
+    const keep = stops0.filter(x => (x.plan || env.colony(x.star, x.planet)) && !add.some(y => y.star === x.star && y.planet === x.planet)).map(x => Object.assign({}, x, { keys: x.keys.slice() }));
+    const stops = lineSort(env, col, keep.concat(add), ship), P1 = linePay(tbl, ship, col, env, home, stops);
+    if (!(P1.val > 0)) return M;                       // не довезёт ничего (жизнеобеспечения не хватает на съём) — лететь незачем
+    Colony.note(col, 'Маршрут ' + shipLabel(ship) + ': ' + add.map(x => x.keys.map(rawLabel).join(', ')).join('; ') + ' — нужно на содержание, летит и в убыток, свободным топливом');
+    return { stops, crit: true, P: P1 };
+  }
+  function lineSeekPay(tbl, ship, col, env, home, stops0, k) {
+    const cp = a => a.map(x => Object.assign({}, x, { keys: x.keys.slice() })), fixed = x => !!x.plan || !!env.colony(x.star, x.planet);
+    const pay = a => { const P = linePay(tbl, ship, col, env, home, a); P.ok = P.val * k >= P.cost; P.net = P.val * k - P.cost; return P; };
+    // ДОЛЬШЕ КОПАТЬ: съёмов вдвое, вчетверо… пока круг не окупится; предел — трюм (доля остановки) и жизнеобеспечение
+    const longer = (a, P, m) => a.map((x, i) => { if (!(x.n > 0) || !(P.C[i].vol > 0)) return x;
+      const top = Math.floor(Math.min(P.cap / a.length / P.C[i].vol + 1, P.room / a.length)); return top > x.n ? Object.assign({}, x, { n: Math.min(top, x.n * m) }) : x; });
+    const tryIt = a => { const P = pay(a); if (P.ok) return { stops: a, how: null, P }; let net = P.net;
+      if (P.C) for (let m = 2, was = ''; m <= 256; m *= 2) { const b = longer(a, P, m), sg = b.map(x => x.n).join(); if (sg === was) break; was = sg;
+        const Q = pay(b); if (Q.ok) return { stops: b, how: 'копает дольше — съёмов ' + b.map(x => x.n).join(' + '), P: Q }; net = Math.max(net, Q.net); }
+      return { stops: null, net }; };
+    const label = a => a.map(x => x.keys.map(rawLabel).join(', ')).join('; '), tell = m => Colony.note(col, 'Маршрут ' + shipLabel(ship) + ' не окупает топливо: ' + m);
+    let cur = cp(stops0), held = [];
+    for (let pass = 0; pass < 4 && cur.length; pass++) {
+      let r = tryIt(cur); if (r.stops) { if (r.how) tell(r.how); return r; }
+      const out = []; let left = cur;
+      while (left.some(x => !fixed(x)) && left.length > 1) {          // сокращаем: снимаем ту, без которой круг выгоднее всего
+        const opt = left.map((x, i) => fixed(x) ? null : { i, r: tryIt(left.filter((y, j) => j !== i)) }).filter(Boolean)
+          .sort((a, b) => (b.r.stops ? 1 : 0) - (a.r.stops ? 1 : 0) || (b.r.net ?? (b.r.P || {}).net ?? -Infinity) - (a.r.net ?? (a.r.P || {}).net ?? -Infinity))[0];
+        out.push(left[opt.i]); left = left.filter((y, j) => j !== opt.i);
+        if (opt.r.stops) { markLoss(ship, col, out); tell('сокращён — сняты остановки (' + label(out) + ')'); return opt.r; }
+      }
+      const keep = left.filter(fixed), drop = cur.filter(x => !fixed(x));
+      if (!drop.length) return { stops: cur };                          // одни вахты — снабжение, не торговля
+      markLoss(ship, col, drop);
+      const need = [...new Set([].concat(...drop.map(x => x.keys)))], found = lineStops(ship, col, env, need, false);
+      if (!found.length) { if (keep.length) { tell('сняты остановки (' + label(drop) + '), остались вахты'); return { stops: keep }; } tell('другой остановки нет (' + label(drop) + ')'); return null; }
+      const add = []; for (const x of found) { const y = keep.find(z => z.star === x.star && z.planet === x.planet); if (y) y.keys = [...new Set(y.keys.concat(x.keys))]; else add.push(x); }
+      held = keep; cur = lineSort(env, col, keep.concat(add), ship);
+    }
+    if (held.length) { tell('остались только вахты'); return { stops: held }; }
+    return null;
+  }
+  const lossKey = (star, planet, k, ship) => star + ':' + planet + ':' + k + ':' + (ship.design || '');
+  function markLoss(ship, col, stops) { for (const x of stops) for (const k of x.keys) (col.lineLoss = col.lineLoss || {})[lossKey(x.star, x.planet, k, ship)] = col.t; }
+  // Окупающегося круга нет: маршрут снимается, бронь и заказ его топлива — тоже; корабль свободен для другой работы.
+  function lineDrop(ship, col, T, env) {
+    delete lineOf(col)[ship.id]; col.wantEnergy = {};
+    ship.route = { home: { star: col.star, planet: col.planet }, target: 'need', auto: true, stop: false, trips: 0, last: null, sheet: [], phase: 'idle', next: T + TICK };
+    Colony.note(col, 'Маршрут ' + shipLabel(ship) + ' снят: окупающегося круга нет');
+  }
+  // ПО ФАКТУ: раз в LINE.BAD_LOOPS кругов — привезённое против сожжённого (ship.burnU) и прочих расходов круга.
+  function lineFact(tbl, ship, col, env, r) {
+    const L = r.line; if (r.nextLine || L.sup || L.crit || !(L.loops > 0) || L.loops % LINE.BAD_LOOPS) return;
+    const P = linePay(tbl, ship, col, env, r.home, L.stops), got = Object.keys(L.got || {}).reduce((a, k) => a + L.got[k] * (RESOURCE_VALUE[k] || 0), 0) / L.loops;
+    const burn = Object.keys(ship.burnU || {}).reduce((a, k) => a + ((ship.burnU[k] || 0) - ((L.burn0 || {})[k] || 0)) * compValue('energy', +k.slice(-1)), 0) / L.loops;
+    if (!isFinite(P.cost) || got >= burn + P.food + P.drill) return;
+    const M = lineMakePay(tbl, ship, col, env, r.home, L.stops, P.val > 0 ? Math.min(1, got / P.val) : 1);
+    if (!M) return 'drop';
+    r.nextLine = { stops: M.stops };
+  }
+  // РАЗБОРКА И ЗАМЕНА КОРАБЛЯ — раз в сутки на колонию, корабль дома и разгружен. Правила — как у зданий (Colony.scrapShip, razeStep):
+  // возврат 50 % компонентов, лишнее — по балансу, снесённое 5 суток не строится снова.
+  //  · ЛИШНИЙ: добытчиков больше, чем маршрутов, вахт и просьб (fleetPlan), а этот без маршрута;
+  //  · ЗАМЕНА: под колонию есть сборка совершеннее (Colony.shipDesignFor), её круг на тех же остановках приносит больше, и разница
+  //    цены (новая − возврат) окупается за Colony.SHIP_PAYBACK_DAYS суток; компонентов с возвратом хватает — верфь начинает сразу.
+  function shipRenew(tbl, ship, col, env) {
+    if (!col.auto || col.station || col.yard || !Colony.has(col, 'port') || ship.dead || !Ship.hasMiner(ship) || militaryRole(shipRole(ship))) return false;
+    if (col.scrapT != null && col.t - col.scrapT < COL.DAY_TICKS) return false;
+    const L = ship.route && ship.route.target === 'line' ? ship.route.line : null;
+    const name = Colony.shipDesignFor(col, { role: 'miner' });
+    if (L && name && name !== ship.design && findDesign(name)) {
+      col.scrapT = col.t;
+      const home = ship.route.home, now1 = linePay(tbl, ship, col, env, home, L.stops);
+      const neu = { id: -1, design: name, star: ship.star, planet: ship.planet, landed: true, cargo: {}, pax: 0, fuel: 1 };
+      if (sysOnlyShip(neu) && L.stops.some(x => x.star !== home.star)) return false;
+      const P0 = linePay(tbl, neu, col, env, home, L.stops);
+      const P1 = linePay(tbl, neu, col, env, home, L.stops.map((x, i) => P0.C[i].vol > 0 && x.n > 0 ? Object.assign({}, x, { n: Math.max(x.n, Math.ceil(P0.cap / L.stops.length / P0.C[i].vol)) }) : x));
+      return Colony.replaceShip(col, ship, name, Math.max(P0.perDay, P1.perDay) - now1.perDay);
+    }
+    if (!L) { const fp = Colony.fleetPlan(col);
+      if (fp.miners > fp.lines + 1 && fp.miners > 2 && !fp.now.some(x => x.role === 'miner') && !lineShort(col).length) {
+        col.scrapT = col.t; (col.razed = col.razed || {}).miner = col.t;
+        return !Colony.scrapShip(col, ship, 'Авторазборка — лишний добытчик (' + fp.miners + ' при маршрутах ' + fp.lines + ')');
+      } }
+    return false;
+  }
   const REPLAN_TICKS = 12;
   const replanOff = col => Colony.growthOff(col);   // то же окно, что у вида роста колонии
   // ПЕРЕСЧЁТ МАРШРУТОВ КОЛОНИИ — раз в 2 часа в свою минуту. Решает, что изменится в кругах её кораблей, и
@@ -1266,8 +1398,16 @@ const Routes = (() => {
     // НОВОЕ ЗАДАНИЕ — ТОЛЬКО ДОМА (постоянный круг, 2026-12-11): пересчёт колонии (lineReplan) кладёт его в r.nextLine,
     // корабль берёт его, закончив прежний круг. Расширение круга под новые ресурсы (было с 2026-12-08, Нунуас c)
     // снято — новый запрос закрывает новый корабль.
-    if (r.nextLine) { L.stops = r.nextLine.stops.map(x => Object.assign({}, x, { keys: (x.keys || []).slice() })); r.nextLine = null; L.planned = false; }
+    if (r.nextLine) { L.stops = r.nextLine.stops.map(x => Object.assign({}, x, { keys: (x.keys || []).slice() })); r.nextLine = null; L.planned = false; L.payOk = false; }
     if (!L.planned) { linePlan(tbl, ship, env, r); L.tick0 = col.t; L.got = {}; L.miss = {}; L.loops = 0; L.burn0 = Object.assign({}, ship.burnU || {}); L.burnT0 = col.t; lineBook(col, ship, r); }
+    // КРУГ ОБЯЗАН ОКУПАТЬСЯ (см. lineMakePay) — проверяется при каждом новом составе круга
+    if (L.crit) { const cr = critKeys(col); if (!L.stops.some(x => x.keys.some(q => cr.has(q)))) L.payOk = false; }   // содержание закрыто — снова по окупаемости
+    if (!L.payOk) {
+      const S0 = JSON.stringify(L.stops.map(x => [x.star, x.planet, x.keys, x.n])), M = lineMakePay(tbl, ship, col, env, r.home, L.stops, 1);
+      if (!M) return lineDrop(ship, col, T, env);
+      if (JSON.stringify(M.stops.map(x => [x.star, x.planet, x.keys, x.n])) !== S0 || !!M.crit !== !!L.crit) { L.crit = !!M.crit; L.stops = M.stops; linePlan(tbl, ship, env, r); lineBook(col, ship, r); }
+      L.payOk = true;
+    }
     // ПО НУЖДЕ, А НЕ БЕЗ ОСТАНОВКИ (прогон 2026-12-08): межзвёздный маршрут Бешара возил криольда вдесятеро
     // больше содержания, генератор переработал на его топливо всю биомассу — колония вымерла. Круг идёт,
     // пока на складе меньше LINE.STOCK_DAYS суток содержания по ресурсам маршрута (col.lineDay) или вахте
@@ -1315,6 +1455,7 @@ const Routes = (() => {
     });
     if (stocked && !hungry && !plans && !develop) return lineWait(ship, T, col, 'склад полон — подвоза хватает');
     if (develop) L.mineOn = false;
+    if (stocked) L.sup = 1;         // круг снабжения вахты — по факту улова его не судим (lineFact)
     L.mineOn = !stocked;            // склад полон — круг только к вахте: без съёма, буры не тратим
     lineBook(col, ship, r);
     // Топливо — дешёвое первым (своя система) или дорогое (есть остановка у другой звезды), первое,
@@ -1327,8 +1468,8 @@ const Routes = (() => {
     }
     if (fuelNeed == null) {
       // Межзвёздному кругу — заказ генератору колонии на углеводороды (как у дальнего рейса, critPick).
-      if (deep && isFinite(L.fuelU.energy2)) { col.wantEnergy = { 2: Math.ceil(L.fuelU.energy2 * 1.1) + ROUTE.FUEL_KEEP }; col.wantEnergyT = col.t; }
-      return lineWait(ship, T, col, 'мало топлива на круг');
+      if (deep && !L.crit && isFinite(L.fuelU.energy2)) { col.wantEnergy = { 2: Math.ceil(L.fuelU.energy2 * 1.1) + ROUTE.FUEL_KEEP }; col.wantEnergyT = col.t; }
+      return lineWait(ship, T, col, L.crit ? 'нет свободного топлива на рейс за критичным сырьём' : 'мало топлива на круг');
     }
     const sec = legs0.reduce((a, l) => a + l.sec, 0);
     // КРУГ — В ЗАПАС ПИЩИ КОРАБЛЯ (2026-12-12): съёмов на остановках столько, сколько влезает в жизнеобеспечение после
@@ -1746,6 +1887,8 @@ const Routes = (() => {
     L.empty = 0;
     Colony.note(col, 'Маршрут ' + shipLabel(ship) + ', круг ' + L.loops + ': ' + L.stops.map(s => s.keys.map(k => rawLabel(k) + ' ' + Math.round(goods[k] || 0)).join(', ')).join('; '));
     if (r.stop) { delete lineOf(col)[ship.id]; ship.route = null; Colony.note(col, 'Маршрут снят: ' + shipLabel(ship) + ' у колонии'); env.placed(ship); return; }
+    if (lineFact(tbl, ship, col, env, r) === 'drop') { lineDrop(ship, col, T, env); env.placed(ship); return; }
+    if (shipRenew(tbl, ship, col, env)) return;
     lineLoop(tbl, ship, T, env, col);
     env.placed(ship);
   }
@@ -1756,7 +1899,7 @@ const Routes = (() => {
   // Остановки под ресурсы need: лучшая планета своей системы (или ближайшей звезды, где есть) на каждый
   // ресурс; заодно место вахты в col.lineTarget. Общая для нового маршрута и для расширения старого.
   function lineStops(ship, col, env, need, useShuttle) {
-    const gal = env.galaxy(), gs = gal.stars[col.star], share = Ship.mineShare(ship);
+    const gal = env.galaxy(), gs = gal.stars[col.star], share = Ship.mineShare(ship), crit = critKeys(col);
     // Лучшее тело звезды под ресурс k: добыча лучшего гекса ÷ (секунды пути от колонии + ROUTE.STOP_SEC).
     // С 2026-12-09 — С УЧЁТОМ ДОРОГИ (пользователь: «научить корабли добывать и строить шахты на лунах»):
     // прежде выигрывал богатейший гекс системы, и луна своей планеты (лёт — секунды) проигрывала дальней
@@ -1775,7 +1918,7 @@ const Routes = (() => {
         // (stopYield = hexValue: улов окупает бур). Прежде сектор поля с осмиридом 3 % за такт округлялся до 1 штуки
         // за съём, маршрут ставился, а на месте гекс отбрасывался — 78 кругов привезли ноль. Остановка, что по факту
         // не дала ресурса (col.lineBad), больше не выбирается.
-        if ((col.lineBad || {})[star.id + ':' + p.index + ':' + k]) continue;
+        if ((col.lineBad || {})[star.id + ':' + p.index + ':' + k] || (col.lineLoss || {})[lossKey(star.id, p.index, k, ship)] != null && !crit.has(k)) continue;
         let v = 0; for (const h of surf.hexes) v = Math.max(v, stopYield(h, k, share));
         // ПОЛЕ — 12 СЕКТОРОВ, ФЛОТ В НЁМ РАСТЁТ (слово пользователя 2026-12-11: «полей 12, и можно растить число кораблей,
         // работающих в поле»): теснота считается по сектору, поэтому корабль ценит сектор с поправкой на тех, кто уже
@@ -1930,7 +2073,8 @@ const Routes = (() => {
     if (!need.length || !Ship.hasMiner(ship)) return false;
     const stops = lineSort(env, col, lineStops(ship, col, env, need, true), ship);
     if (!stops.length) return false;
-    return !lineStart(tbl, ship, col, stops, T, env);
+    const M = lineMakePay(tbl, ship, col, env, { star: col.star, planet: col.planet }, stops, 1); if (!M) return false;
+    return !lineStart(tbl, ship, col, M.stops, T, env);
   }
   // ---------- одно событие рейса ----------
   const nextAt = s => !s.route ? Infinity : ['mine', 'wait', 'idle', 'l-stay', 'l-idle'].includes(s.route.phase) ? s.route.next : s.route.until;
@@ -2184,5 +2328,5 @@ const Routes = (() => {
   }
 
   return { ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, guard, legSec, tpSec, legFuel, setChargeProbe, hexYield, nextAt, where,
-    startSupply, supRound, lineStart, LINE };
+    startSupply, supRound, lineStart, linePay, lineMakePay, shipRenew, LINE };
 })();

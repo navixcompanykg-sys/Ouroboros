@@ -1,0 +1,53 @@
+// ЗАДАНИЯ БАНКА НА МЕСТЕ (слово пользователя 2026-12-18: «где его можно увидеть и выполнить или взять»): один блок на экран планеты
+// (раздел «Задания») и экран корабля. Показывает то, что можно сделать ЗДЕСЬ: колония — её задание и сдача груза банка; торговая
+// станция — первый этап, задания биржи и груз второго этапа под залог. Расчётов нет: Npc.taskList, Colony.trade, Npc.stagePick/stageDrop.
+const TasksUI = (() => {
+  const n0 = v => Math.round(v).toLocaleString('ru'), esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const resName = k => k === 'food' ? 'Пища' : (RAW_ALL.find(r => r.key === k) || {}).name || (FUEL[k] || {}).name || Colony.compName(k.slice(0, -1), +k.slice(-1));
+  const hold = k => k === 'food1' ? 'food' : k;                      // паёк корабля — та же пища 1 ур.
+  // своя пища экипажу: сутки оставляем на борту — сдав весь паёк, корабль встал бы в SOS
+  const haveOf = (ship, k) => Math.max(0, Math.floor(((ship.cargo || {})[hold(k)] || 0) - (hold(k) === 'food' ? (Ship.crew(ship) + (ship.pax || 0)) * COL.FOOD_PER_POP * COL.DAY_TICKS : 0)));
+  const purse = { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
+  const bodyName = (s, p) => { const st = World.galaxy().stars[s], b = st && sysBody(generateSystem(st), p); return b ? b.name : st ? st.name : '—'; };
+  const kpc = (a, b) => { const g = World.galaxy().stars; return Math.hypot(g[a].x - g[b].x, g[a].y - g[b].y).toFixed(2).replace('.', ',') + ' кпк'; };
+  const npcCol = (s, p) => (World.npcList().find(e => e.star === s && e.planet === p) || {}).col || null;
+  const station = (s, p) => (World.traderList().find(t => t.station && t.station.star === s && t.station.planet === p) || {}).station || null;
+  const row = (head, sub, btn) => `<div class="task-row"><div><b>${head}</b><span>${sub}</span></div>${btn || ''}</div>`;
+  function html(ship, star, planet) {
+    if (typeof Npc === 'undefined') return '';
+    const here = ship.landed && ship.star === star && ship.planet === planet, b = ship.bankBox, S = station(star, planet), out = [], C = ship.cargo || {};
+    const btn = (act, id, text, ok) => `<button data-task="${act}" data-id="${esc(id)}" ${ok && here ? '' : 'disabled'}>${text}</button>`;
+    const wait = (obj, id) => { const ms = Npc.slotLeft('player', obj, id); return ms > 0 ? Math.ceil(ms / 60000) : 0; }, W = m => 'Через ' + m + ' мин';   // одно задание одной колонии за 30 минут
+    if (b) out.push(row(`На борту груз банка: ${esc(resName(b.k))}, ${n0(b.n)} шт.`, `Везти: ${esc(bodyName(b.star, b.planet))} · ${kpc(star, b.star)}. Оплата ${n0(b.n * b.pay)}, залог вернётся: ${n0(b.n * (b.dep || 0))}`,
+      b.star === star && b.planet === planet ? btn('drop', 'box', 'Сдать груз', true) : S ? btn('back', 'box', 'Вернуть груз', true) : ''));
+    for (const T of Npc.taskList()) {
+      const have = haveOf(ship, T.key);
+      const give = (left, price, why, w) => { if (left >= 1) out.push(row(`${esc(resName(T.key))}: привезти ${n0(left)}`, `По ${n0(price)} за штуку, всего ${n0(left * price)}. В трюме ${n0(have)}. ${esc(why)}`,
+        btn('give', T.key, w ? W(w) : have >= 1 ? 'Сдать ' + n0(Math.min(have, left)) : 'Сдать', have >= 1 && !w))); };
+      if (T.leg2) { if (S) { const w = wait(T.star + ':' + T.planet), can = Math.min(T.left, T.dep > 0 ? purse.get() / T.dep : T.left);
+        out.push(row(`${esc(resName(T.key))}: довезти ${n0(T.left)} в ${esc(bodyName(T.star, T.planet))}`, `${kpc(star, T.star)}. Оплата ${n0(T.left * T.price)}, залог ${n0(T.left * T.dep)} — вернётся при сдаче`,
+          btn('pick', T.leg2, w ? W(w) : 'Взять под залог', can >= 1 && !b && !w))); } }
+      else if (T.ex) { if (S) give(T.left, T.price, 'Задание биржи: ' + T.why, wait('ex', 'e' + T.t0)); }
+      else if (T.star === star && T.planet === planet) give(T.left - T.way, T.price, 'Зачем: ' + T.why + (T.way >= 1 ? '. Ещё ' + n0(T.way) + ' уже в пути' : ''), wait(star + ':' + planet, 'd' + T.id));
+    }
+    // первый этап: по товару, как принимает станция (одна строка на товар)
+    if (S) for (const G of Npc.stageKeys(null, 'player')) { const have = haveOf(ship, G.k), mine = S.bankTask && S.bankTask.k === G.k ? S.bankTask.left : 0, left = G.left - mine; if (!(left >= 1)) continue;   // свой заказ станции — строкой выше
+      out.push(row(`${esc(resName(G.k))}: привезти сюда ${n0(left)}`, `Для колоний и других станций, по ${n0(G.price)} за штуку. В трюме ${n0(have)}`, btn('give', G.k, have >= 1 ? 'Сдать ' + n0(Math.min(have, left)) : 'Сдать', have >= 1))); }
+    const place = S || npcCol(star, planet);
+    return `<div class="task-box">${out.join('') || '<div class="note">' + (place ? 'Здесь сейчас заданий нет.' : 'Задания выдают колонии NPC и торговые станции.') + '</div>'}` +
+      (!here && out.length ? '<div class="note">Чтобы сдать или взять груз, посадите сюда активный корабль.</div>' : '') +
+      `<div class="note">Платит банк игры, можно частями. У одной колонии — одно задание за 30 минут, у других можно сразу. Все задания — кнопка «Задания» на <a href="${World.galaxyUrl()}">карте галактики</a>.</div></div>`;
+  }
+  // Щелчок по кнопке блока: возвращает текст для сообщения
+  function click(b, tbl, ship, surf) {
+    const act = b.dataset.task, id = b.dataset.id; if (!ship.landed) return 'Корабль не на планете';
+    const free = Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship));
+    if (act === 'pick') { const w = purse.get(), n = station(ship.star, ship.planet) ? Npc.stagePick(ship, id, free, purse, 0, 'player') : 0; return n ? 'Взято ' + n0(n) + ' шт., залог ' + n0(w - purse.get()) : 'Не вышло: нет места, денег на залог или колония сейчас не примет'; }
+    if (act === 'back') { const d = (ship.bankBox || {}).n * ((ship.bankBox || {}).dep || 0); if (!station(ship.star, ship.planet)) return 'Вернуть можно на торговой станции'; Npc.stageBack(ship, purse); return 'Груз возвращён, залог ' + n0(d || 0) + ' на счёте'; }
+    if (act === 'drop') { const r = Npc.stageDrop(ship, purse); return r.qty ? 'Сдано ' + n0(r.qty) + ' · оплата ' + n0(r.sum) + ', залог ' + n0(r.dep) : 'Колония сейчас не принимает — груз вернулся банку, залог на счёте'; }
+    const col = npcCol(ship.star, ship.planet) || station(ship.star, ship.planet), k = hold(id); if (!col) return 'Здесь это не принимают';
+    const r = Colony.trade(col, surf, ship, k, haveOf(ship, k), 'sell', free);
+    return r.err ? 'Не вышло: ' + r.err : 'Сдано ' + n0(r.qty) + ' · ' + n0(r.sum) + ' крипты';
+  }
+  return { html, click };
+})();

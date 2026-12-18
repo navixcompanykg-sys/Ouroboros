@@ -941,6 +941,21 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
       { const C = (SHARED_OUT.colonies || []).filter(Boolean), T = C.reduce((a, c) => { const x = c.tradeIn || {}; a.n += x.n || 0; a.sum += x.sum || 0; a.ln += x.lotN || 0; a.ls += x.lotSum || 0; a.bn += x.bountyN || 0; a.bs += x.bountySum || 0; if (x.n) a.cols++; return a; }, { n: 0, sum: 0, ln: 0, ls: 0, bn: 0, bs: 0, cols: 0 });
         // заказ с запасом (2026-12-14): сколько колонии купили у торговцев и сколько из этого — по заявкам, поднятым до лота
         console.log('  ПОКУПКИ КОЛОНИЙ У ТОРГОВЦЕВ: сделок ' + T.n + ' на ' + f(T.sum) + ' у ' + T.cols + ' колоний; по заявкам с запасом ' + T.ln + ' на ' + f(T.ls) + '; по заданиям с наградой ' + T.bn + ', наград выплачено ' + f(T.bs)); 
+        { const B = G.Colony.bankStat(); console.log('  ЗАДАНИЯ БАНКА ИГРЫ за прогон: открыто ' + B.made + ', выполнено ' + B.done + ', доставок ' + B.n + ', выплачено ' + f(B.sum)
+            + ' · из них общей биржи: ' + (B.exN || 0) + ' доставок на ' + f(B.exSum || 0) + ' · заработали торговцы ' + f((SHARED_OUT.traders || []).reduce((a, t) => a + ((t.stats || {}).bank || 0), 0)) + ', рейсов под задания ' + (SHARED_OUT.traders || []).reduce((a, t) => a + ((t.stats || {}).taskRuns || 0), 0)
+            + ' (' + Object.entries(B.by).sort((a, b) => b[1].sum - a[1].sum).slice(0, 8).map(([k, v]) => k + ' ' + f(v.n)).join(', ') + ')'); }
+        { const X = SHARED_OUT.exchange || {}, K = X.tk || {}, A0 = Object.values(X.audit || {}); let A = A0; const pc = n => A.length ? Math.round(100 * n / A.length) + ' %' : '—';
+          console.log('  ЗАДАНИЯ У ТОРГОВЦЕВ (с начала счёта): вид | взято | сдано | сорвано | выручка | закупка | пища в рейсе | прибыль | убыточных (на сумму)');
+          const S0 = { take: 0, done: 0, fail: 0, n: 0, rev: 0, buy: 0, exp: 0, loss: 0, lossSum: 0 };
+          const line = (k, v) => console.log('    ' + k + ' | ' + v.take + ' | ' + v.done + ' | ' + v.fail + ' | ' + f(v.rev) + ' | ' + f(v.buy) + ' | ' + f(v.exp) + ' | ' + f(v.rev - v.buy - v.exp) + ' | ' + v.loss + ' (' + f(v.lossSum) + ')');
+          for (const k of Object.keys(K)) { line(k, K[k]); for (const q in S0) S0[q] += K[k][q]; } line('ВСЕГО', S0);
+          for (const st of [false, true]) { A = A0.filter(a => !!a.st === st);
+          const R = [0, 1, 2, 3].map(r => A.filter(a => a.r === r)), sum = L => f(L.reduce((a, x) => a + x.v, 0));
+          console.log('  РЕНТАБЕЛЬНОСТЬ ЗАДАНИЙ ' + (st ? 'СТАНЦИЙ' : 'КОЛОНИЙ') + ' (' + A.length + ', лучший случай за жизнь задания): рентабельно ' + R[3].length + ' (' + pc(R[3].length) + ', на ' + sum(R[3]) + '), прибыль меньше порога ' + R[2].length + ' (' + pc(R[2].length) + '), в продаже только дороже оплаты ' + R[1].length + ' (' + pc(R[1].length) + ', на ' + sum(R[1]) + '), нигде не продаётся ' + R[0].length + ' (' + pc(R[0].length) + ', на ' + sum(R[0]) + ')');
+          for (const r of [0, 1, 2, 3]) { const B = {}; for (const a of R[r]) B[a.k] = (B[a.k] || 0) + 1; if (R[r].length) console.log('    ' + ['не продаётся', 'дороже оплаты', 'мало прибыли', 'рентабельно'][r] + ': ' + Object.entries(B).sort((a, b) => b[1] - a[1]).map(x => x.join(' ')).join(', ')); } }
+          console.log('  БИРЖА СВОИМИ ЛОТАМИ: куплено по заданиям на ' + f((X.stats || {}).ownBuy || 0) + ', продано на ' + f((X.stats || {}).ownSell || 0) + ', лежит на ' + f((X.lots || []).filter(l => l.owner === 'bank').reduce((a, l) => a + l.qty * l.price, 0)));
+          const C = Object.values(X.carry || {}); console.log('    ждёт второго этапа: партий ' + C.length + ', штук ' + f(C.reduce((a, b) => a + b.n, 0))); }
+        { const X = G.Colony.scrapStat(); console.log('  РАЗОБРАНО КОРАБЛЕЙ: ' + X.n + ', из них с заменой на совершеннее ' + X.swap); }
         { const ST = G.Colony.subTrade(), TT = SHARED_OUT.traders || []; const g = k => TT.reduce((a, t) => a + ((t.stats || {})[k] || 0), 0);
           { const X = SHARED_OUT.exchange || {}, XS = X.stats || {}, L = X.lots || [], byK = {};
             for (const l of L) byK[l.key] = (byK[l.key] || 0) + l.qty;

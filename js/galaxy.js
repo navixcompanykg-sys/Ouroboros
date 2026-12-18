@@ -454,6 +454,7 @@
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
 
     drawStreamParticles();
+    drawTasks();
     drawNpcGalaxy();
 
     // Корабль — пульсирующее кольцо у текущей звезды.
@@ -723,8 +724,32 @@
     $('h-gal').textContent = travel ? travelText() : `Корабль у звезды ${cur.name} (сектор ${cur.sectorKey})`;
   }
 
+  // ВСЕ ЗАДАНИЯ БАНКА — ИГРОКУ (слово пользователя 2026-12-18: «все задания показываются игроку»): список кнопкой «Задания» и
+  // золотое кольцо у звезды колонии с заданием. Данные — Npc.taskList, своих расчётов нет.
+  let showTasks = false, taskAt = 0, tasks = [];
+  const tasksNow = () => { const now = Date.now(); if (now - taskAt > 5000) { taskAt = now; try { tasks = typeof Npc !== 'undefined' && Npc.taskList ? Npc.taskList() : []; } catch (_) { tasks = []; } } return tasks; };
+  function drawTasks() {
+    for (const T of tasksNow()) { if (T.ex || !gal.stars[T.star]) continue; const p = starPos(gal.stars[T.star]);
+      ctx.strokeStyle = 'rgba(255,200,70,0.9)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2); ctx.stroke(); }
+  }
+  function renderTasks() {
+    const cur = World.currentStar(), nf = v => Math.round(v).toLocaleString('ru');
+    const name = k => { const r = RAW_ALL.find(x => x.key === k); return r ? r.name : FUEL[k] ? FUEL[k].name : Colony.compName(k.slice(0, -1), +k.slice(-1)); };
+    const dist = id => distKpc(gal.stars[id], cur), L = tasksNow().map(T => { const at = T.ex ? T.at.slice().sort((a, b) => dist(a.star) - dist(b.star))[0] : T; return Object.assign({ go: at, d: dist(at.star) }, T); }).sort((a, b) => a.d - b.d);
+    $('c-swatch').style.background = 'radial-gradient(circle, transparent 45%, #ffc846 50%, #ffc846 62%, transparent 66%)';
+    $('c-name').textContent = 'Задания'; $('c-type').textContent = 'Платит банк игры, везти можно частями';
+    $('c-facts').innerHTML = `<div><span>Открыто</span>${L.length}</div>`;
+    $('c-desc').textContent = L.length ? 'Нажмите на задание, чтобы показать звезду.' : 'Открытых заданий нет.';
+    for (const id of ['b-jump', 'b-warp-eco', 'b-tp', 'c-dest-wrap', 'c-pay']) $(id).hidden = true;
+    const list = $('c-list'); list.hidden = !L.length;
+    list.innerHTML = L.map(T => { const st = gal.stars[T.go.star], b = sysBody(generateSystem(st), T.go.planet);
+      return `<button class="li task" data-id="${st.id}"><b>${nf(T.left * T.price)} крипты</b>${name(T.key)} — ${nf(T.left)} по ${nf(T.price)}` +
+        `<span>${T.ex ? 'любая торговая станция, ближайшая: ' : T.st ? 'примет любая торговая станция, заказчик: ' : T.leg2 ? 'второй этап: взять груз на торговой станции (залог ' + nf(T.left * T.dep) + ') и довезти в ' : ''}${b ? b.name : st.name}${T.d > 0 ? ' · ' + fmt(T.d) + ' кпк' : ' · здесь'}</span><span>${T.why}${T.leg1 ? ' · или первый этап: на любую торговую станцию по ' + nf(T.leg1) : ''}</span></button>`; }).join('');
+  }
+  setInterval(() => { if (showTasks && !selected && !selSector) { const y = $('c-list').scrollTop; renderTasks(); $('c-list').scrollTop = y; } }, 5000);
   function renderCard() {
     const card = $('card');
+    if (showTasks && !selected && !selSector) { card.hidden = false; renderTasks(); return; }
     if (!selected && !selSector) { card.hidden = true; return; }
     card.hidden = false;
     const cur = World.currentStar();
@@ -833,13 +858,14 @@
   }
   $('c-list').addEventListener('click', e => {
     const b = e.target.closest('.li'); if (!b) return;
-    selected = gal.stars[+b.dataset.id];
+    selected = gal.stars[+b.dataset.id]; showTasks = false;
     const p = selected;
     cam.x = p.x * K; cam.y = p.y * K;
     if (zoomRel() < 6) cam.zoomGoal = fitZoom() * 6;
     renderCard();
   });
-  $('c-close').onclick = () => { selected = null; selSector = null; renderCard(); };
+  $('c-close').onclick = () => { selected = null; selSector = null; showTasks = false; renderCard(); };
+  $('b-tasks').onclick = () => { showTasks = !(showTasks && !selected && !selSector); selected = null; selSector = null; renderCard(); };
   const startWarpTo = mode => {
     if (!selected) return;
     const cur = World.currentStarId();

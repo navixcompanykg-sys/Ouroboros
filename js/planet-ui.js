@@ -118,6 +118,7 @@ const PlanetUI = (() => {
         : view === 'build' ? buildView(ship, here, sel)
         : view === 'prod' ? prodView()
         : view === 'route' ? routeView(ship, here)
+        : view === 'task' ? '<div class="sect"><div class="rg-h">Задания' + (taskMsg ? ' · ' + taskMsg : '') + '</div>' + TasksUI.html(ship, ctxRef.gstar.id, ctxRef.planet.index) + '</div>'
         : view === 'yard' ? yardView()
         : fleetView(ship)) + logBlock();
     }
@@ -130,7 +131,8 @@ const PlanetUI = (() => {
   // ---------- ЧЕТЫРЕ ПАНЕЛИ ПО УГЛАМ (эскиз пользователя 2026-12-09) ----------
   // Слева вверху — планета и переходы, слева внизу — корабли на ней, справа вверху — колония,
   // справа внизу — склад. Числа берутся у Colony (dashboard/upkeepGap) и Ship — своих расчётов тут нет.
-  const SECTIONS = [['build', 'Строительство'], ['prod', 'Производство'], ['route', 'Рейсы'],
+  let taskMsg = '';
+  const SECTIONS = [['build', 'Строительство'], ['prod', 'Производство'], ['route', 'Рейсы'], ['task', 'Задания'],
     ['yard', 'Верфь'], ['ship', 'Управление'], ['wh', 'Биржа']];
 
   // Строка «название — значение» внутри одной сетки .kv (у planet-ui есть свой kv, он оборачивает
@@ -858,7 +860,7 @@ const PlanetUI = (() => {
       // ловить, и разделы не переключались.
       // Панели по углам, окно гекса и окно раздела слушаются здесь же.
       const b = e.target.closest('#vtabs [data-view],[data-go],[data-shipto],[data-raze],' +
-        '#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
+        '#sect-body [data-task],#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
         '#sect-body [data-order],#sect-body [data-take],#sect-body [data-put],#sect-body [data-rgo],' +
         '#sect-body [data-rtarget],#sect-body [data-upg],#sect-body [data-shut],' +
         '#hex-body [data-open],#hex-body [data-shut],#hex-body [data-build],#hex-body [data-cancel],' +
@@ -868,6 +870,7 @@ const PlanetUI = (() => {
         '#colony [data-put],#colony [data-rgo],#colony [data-rtarget],#colony [data-upg],#colony [data-shut],#con-modal [data-act]');
       if (!b || b.disabled) return;
       const ship = World.active(), sel = ctxRef.selected();
+      if (b.dataset.task) { taskMsg = TasksUI.click(b, tbl, ship, ctxRef.surf); World.save(); render(); return; }   // сдать или взять задание банка
       if (b.dataset.go) {                       // переходы из панели планеты
         if (b.dataset.go === 'system') location.href = World.systemUrl(ctxRef.gstar.id);
         else if (b.dataset.go === 'galaxy') location.href = World.galaxyUrl();
