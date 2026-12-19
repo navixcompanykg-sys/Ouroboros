@@ -862,7 +862,10 @@ const Colony = (() => {
       // Два прохода: сперва — энергия ЖИЗНЕННО ВАЖНЫМ (генератор, шахты, фермы, купола, очистные), бронь можно
       // пробить: иначе встанут шахты, добывающие сырьё на батареи, и колония запрётся; потом — прочим, только
       // сверх брони (содержание на UPKEEP_RESERVE_DAYS, топливо флоту, заказы рейсов и станций, запас маршрутов).
-      const floor = t => t === 1 ? upkeepKeep(col, 'energy1') + COL.FLEET_FUEL + resv(1) : resv(t);
+      // ПОРОГ ПРОЧИХ ЗДАНИЙ — ЯДРО БРОНИ, ТОТ ЖЕ, ЧТО У МАЙНИНГА (2026-12-19): с топливом маршрутов и заказами (resv) в пороге батарей
+      // лежало больше ядра, производство и космодром стояли без энергии, а майнинг ждёт энергии ВСЕМ зданиям (mfOk, цепочка нужд) —
+      // и стоял сутками: Працеце c потеряла доход 1 467 → 117 за такт и истратила 1,1 млн на содержание флота.
+      const floor = t => t === 1 ? reserveComp(col, 'energy1', { plans: false }) : resv(t);
       for (const pass of [0, 1]) {
         const upTo = pass ? cap : Math.min(cap, vitalEn);
         for (const t of order) {
@@ -1570,6 +1573,10 @@ const Colony = (() => {
       // УПОР ФЕРМЫ В МОЩНОСТЬ (скользящее ~сутки): все сборки за такт истрачены (ферма делает, пока запас ниже брони) — не хватает самой фермы,
       // а не сырья. По нему станция торговца ставит ещё одну ферму (слово пользователя 2026-12-13: «если своей выработки
       // не хватает — значит, ещё ферму строить надо… на станции»).
+      // Ферм стало больше — замер прежней мощности не годится: начинаем заново (2026-12-19: счётчик держался выше порога сутками, и
+      // станция ставила ферму за фермой, до девяти, хотя им не хватало воды).
+      const fN = L.reduce((a, b) => a + (b.kind === 'farm' ? b.lvl || 1 : 0), 0);
+      if (col.farmCapN !== fN) { if (col.farmCapN != null) col.farmCap = 0; col.farmCapN = fN; }
       const capBound = fr.ops > 0 && fr.made >= fr.ops - 1e-9;   // сборки кончились раньше, чем запас вахты и пайков
       col.farmCap = (col.farmCap || 0) * (1 - 1 / COL.DAY_TICKS) + (capBound ? 1 / COL.DAY_TICKS : 0);
       P.upkeep = PU;
@@ -2058,6 +2065,7 @@ const Colony = (() => {
       col.farmWaste = (col.farmWaste || 0) + wasteOps * Object.values(R1.raw).reduce((a, v) => a + v, 0);   // сырья спасено от отходов
     }
     col.farmBio = bio;   // для карточки и прогона: сколько биомассы ушло в пищу за такт
+    col.farmBioAvg = (col.farmBioAvg == null ? bio : col.farmBioAvg) * (1 - 1 / COL.DAY_TICKS) + bio / COL.DAY_TICKS;   // среднее ~сутки — для баланса (ledger)
     // НАПРЯЖЕНИЕ ФЕРМЫ — доля тактов (скользящее среднее ~сутки), когда ферма НЕ дотянула запас до цели:
     // не хватило сырья или сборок. Им автостройка решает, нужна ли ферме помощь (улучшение) и можно ли
     // заселять новый купол (пищи хватает).
@@ -3033,10 +3041,22 @@ const Colony = (() => {
     let fuelLines = 0;
     for (const id in col.lines || {}) { const x = col.lines[id], f = x.burn ? (x.burn.energy1 || 0) : ((x.day || {}).energy1 || 0); fuelLines += f; }
     toRaw('energy1', fuelLines, 'топливо маршрутов');
-    toRaw('food1', LU.food1 || 0, 'пища экипажам');
     // пища куполам: наборы за такт
     const meals = mealsNow(col), M = COL.DOME_MEAL[1];
-    toRaw('food1', meals * M.food * D, 'пища куполам'); out('water', meals * M.water * D, 'питьё');
+    // ПИЩА — ПО ТОМУ, ИЗ ЧЕГО ЕЁ ДЕЛАЕТ ФЕРМА (2026-12-19): баланс сводил всю пищу к рецепту 1 ур. (6 воды на штуку), а из биомассы ферма
+    // делает пищу 2 ур. — та же сытость в 4–8 раз дешевле водой. Расход воды выходил до 2,6 раза выше настоящего, колонии с полным складом
+    // воды звали её «убылью без источника»: не продавали, просили купить ещё и выбрасывали. Биомассы в пищу — сколько ферма берёт
+    // на деле (farmBioAvg), не больше прихода, оставшегося от содержания: запас, который ферма доедает, — не источник.
+    {
+      const eat = { 'пища экипажам': LU.food1 || 0, 'пища куполам': meals * M.food * D }, all = eat['пища экипажам'] + eat['пища куполам'];
+      const R2 = compMix('food', 2) || {}, y2 = Math.max(1, ...L.filter(b => b.kind === 'farm').map(b => FARM_FOOD_YIELD[2][Math.min(3, b.lvl) - 1] || 1));
+      const bioR = R('biomass'), bio = Math.max(0, Math.min((col.farmBioAvg || 0) * D, bioR.in - bioR.out));
+      const ops2 = all > 0 && R2.biomass > 0 ? Math.min(bio / R2.biomass, all / (y2 * FV1(2))) : 0, share = all > 0 ? ops2 * y2 * FV1(2) / all : 0;
+      for (const w in eat) { if (!(eat[w] > 0)) continue;
+        toRaw('food1', eat[w] * (1 - share), w); if (share > 0) (comp.food1 = comp.food1 || { out: 0 }).out += eat[w] * share;   // расход пищи — весь, в штуках 1 ур.
+        for (const x in R2) out(x, R2[x] * ops2 * eat[w] / all, w); }
+    }
+    out('water', meals * M.water * D, 'питьё');
     // ИТОГ по сырью
     for (const k in raw) { const r = raw[k], st = (col.stock || {})[k] || 0; r.stock = st; r.net = r.in - r.out;
       r.days = r.net < 0 ? st / -r.net : Infinity;
@@ -3211,7 +3231,15 @@ const Colony = (() => {
     const cr = ((col.wage || 0) + (col.fleetCost || 0)) * D + capV / COL.LIFE_DAYS + enV;
     col.costParts = { energy: enV, cap: capV / COL.LIFE_DAYS, crypto: ((col.wage || 0) + (col.fleetCost || 0)) * D, raw: k0 * outV, out: inV };   // разбор для отчёта
     if (!(inV > 0)) return;
-    const k1 = (cr + k0 * outV) / inV;
+    // РАСХОД СВЕРХ СВОЕЙ ДОБЫЧИ — КУПЛЕННОЕ (2026-12-19): съесть своего больше, чем добыто, нельзя — остаток куплен или привезён. Прежде и он
+    // шёл по себестоимости прошлых суток, и у станции (тратит больше, чем добывает) коэффициент каждые сутки умножался сам на себя —
+    // до 10^30 к 60-м суткам: своих покупок и продаж у неё не было. Купленное входит по
+    // ценности (RESOURCE_VALUE) и делится вместе с добытым: предел — ценность плюс расходы на единицу купленного. Не по цене своих
+    // закупок: в ней надбавка за нехватку (fStock до 4, нужда) от эталона, а эталон — от этой же себестоимости, круг замкнулся бы снова;
+    // купленные штуки от продажи дешевле покупки бережёт notePaid (tradeQuote).
+    const ownV = Math.min(outV, inV), extV = outV - ownV;
+    const k1 = (cr + k0 * ownV + extV) / (inV + extV);
+    col.costParts.ext = extV;
     col.costK = k0 + (k1 - k0) * 0.5;
   }
   const costK = col => (col && col.costK > 0 ? col.costK : 1);
@@ -3306,7 +3334,11 @@ const Colony = (() => {
       // ПРОДАЁМ ТОЛЬКО СВЕРХ ПОРОГА ПРОДАЖИ ПО ВСЕМУ РАСХОДУ (2026-12-14, прогоны 0→20 «пища торговцев»: пул «торговля» не держит питья
       // и воды на батареи; выбрасываемая вода шла по TRADE.F_DUMP, торговцы скупали весь пул — Працеце c осталась без воды, генераторы
       // без батарей, шахты без энергии, гибель на 7-е сутки). Порог тот же, что у решения «продаю» ниже: расход × SELL_K × риск.
-      let V = base * fStock * fNeed; const spare = Math.max(0, Math.min((pool.trade || {})[k] || 0, rawFree(col, k, { goal: true }), stock - g.out * TRADE.SELL_K * H));   // сверх брони колонии и порога продажи
+      let V = base * fStock * fNeed; const spare0 = Math.max(0, Math.min((pool.trade || {})[k] || 0, rawFree(col, k, { goal: true }), stock - g.out * TRADE.SELL_K * H));   // сверх брони колонии и порога продажи
+      // ВЫБРАСЫВАЕМОЕ — ПРОДАЁМ (2026-12-19): склад полон, и это сырьё колония сутки подряд отправляет за борт (dumping). Выброс берёт всё
+      // сверх брони (makeRoom, rawFree) — биржа обязана мерить излишек той же меркой: иначе вода уходила в отходы и одновременно
+      // числилась «убылью», её не продавали и просили купить ещё. Бронь (питьё, содержание, цель стройки) не трогаем.
+      const over = dumping(col, k) ? rawFree(col, k, { goal: true }) : 0;
       // НА РАЗВИТИЕ (слово пользователя 2026-12-13: «да, на развитие»): сырьё на набор дочерней колонии, которого не хватает
       // (col.devRaw, daughterStep), — тоже ожидание, его можно купить на свободные деньги
       const dv = (col.devRaw && col.t - (col.devRaw.t || 0) < COL.DAY_TICKS * 2) ? Math.max(0, (col.devRaw[k] || 0) - stock) : 0;
@@ -3315,7 +3347,7 @@ const Colony = (() => {
       // суток — биржа звала это излишком (SELL_K × риск 1 сутки) и ПРОДАВАЛА его, а заявка появлялась за сутки до конца, когда
       // торговцу уже не успеть. Ресурс, расход которого ничем не покрыт (приход < расхода), не продаём никогда, а когда запаса
       // меньше UPKEEP_RESERVE_DAYS суток (тот же потолок брони, нового срока нет) — ЗАДАНИЕ на подвоз (bounty, награда ниже).
-      const drain = g.out > 0 && (g.in || 0) < g.out;
+      const spare = Math.max(spare0, over), drain = !(over >= 1) && g.out > 0 && (g.in || 0) < g.out;
       // ЗАКАЗ — КАК ТОЛЬКО РАСХОД БОЛЬШЕ ДОХОДА (слово пользователя 2026-12-15: «нужно делать заказ, как только расход больше дохода»;
       // Зесурта c погибла без осмирида, имея 756 тыс. крипты, — заявка ждала, пока запаса не станет меньше 5 суток, а торговцу нужно
       // время найти продавца и долететь): недостача за UPKEEP_RESERVE_DAYS суток, и не меньше добора запаса до этого срока.
@@ -3328,7 +3360,7 @@ const Colony = (() => {
       // сырьё следующей вехи сверх склада и сверх уже учтённой недостачи цели (СПРОС ПОД ПЛАН, выше)
       if (MS && (MS.raw || {})[k] > 0) { const pw = Math.max(0, MS.raw[k] + (((GS0 && GS0.raw) || {})[k] || 0) - stock) - gap - wait; if (pw > 0) wait += pw; }
       let goalQ = 0; if (rich && wait > 0) { goalQ = wait; gap += wait; wait = 0; }
-      const act = gap > 0 ? 'buy' : wait > 0 ? 'speed' : spare > 0 && !drain && days > TRADE.SELL_K * H ? 'sell' : 'hold';
+      const act = gap > 0 ? 'buy' : wait > 0 ? 'speed' : spare > 0 && !drain && (over >= 1 || days > TRADE.SELL_K * H) ? 'sell' : 'hold';
       if (act === 'sell') V = base * surplusK(col, k, spare);   // продажа — от эталона, скидка по размеру излишка
       if (act === 'sell' && dumping(col, k)) V = base * TRADE.F_DUMP;   // выбрасываем — почти даром (TRADE.F_DUMP)
       const mined = ((col.minedNow || {})[k] || 0) * COL.DAY_TICKS;

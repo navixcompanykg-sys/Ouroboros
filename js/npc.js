@@ -922,7 +922,9 @@ const Npc = (() => {
   function stationFarm(t, S) {
     if (!liveB(S, 'farm')) return;
     const K = stationKeep(t).food1;
-    S.devWant = { t: S.t || 0, food1: 2 * K };
+    // + паёк на дорогу угнанному кораблю, который ждёт выкупа (ransomStep, 2026-12-19): станция заказать его не умела, и баржа стояла у неё 18 суток
+    const rw = S.ransomWant, rf = rw && (S.t || 0) - (rw.t || 0) <= COL.DAY_TICKS ? rw.food : 0;
+    S.devWant = { t: S.t || 0, food1: 2 * K + rf };
     // ПАЁК КОРАБЛЕЙ В СОДЕРЖАНИИ — ТОЙ ЖЕ МЕРКОЙ, ЧТО ПИЩА ВАХТЫ (экипажи × сутки × срок риска): полный паёк торговца (30 суток,
     // stationKeep) в очереди содержания — 20 тыс. реголита, станция скупала его через торговца, деньги торговцев за 3 суток
     // таяли до нуля, производству не хватало реголита на содержание (повтор шага 0→5, 2026-12-15). Остальное — заказ фермы (devWant).
@@ -2951,18 +2953,36 @@ const Npc = (() => {
   // ── ВЫКУП (2026-12-14) ── Прежний хозяин угнанного корабля платит держателю pct цены корабля (компоненты по compValue) и
   // получает его обратно: свой прежний корабль оживает на месте, где стоит угнанный. Торговец платит сверх keepOf(t), колония —
   // если после выкупа у неё останется вдвое больше цены.
-  function ransomStep(now) {
+  // ПИЩА НА ДОРОГУ ДОМОЙ — ВМЕСТЕ С КОРАБЛЁМ (2026-12-19; прогон 20→40: баржу торговца #9 угнали и выкупили 5 раз на 1,6 млн — её
+  // возвращали без пищи, за несколько часов она снова вставала в SOS у того же держателя). Держатель догружает паёк до «сутки +
+  // дорога домой» из свободного сверх своей брони, хозяин платит за него ценой пищи. Нечем накормить (колония заказывает паёк своей
+  // ферме) или корабль не на базе держателя — возврата пока нет: корабль остаётся у держателя.
+  const ransomNeed = (tbl, p, home) => Math.max(0, Math.ceil(dayFood(p) + (home !== p.star ? Ship.jumpFood(p, starKpc(p.star, home)) : 0)
+    - Ship.lifeLeft(tbl, p, Ship.stats(tbl, p)) - ((p.cargo || {}).food || 0)));
+  function ransomStep(tbl, now) {
     const holders = [];
-    for (const t of World.traderList()) holders.push({ list: () => t.prizes || [], drop: p => { t.prizes = (t.prizes || []).filter(x => x !== p); }, pay: v => { t.crypto += v; }, who: t });
+    for (const t of World.traderList()) holders.push({ list: () => t.prizes || [], drop: p => { t.prizes = (t.prizes || []).filter(x => x !== p); }, pay: v => { t.crypto += v; }, who: t, base: rescueHome(t),
+      // пища станции — сверх запаса вахты, как у спасателя (rescueSupply)
+      S: t.station ? stationPurse(t) : null, spare: S => Math.floor(((S.comp || {}).food1 || 0) - (S.pop || 0) * COL.FOOD_PER_POP * COL.DAY_TICKS * PRODK.DAYS) });
     for (const e of World.npcList()) { const c = e.col || e;
       const F = e.fleet || c.fleet || [];
-      holders.push({ list: () => F.concat(c.prizes || []), drop: p => { const i = F.indexOf(p); if (i >= 0) F.splice(i, 1); c.prizes = (c.prizes || []).filter(x => x !== p); }, pay: v => { c.crypto = (c.crypto || 0) + v; }, col: c }); }
+      holders.push({ list: () => F.concat(c.prizes || []), drop: p => { const i = F.indexOf(p); if (i >= 0) F.splice(i, 1); c.prizes = (c.prizes || []).filter(x => x !== p); }, pay: v => { c.crypto = (c.crypto || 0) + v; }, col: c, base: { star: c.star, planet: c.planet }, S: c, spare: S => Math.floor(Colony.compFree(S, 'food1', { orders: false })) }); }
     for (const H of holders) for (const p of H.list().slice()) {
       const P = p.prize; if (!P || p.dead || p.towedBy || !P.from || P.paid) continue;
       const d = findDesign(p.design); if (!d) continue;
-      const price = Math.ceil(valueOfComps(shipCost(null, d)) * (P.pct || RANSOM.CREW));
+      if (p.star !== H.base.star || (p.planet != null ? p.planet : 0) !== H.base.planet) continue;   // ещё в пути или в рейсе держателя
       let back = null, pay = null;
       const T = /^trader:/.test(P.from) ? World.traderList().find(x => trOwner(x) === P.from) : null;
+      const home = T ? (T.station ? T.station.star : p.star) : +P.from.split(':')[1];
+      const food = ransomNeed(tbl, p, home), room = foodLoad(p, Infinity) - ((p.cargo || {}).food || 0);
+      if (food > room) continue;
+      if (food > 0 && (!H.S || food > H.spare(H.S))) {
+        // ферма колонии держит пищу ровно на бронь — паёк заказываем ей тем же заказом на развитие (devWant), сверх брони
+        if (H.col) { const D = H.col.devWant, old = D && H.col.t - (D.t || 0) <= 2 * COL.DAY_TICKS ? D : {}; H.col.devWant = Object.assign({}, old, { food1: Math.max(old.food1 || 0, food), t: H.col.t }); }
+        else if (H.S) H.S.ransomWant = { t: H.S.t || 0, food };   // станция — тем же заказом своей ферме (stationFarm)
+        continue;
+      }
+      const price = Math.ceil(valueOfComps(shipCost(null, d)) * (P.pct || RANSOM.CREW) + food * valueOfComp('food', 1));
       if (T) {
         back = [T.ship, T.ship2, T.rescue].concat((T.station && T.station.fleet) || []).find(x => x && x.id === P.was && x.dead && x.stolen);
         pay = T.crypto - price >= keepOf(T) ? v => { T.crypto -= v; } : null;
@@ -2973,9 +2993,10 @@ const Npc = (() => {
       }
       if (!back || !pay) continue;
       pay(price); H.pay(price); H.drop(p);
+      if (food > 0) { H.S.comp.food1 -= food; Colony.add(p.cargo = p.cargo || {}, 'food', food); }
       Object.assign(back, { star: p.star, planet: p.planet, landed: true, at: Math.max(back.at || 0, now), cargo: p.cargo || {}, food: p.food, pax: p.pax || 0,
         tank: p.tank, charge: p.charge, tpE: p.tpE, dead: false, deadWhy: null, stolen: null, sos: null, route: null, mine: null, ransomed: now });
-      Ship.sosMark && Ship.sosMark(back, now);
+      Ship.holdToLife(tbl, back, back); Ship.sosMark && Ship.sosMark(back, now);
       const st = s => { s.stats = s.stats || {}; return s.stats; };
       if (T) { st(T).ransomPaid = (st(T).ransomPaid || 0) + price; st(T).ransomN = (st(T).ransomN || 0) + 1; }
       if (H.who) { st(H.who).ransomGot = (st(H.who).ransomGot || 0) + price; st(H.who).ransomGotN = (st(H.who).ransomGotN || 0) + 1; }
@@ -2996,7 +3017,7 @@ const Npc = (() => {
     if (typeof Routes !== 'undefined' && Routes.setChargeProbe) Routes.setChargeProbe(chargeOffer);
     for (const e of World.npcList()) { const c = e.col || e; if (!c.rescuer || c.rescuer.dead) continue;
       try { rescueStep(tbl, colRescuer(e), surfaceOf, now); } catch (err) { c.rescueErr = String(err && err.stack || err).slice(0, 300); } }
-    try { ransomStep(now); } catch (err) { /* выкуп — не ломать такт */ }
+    try { ransomStep(tbl, now); } catch (err) { /* выкуп — не ломать такт */ }
   }
 
   // Шаг жизни: догнать все колонии до «сейчас», похоронить погибшие, доселить мир до двенадцати.
