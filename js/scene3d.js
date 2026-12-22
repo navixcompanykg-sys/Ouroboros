@@ -134,6 +134,37 @@ const Scene3D = (() => {
     return { outer, inner, flame, len: H.len };
   }
 
+  // ---------- СТАНЦИЯ ----------
+  // Те же части, что на плоской карте (system.js drawStations): кольцо палуб, четыре спицы, ядро, два крыла панелей, огни, маячок. Радиус модели — 1.
+  let ST = null;
+  function stationParts() {
+    if (ST) return ST;
+    const slab = (shape, h) => { const g = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false }); g.translate(0, 0, -h / 2); g.rotateX(Math.PI / 2); return g; };
+    const poly = pts => { const s = new THREE.Shape(); pts.forEach((p, i) => i ? s.lineTo(p[0], p[1]) : s.moveTo(p[0], p[1])); s.closePath(); return s; };
+    const circ = (r, n) => Array.from({ length: n }, (_, i) => [Math.cos(i / n * TAU) * r, Math.sin(i / n * TAU) * r]);
+    const rect = (x0, y0, x1, y1) => poly([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    const ring = poly(circ(0.97, 24)); ring.holes.push(poly(circ(0.74, 24)));
+    const spokes = [0, 1].map(i => { const g = slab(rect(-0.76, -0.05, 0.76, 0.05), 0.09); g.rotateY(Math.PI / 4 + i * Math.PI / 2); return g; });
+    const wings = [-1, 1].map(s => slab(s > 0 ? rect(1.08, -0.2, 2.05, 0.2) : rect(-2.05, -0.2, -1.08, 0.2), 0.04));
+    const arms = [-1, 1].map(s => slab(s > 0 ? rect(0.95, -0.04, 1.1, 0.04) : rect(-1.1, -0.04, -0.95, 0.04), 0.06));
+    const lam = (c, e) => new THREE.MeshLambertMaterial({ color: c, emissive: e, flatShading: true });
+    const M = { hull: lam('#b8c7d8', '#1c2430'), dark: lam('#8796a8', '#141a24'), panel: lam('#2f5d99', '#0e2140'), edge: new THREE.LineBasicMaterial({ color: '#8fb4e6', transparent: true, opacity: 0.6 }), lamp: new THREE.MeshBasicMaterial({ color: '#ffe196' }) };
+    const lamp = new THREE.IcosahedronGeometry(0.05, 0), hub = [slab(poly(circ(0.36, 12)), 0.62), slab(poly(circ(0.2, 12)), 0.96)];
+    const solid = [[slab(ring, 0.26), M.hull], ...hub.map(g => [g, M.hull]), ...spokes.concat(arms).map(g => [g, M.dark]), ...wings.map(g => [g, M.panel])];
+    const lines = [solid[0][0], hub[0], ...wings].map(g => new THREE.EdgesGeometry(g, 25));
+    return ST = { solid, lines, M, lamp };
+  }
+  function makeStation(glow) {
+    const P = stationParts(), outer = new THREE.Group(), spin = new THREE.Group();
+    for (const [g, m] of P.solid) spin.add(new THREE.Mesh(g, m));
+    for (const g of P.lines) spin.add(new THREE.LineSegments(g, P.M.edge));
+    for (let k = 0; k < 8; k++) { const l = new THREE.Mesh(P.lamp, P.M.lamp), a = k * Math.PI / 4; l.position.set(Math.cos(a) * 0.86, 0.15, Math.sin(a) * 0.86); spin.add(l); }
+    const beacon = new THREE.Mesh(P.lamp, new THREE.MeshBasicMaterial()); beacon.position.y = 0.58; beacon.scale.setScalar(1.8);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false })); halo.scale.set(5, 5, 1);
+    outer.add(spin, beacon, halo);
+    return { outer, spin, beacon, halo };
+  }
+
   // ---------- СЦЕНА ----------
   function create(cvs) {
     let R;
@@ -284,7 +315,7 @@ const Scene3D = (() => {
         root.add(l, hl); return { p, l, hl };
       });
       scene.add(root);
-      world = { root, starG, beams, bodies, orbits, queue, rocks, near, belt, fields, ships: new Map(), spec: { r0 } };
+      world = { root, starG, beams, bodies, orbits, queue, rocks, near, belt, fields, ships: new Map(), stations: new Map(), spec: { r0 } };
       paintNext(s.planets.length);
     }
     // Текстуры: планеты — сразу, луны и астероиды — по одной за кадр, чтобы вход в систему не запинался.
@@ -350,6 +381,14 @@ const Scene3D = (() => {
         m.flame.visible = !!s.thrust; if (s.thrust) m.flame.scale.set(0.9 + Math.random() * 0.7, 1, 1);
       }
       for (const [k, m] of w.ships) if (!seen.has(k)) { w.root.remove(m.outer); w.ships.delete(k); }
+      // Станции — в слое планет: место, радиус и поворот даёт карта (system.js drawStations).
+      const st = new Set();
+      for (const s of o.stations || []) {
+        st.add(s.id); let m = w.stations.get(s.id); if (!m) { m = makeStation(glow); w.stations.set(s.id, m); w.root.add(m.outer); }
+        m.outer.position.set(s.x, LAYER.body, s.y); m.outer.scale.setScalar(s.r); m.spin.rotation.y = -s.rot;
+        m.beacon.visible = s.blink; m.beacon.material.color.set(s.owner); m.halo.visible = !!s.glow; if (s.glow) m.halo.material.color.set('rgb(' + s.glow + ')');
+      }
+      for (const [k, m] of w.stations) if (!st.has(k)) { w.root.remove(m.outer); w.stations.delete(k); }
       dust.mat.uniforms.dpr.value = sky.mat.uniforms.dpr.value = dpr;
       dust.begin(); if (o.dust) o.dust(dust.add); dust.end();
       sky.mesh.position.set(...V.p); sky.mesh.scale.setScalar(cam3.far * 0.5);

@@ -46,7 +46,12 @@
   cvs.addEventListener('wheel', () => { if (v3) saveView3(); }, { passive: true });
   function setView3(on) { v3 = on && !!S3; $('view3d').style.display = v3 ? 'block' : 'none'; lastScale = ''; }
   function homeView3() { view3.off = 0; view3.pitch = VIEW3.pitch; cam.zoomGoal = zoom3(); saveView3(); }   // вид по умолчанию — «Корабль»
+  const ME_PX = 44;   // корабль игрока на экране не мельче
   function stepView3(dt) {
+    // Подъём над планетой на стоянке — плавно, чтобы приход на орбиту и уход с неё были без скачка.
+    const D = shipDesign(World.active()), pk = ship.planet && ['orbit', 'landing', 'landed', 'takeoff'].includes(ship.state) && !ship.planet.sector;
+    const need = pk ? Math.max(0, parkH(ship.planet, ship.planet.orbitR, lenAt(D, ME_PX, cam.zoom)) - Scene3D.shipHeight(D)) : 0;
+    view3.lift = view3.lift == null ? need : view3.lift + (need - view3.lift) * (1 - Math.exp(-3 * dt));
     // За кораблём камера держится жёстко (на скорости света отставание — тысячи единиц); при возврате к нему сдвиг гаснет плавно.
     if (cam.follow) {
       if (!view3.was) { view3.dx = cam.x - ship.x; view3.dy = cam.y - ship.y; }
@@ -57,16 +62,22 @@
   }
   const placeCam3 = () => S3.setView(cam.x, cam.y, shipH(), view3.base + view3.off, view3.pitch, cam.zoom);
   const shipH = () => shipPose().h;
+  // Севший на планету, луну, астероид или пристыкованный к станции корабль на карте не рисуется (слово пользователя 2026-12-22). В секторе поля — виден.
+  const onGround = (st, p) => !!(st && p && !p.sector);
+  // СТОЯНКА У ТЕЛА: высота, с которой корабль длиной len (как он виден на экране) стоит НАД диском планеты, а не поперёк него
+  // (вид по умолчанию: наклон VIEW3.pitch), d — расстояние от центра тела.
+  const parkH = (p, d, len) => ((p.station ? stationR3(p) : p.r) + len / 2 + 1 + Math.sin(VIEW3.pitch) * d) / Math.cos(VIEW3.pitch);
+  const lenAt = (design, minPx, k) => Math.max(S3.shipLen(design), minPx / k);
   // Где рисовать корабль у тела p: стоянка — на своём слое; посадка — спуск на верх планеты, стыковка — к станции (слой тел).
   function poseAt(x, y, h, p, k) {
     if (!p || !(k > 0)) return { x, y, h };
-    const c = planetPos(p, simT), s = p.station || p.sector ? 1 : 1 - 0.55 * k, X = c.x + (x - c.x) * s, Y = c.y + (y - c.y) * s, d = Math.hypot(X - c.x, Y - c.y);
-    const top = p.station || p.sector ? 1.5 : Math.sqrt(Math.max(0, p.r * p.r - d * d)) + 0.2;
+    const c = planetPos(p, simT), s = p.sector ? 1 : p.station ? 1 - k : 1 - 0.55 * k, X = c.x + (x - c.x) * s, Y = c.y + (y - c.y) * s, d = Math.hypot(X - c.x, Y - c.y);
+    const top = p.sector ? 1.5 : p.station ? stationR3(p) * 0.5 : Math.sqrt(Math.max(0, p.r * p.r - d * d)) + 0.2;
     return { x: X, y: Y, h: h + (top - h) * k };
   }
   function shipPose() {
     const k = ship.state === 'landed' ? 1 : ship.state === 'landing' ? smooth(ship.anim) : ship.state === 'takeoff' ? 1 - smooth(ship.anim) : 0;
-    return poseAt(ship.x, ship.y, Scene3D.shipHeight(shipDesign(World.active())), ship.planet, k);
+    return poseAt(ship.x, ship.y, Scene3D.shipHeight(shipDesign(World.active())) + (view3.lift || 0), ship.planet, k);
   }
   const toScreen = (x, y, h) => v3 ? S3.project(x, y, h) : cam.toScreen(x, y);
   const toWorld = (sx, sy, h) => v3 ? S3.ground(sx, sy, h) : cam.toWorld(sx, sy);
@@ -794,7 +805,7 @@
     if (prio === 'ship' || prio === 'station') {
       let best = null, bd = Infinity;
       const list = prio === 'ship'
-        ? npcView.map(v => ({ v, P: npcPosAt(v, simT) })).filter(x => x.P).map(x => ({ w: x.P.w, T: { key: 'sh' + x.v.ship.id, name: (x.v.ship.design || 'корабль') + ' #' + x.v.ship.id, at: () => { const k = npcTrack(x.v.ship.id, simT); return k; } } }))
+        ? npcView.filter(v => !npcGrounded(v)).map(v => ({ v, P: npcPosAt(v, simT) })).filter(x => x.P).map(x => ({ w: x.P.w, T: { key: 'sh' + x.v.ship.id, name: (x.v.ship.design || 'корабль') + ' #' + x.v.ship.id, at: () => { const k = npcTrack(x.v.ship.id, simT); return k; } } }))
         : stationsHere().map(({ b }) => ({ w: planetPos(b, simT), T: { key: 'st' + b.index, name: b.name, at: () => planetPos(b, simT) } }));
       for (const x of list) { const d = Math.hypot(x.w.x - ship.x, x.w.y - ship.y); if (d < bd && ok(x.w)) { bd = d; best = x.T; } }
       return best;
@@ -1275,7 +1286,7 @@
     if (!v3 || !T) return 0;
     if (T.key === 'pt') return shipH();
     if (T.key.slice(0, 2) !== 'sh') return 0;
-    const v = npcView.find(x => 'sh' + x.ship.id === T.key); return v ? Scene3D.shipHeight(shipDesign(v.ship)) : 0;
+    const v = npcView.find(x => 'sh' + x.ship.id === T.key); const P = v && npcPosAt(v, simT); return P ? npcH(v, P.w) : 0;
   }
   // 3D: мир рисует Scene3D, 2D-холст поверх прозрачен — на нём подписи, метки, прицелы и эффекты.
   function draw3() {
@@ -1284,12 +1295,12 @@
     const cell = S3.placeGrid(showGrid) / AU;
     if (showGrid) { const txt = `Сетка · клетка ${niceNum(cell)} а. е. (${lightTime(cell)})`; if (txt !== lastScale) { lastScale = txt; $('h-scale').textContent = txt; } }
     const c = toScreen(0, 0);
-    drawGunArcs(); labels3(); drawAntimatter(); npcMesh = [];
+    drawGunArcs(); labels3(); drawAntimatter(); npcMesh = []; stMesh = [];
     drawOverlay(c);
-    const P = shipPose(), hid = ship.hidden > 0 || shipVeiled(), list = npcMesh.slice(), beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
+    const P = shipPose(), hid = ship.hidden > 0 || shipVeiled() || onGround(ship.state === 'landed', ship.planet), list = npcMesh.slice(), beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
     const st = beta > 0.2 && ['flying', 'warpout', 'coast', 'adrift'].includes(ship.state) ? Math.min(1, ((beta - 0.2) / 0.78) ** 2) : 0;   // вытягивание от скорости — как на карте
-    if (!hid) list.push({ id: 'me', minPx: 44, design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust });
-    S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, dust: dust3 });
+    if (!hid) list.push({ id: 'me', minPx: ME_PX, scale: landScale(), design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust });
+    S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, stations: stMesh, dust: dust3 });
     jumpFx.forEach(drawFx);
   }
   // Имена тел, кольцо выделения, номера секторов.
@@ -1896,13 +1907,15 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     }
   }
 
+  // Размер корабля при посадке и взлёте: подходит и уменьшается до 0,45 (как всегда было на плоской карте), у самого тела исчезает; в секторе поля остаётся виден.
+  function landScale() {
+    const u = ship.state === 'landing' ? smooth(ship.anim) : ship.state === 'takeoff' ? 1 - smooth(ship.anim) : ship.state === 'landed' ? 1 : 0;
+    return onGround(u, ship.planet) ? Math.max(0.01, (1 - 0.55 * u) * Math.min(1, (1 - u) / 0.12)) : v3 ? 1 : 1 - 0.55 * u;
+  }
   function drawShip() {
+    if (onGround(ship.state === 'landed', ship.planet)) return;
     const s = toScreen(ship.x, ship.y);
-    let scale = 1;
-    if (ship.state === 'landing') scale = 1 - 0.55 * ship.anim;
-    else if (ship.state === 'landed') scale = 0.45;
-    else if (ship.state === 'takeoff') scale = 0.45 + 0.55 * ship.anim;
-    const L = 13 * scale;
+    const L = 13 * landScale();
     ctx.save();
     ctx.translate(s.x, s.y);
     // ВЫТЯГИВАНИЕ ОТ СКОРОСТИ: с 20 % c корпус тянется вдоль скорости и сужается, у 0,98 c — втрое длиннее.
@@ -2123,7 +2136,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // вокруг него, разнесены по номеру); летит в системе — по прямой между телами по доле времени; межзвёздный — первая
   // половина времени уходит от тела к краю системы в сторону цели, вторая — от края к телу назначения. Цвет: колонии NPC —
   // красноватые, торговцы — жёлтые. Рисунок только показывает: расчёты полёта остаются у Routes и Npc.
-  let npcDrawn = [], npcView = [], npcViewAt = 0, npcMesh = [];   // npcMesh — корабли NPC этого кадра для 3D-сцены
+  let npcDrawn = [], npcView = [], npcViewAt = 0, npcMesh = [], stMesh = [];   // npcMesh, stMesh — корабли NPC и станции этого кадра для 3D-сцены
+  const npcGrounded = v => onGround(v.at.landed && !v.at.fly && v.at.planet != null, v.at.planet != null ? sysBody(sys, v.at.planet) : null);
   const npcShipAt = (sx, sy) => { let best = null; for (const n of npcDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < 12 && (!best || d < best.d)) best = { d, v: n.v }; } return best; };
   function npcBodyPos(planet) {
     const b = planet != null ? sysBody(sys, planet) : null;
@@ -2166,6 +2180,13 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const a = npcPosAt(v, tt), b = npcPosAt(v, tt + 0.25); if (!a) return null;
     return { x: a.w.x, y: a.w.y, vx: b ? (b.w.x - a.w.x) / 0.25 : 0, vy: b ? (b.w.y - a.w.y) / 0.25 : 0 };
   }
+  // Высота корабля NPC в 3D: свой слой, на стоянке у тела — над его диском.
+  function npcH(v, w) {
+    const d = shipDesign(v.ship), h = Scene3D.shipHeight(d), b = !v.at.fly && !v.at.landed && v.at.planet != null ? sysBody(sys, v.at.planet) : null;
+    if (!b || b.sector) return h;
+    const c = planetPos(b, simT);
+    return Math.max(h, parkH(b, Math.hypot(w.x - c.x, w.y - c.y), lenAt(d, Scene3D.SHIP_MIN_PX, kAt(w.x, w.y, h))));
+  }
   function drawNpcShips() {
     if (typeof Npc === 'undefined' || !Npc.shipsView) return;
     const now = Date.now();
@@ -2174,11 +2195,12 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     let i = 0;
     for (const v of npcView) {
       const P = npcPosAt(v, simT); i++;
-      if (!P) continue;
+      if (!P || npcGrounded(v)) continue;
       const { h } = P, d = typeof shipDesign === 'function' ? shipDesign(v.ship) : null;
       let { w, L } = P, hh = 0;
-      if (v3) {                                       // севший — на верху планеты, прочие — на слое по размеру
-        const q = poseAt(w.x, w.y, Scene3D.shipHeight(d), v.at.landed && v.at.planet != null ? sysBody(sys, v.at.planet) : null, v.at.landed ? 1 : 0);
+      if (v3) {                                       // на слое по размеру, в секторе поля — у камней
+        const b = !v.at.fly && v.at.planet != null ? sysBody(sys, v.at.planet) : null;
+        const q = poseAt(w.x, w.y, npcH(v, w), v.at.landed ? b : null, v.at.landed ? 1 : 0);
         w = q; hh = q.h; L = Math.max(Scene3D.SHIP_MIN_PX, S3.shipLen(d) * kAt(q.x, q.y, hh)) / 1.7;
       }
       const s = toScreen(w.x, w.y, hh);
@@ -2221,20 +2243,28 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       const b = sysBody(sys, o.planet); if (!b) continue;
       const bp = planetPos(b, simT), s = toScreen(bp.x, bp.y), r = Math.max(4, planetScreenR(b));
       if (s.x < -60 || s.y < -60 || s.x > cam.W + 60 || s.y > cam.H + 60) continue;
-      const R = (isStationIndex(o.planet) || isFarStationIndex(o.planet)) ? Math.max(14, r * 2) : r + 7;
+      const R = (isStationIndex(o.planet) || isFarStationIndex(o.planet)) ? (v3 ? stationPx(b) * 2.1 + 3 : Math.max(14, r * 2)) : r + 7;
       markShape(s.x, s.y, R, o.color, false);
       pill(s.x, s.y - R - 10, '👤 ' + Math.round(o.pop), o.color);
     }
     for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) {
       const S = t.station; if (!S || S.star !== here) continue;
       const b = sysBody(sys, S.planet), c = Npc.traderColor(t); if (!b || !c) continue;
-      const bp = planetPos(b, simT), s = toScreen(bp.x, bp.y), R = Math.max(16, planetScreenR(b) * 2.2);
+      const bp = planetPos(b, simT), s = toScreen(bp.x, bp.y), R = v3 ? stationPx(b) * 2.5 + 3 : Math.max(16, planetScreenR(b) * 2.2);
       if (s.x < -60 || s.y < -60 || s.x > cam.W + 60 || s.y > cam.H + 60) continue;
       markShape(s.x, s.y, R, c, true);
       pill(s.x, s.y - R - 10, '◆ торговец #' + (t.id - Npc.TRADER_ID), c);
     }
     ctx.restore();
   }
+  // Радиус станции на экране, px. В 3D она ещё и не меньше ST_R3 мировых единиц — вблизи сопоставима с кораблём (ДОПУЩЕНИЕ).
+  const ST_R3 = 4;
+  function stationPx(b) {
+    const host = b.moonOf != null ? sys.planets[b.moonOf] : null;
+    const moonR = host && host.moons && host.moons.length ? Math.max(...host.moons.map(m => planetScreenR(m))) : planetScreenR(b);
+    return Math.max(9, moonR * 1.6, host ? planetScreenR(host) * 0.3 : 0, v3 ? ST_R3 * kBody(b) : 0);
+  }
+  const stationR3 = b => stationPx(b) / kBody(b);
   function drawStations(c) {
     const list = stationsHere(); if (!list.length) return;
     ctx.save();
@@ -2242,9 +2272,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       const host = b.moonOf != null ? sys.planets[b.moonOf] : null;
       if (host && !moonsVisible(host) && (b.ma - host.r) * kBody(host) < 6) continue;
       const bp = planetPos(b, simT), s = toScreen(bp.x, bp.y);
-      const moonR = host && host.moons && host.moons.length ? Math.max(...host.moons.map(m => planetScreenR(m))) : planetScreenR(b);
-      const R = Math.max(9, moonR * 1.6, host ? planetScreenR(host) * 0.3 : 0);
-      if (s.x < -R - 40 || s.y < -R - 40 || s.x > cam.W + R + 40 || s.y > cam.H + R + 40) continue;
+      const R = stationPx(b);
+      if (s.behind || s.x < -R - 40 || s.y < -R - 40 || s.x > cam.W + R + 40 || s.y > cam.H + R + 40) continue;
       if (b.starOrbit) {                                     // дальняя орбита — тонкая окружность у края системы
         ctx.strokeStyle = 'rgba(170,150,230,0.10)'; ctx.lineWidth = 1;
         ringPath(0, 0, b.a, 0); ctx.stroke();
@@ -2255,12 +2284,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       }
       const kinds = new Set(((col && col.buildings) || []).filter(x => !x.dead).map(x => x.kind));
       const glow = kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
+      const rot = simT * STATION_SPIN + b.index, owner = col && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
+      if (v3) stMesh.push({ id: b.index, x: bp.x, y: bp.y, r: stationR3(b), rot, glow, owner, blink: Math.floor(Date.now() / 600) % 2 === 0 });
+      else {
       if (glow) {
         const g = ctx.createRadialGradient(s.x, s.y, R * 0.6, s.x, s.y, R * 2.2);
         g.addColorStop(0, 'rgba(' + glow + ',0.35)'); g.addColorStop(1, 'rgba(' + glow + ',0)');
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2.2, 0, Math.PI * 2); ctx.fill();
       }
-      const rot = simT * STATION_SPIN + b.index;
       ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(rot);
       // Солнечные панели — два крыла поперёк оси.
       const pw = R * 0.32, pl = R * 0.95;
@@ -2289,8 +2320,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(s.x, s.y, R * 0.36, 0, Math.PI * 2); ctx.fill();
       // Маячок: мигает раз в секунду.
       if (Math.floor(Date.now() / 600) % 2 === 0) {
-        ctx.fillStyle = col && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
+        ctx.fillStyle = owner;
         ctx.beginPath(); ctx.arc(s.x, s.y - R * 0.36 - 2, Math.max(1.2, R * 0.08), 0, Math.PI * 2); ctx.fill();
+      }
       }
       if (b === selected) { ctx.strokeStyle = '#7fb6ff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2.2 + 4, 0, Math.PI * 2); ctx.stroke(); }
       if (b === selected || kBody(b) * (b.ma || b.a) > 40) {
@@ -2431,7 +2463,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       const who = T ? 'торговец #' + (T.id - Npc.TRADER_ID) : stHit.col && stHit.col.npc ? 'колония NPC' : 'станция';
       return { key: 'st' + b.index, name: b.name, at: () => planetPos(b, simT), open: () => openPoint({ planet: b }, b.name, who) };
     }
-    // Севший корабль нарисован внутри диска планеты — щелчок там выбирает планету (к севшему летят через её карточку).
+    // Севших на планету на карте нет; стоящий у станции — щелчок выбирает станцию.
     if (nShip && !(nShip.v.at && nShip.v.at.landed) && nShip.d + 3 < pD) {
       const v = nShip.v, id = v.ship.id, name = (v.ship.design || 'Корабль') + ' #' + id;
       return { key: 'sh' + id, name, at: () => { const k = npcTrack(id, simT); return k || null; },
@@ -2466,6 +2498,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // Рамка выделения (одиночный щелчок): уголки вокруг объекта и имя — объект движется, рамка за ним.
   function drawPick() {
     if (!pick) return;
+    if (pick.key.slice(0, 2) === 'sh' && npcView.some(v => 'sh' + v.ship.id === pick.key && npcGrounded(v))) { pick = null; return; }   // цель села
     const w = pick.at(); if (!w) { pick = null; return; }
     const s = toScreen(w.x, w.y, targetH(pick)), R = Math.max(12, (pick.r ? pick.r() : 0) + 8), L = Math.max(5, R * 0.45);
     const war = ship.state === 'manual';   // боевой режим: рамка — прицел, красная

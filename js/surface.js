@@ -6,6 +6,7 @@
 
 // Типы местности и цвета — как в v2 (client/world.js SURFACE_TYPES).
 const SURFACE_TYPES = {
+  deck:      { name: 'Палуба',        color: '#33445c' },   // палуба станции (ТЗ §8.36)
   water:     { name: 'Вода',          color: '#2a6fdd' },
   icecap:    { name: 'Ледяная шапка', color: '#d8f2ff' },
   mountains: { name: 'Горы',          color: '#887766' },

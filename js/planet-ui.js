@@ -159,21 +159,20 @@ const PlanetUI = (() => {
         (s.env.pressure > 0 ? 'есть · ' + s.env.pressure + ' / 100' : 'нет') + mul(s.k.press)));
   }
   function panelPlanet() {
-    const p = ctxRef.planet, T = PLANET_TYPES[p.type];
+    const p = ctxRef.planet, st = !!p.station, T = PLANET_TYPES[p.type] || { name: 'Станция' };   // у станции типа планеты нет
     const env = ctxRef.surf.env || {};
-    const big = !!(p.inBelt || p.field), moon = p.moonOf != null && !big;   // крупный астероид поля — не луна (ТЗ §5.10)
-    return '<div class="ph">' + (big ? 'Крупный астероид' : moon ? 'Луна' : 'Планета') + '</div>' +
+    const big = !!(p.inBelt || p.field), moon = p.moonOf != null && !big && !st;   // крупный астероид поля — не луна (ТЗ §5.10)
+    return '<div class="ph">' + (big ? 'Крупный астероид' : moon ? 'Луна' : st ? 'Станция' : 'Планета') + '</div>' +
       '<div style="font-weight:600;font-size:14px;margin-bottom:2px">' + p.name + '</div>' +
       '<div class="kv">' +
       row('Тип', big ? FIELD_NAMES[p.origin] : moon ? p.kindName : T.name + (p.moons && p.moons.length ? ' · лун ' + p.moons.length : '')) +
-      row('Размер', ctxRef.surf.hexes.length + ' гексов') +
+      row('Размер', ctxRef.surf.hexes.length + (st ? ' палуб' : ' гексов')) +
       // УСЛОВИЯ С ЦВЕТОМ ПРИГОДНОСТИ (просьба пользователя 2026-12-09: «не хватает гравитации и
       // атмосферы с индикацией пригодности, и у температуры — как сделано при обзоре планеты в окне
       // системы»). Цвет и множители берутся у Habitat — тем же кодом, что красит карточку системы и
       // считает рост купола; своих порогов здесь нет. Исключение — гравитация: в модели расы её нет,
       // и её цвет помечен в colony.js как допущение (на расчёт колонии он не влияет).
-      envRows(p, env) +
-      row('Жизнь', LIFE_STATES[p.life].name) +
+      (st ? '' : envRows(p, env) + row('Жизнь', LIFE_STATES[p.life].name)) +
       '</div>' +
       // БАЛАНС ИГРОКА (просьба пользователя 2026-12-09). Кошелёк ОБЩИЙ на все колонии (ТЗ §8.31),
       // поэтому стоит в панели игрока, а не в сводке конкретной колонии.
@@ -183,7 +182,7 @@ const PlanetUI = (() => {
       '<div class="acts">' +
       '<button data-go="system">Система</button>' +
       '<button data-go="galaxy">Галактика</button>' +
-      '<button data-go="takeoff" class="primary">Взлёт</button>' +
+      '<button data-go="takeoff" class="primary">' + (st ? 'Отстыковка' : 'Взлёт') + '</button>' +
       '</div>' +
       '<div class="acts" id="layers"></div>';
   }
@@ -192,10 +191,11 @@ const PlanetUI = (() => {
   function panelShips() {
     const here = World.fleet().filter(s => s.star === ctxRef.gstar.id
       && s.planet === ctxRef.planet.index && s.landed);
-    if (!here.length) return '<div class="ph">Корабли на планете</div>' +
+    const ph = '<div class="ph">Корабли на ' + (ctxRef.planet.station ? 'станции' : 'планете') + '</div>';
+    if (!here.length) return ph +
       '<div class="note">Здесь нет ни одного корабля.</div>';
     const act = World.activeId();
-    return '<div class="ph">Корабли на планете</div>' + here.map(s => {
+    return ph + here.map(s => {
       const st = Ship.stats(tbl, s);
       const cargo = st.capacity > 0 ? Math.min(1, Ship.cargoUsed(s) / st.capacity) : 0;
       const fuel = shipFuel(s);
@@ -219,7 +219,22 @@ const PlanetUI = (() => {
   // нижней считается ПОСЛЕ отрисовки, а не задаётся в стилях. Низ прибит в CSS (bottom), так что
   // панель растягивается ровно на остаток борта.
   const GAP = 10;
+  // ТЕЛЕФОН: панели не стоят по углам, а показываются по одной листом под картой (css/style.css, то же условие @media).
+  const PHONE_MQ = window.matchMedia('(max-width: 700px), (max-height: 520px)'), PNL_KEY = 'ouro.v3.planetPanel';
+  const pnlTabs = () => [['p-lt', ctxRef.planet.station ? 'Станция' : 'Планета'], ['p-lb', 'Корабли'], ['p-rt', 'Колония'], ['p-rm', 'Здания'], ['p-rb', 'Склад']];
+  function setPnl(id) { if (id) document.body.dataset.pnl = id; else delete document.body.dataset.pnl; }
+  { let p = null; try { p = localStorage.getItem(PNL_KEY); } catch (_) { /* хранилище закрыто — вид по умолчанию */ } setPnl(p == null ? 'p-lt' : p); }
+  $('ptabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-pnl]'); if (!b) return;
+    const id = document.body.dataset.pnl === b.dataset.pnl ? '' : b.dataset.pnl;     // повторный щелчок сворачивает лист
+    setPnl(id); try { localStorage.setItem(PNL_KEY, id); } catch (_) { /* не запомнится */ }
+    render();
+  });
+  PHONE_MQ.addEventListener('change', () => { if (ctxRef) render(); });
   function stackPanels() {
+    $('ptabs').innerHTML = PHONE_MQ.matches ? pnlTabs().map(([id, name]) => '<button class="vt' + (document.body.dataset.pnl === id ? ' on' : '') +
+      '" data-pnl="' + id + '">' + name + '</button>').join('') : '';
+    if (PHONE_MQ.matches) return;
     // Борт — ЦЕПОЧКА панелей сверху вниз: каждая следующая встаёт под предыдущей.
     for (const col of [['p-lt', 'p-lb'], ['p-rt', 'p-rm', 'p-rb']]) {
       let y = null;
@@ -272,10 +287,10 @@ const PlanetUI = (() => {
   // Своих списков не заводим: здания берутся из COL_BUILDINGS, живые — у Colony.live.
   function panelBuildings() {
     const col = shownCol();   // своя колония или чужая на этом теле (только смотреть)
-    if (!col) return '<div class="ph">Здания на планете</div><div class="note">Колонии здесь нет.</div>';
+    if (!col) return '<div class="ph">Здания на ' + (ctxRef.planet.station ? 'станции' : 'планете') + '</div><div class="note">Колонии здесь нет.</div>';
     const live = Colony.live(col);
     const S = Colony.sites(col);
-    return '<div class="ph">Здания на планете</div><div class="wh bl-list">' +
+    return '<div class="ph">Здания на ' + (ctxRef.planet.station ? 'станции' : 'планете') + '</div><div class="wh bl-list">' +
       COL_BUILDINGS.map(B => {
         const mine = live.filter(b => b.kind === B.key);
         const lv = [...new Set(mine.map(b => b.lvl || 1))].sort().join('/');
@@ -374,18 +389,20 @@ const PlanetUI = (() => {
   // «Щелчок по пустому гексу открывает всплывающее окно гекса, где видно ресурсы на нём и строения
   // и можно сделать постройку, остановить здание, разобрать его».
   // Что на гексе лежит и что на нём стоит — спрашиваем у Colony.hexInfo, своих расчётов нет.
+  const deckTitle = h => { const n = (marks().find(m => m.span && m.q === h.q) || {}).span || 1;
+    return !h.q ? 'Основа станции' : n > 1 ? 'Палубы ' + h.q + '–' + (h.q + n - 1) : 'Палуба ' + h.q; };
   function hexWindow(h) {
     if (!h) return '';
     const ST = SURFACE_TYPES[h.type];
     const ship = World.active();
     const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
-    let out = '<div style="font-weight:600;font-size:15px">' + ST.name + '</div>' +
-      '<div class="sub">Гекс ' + h.q + ', ' + h.r + (h.crater ? ' · кратеры' : '') +
+    let out = '<div style="font-weight:600;font-size:15px">' + (h.deck ? deckTitle(h) : ST.name) + '</div>' +
+      '<div class="sub">' + (h.deck ? ctxRef.planet.name : 'Гекс ' + h.q + ', ' + h.r) + (h.crater ? ' · кратеры' : '') +
       (h.fresh ? ' · пресная вода' : '') + (h.deposits ? ' · месторождение' : '') + '</div>';
 
     // 1. что лежит на гексе
     const res = RESOURCES.filter(r => h.res[r.key] > 0);
-    out += '<div class="sect"><div class="rg-h">Сырьё на гексе</div>' +
+    if (!h.deck || res.length) out += '<div class="sect"><div class="rg-h">Сырьё на ' + (h.deck ? 'палубе' : 'гексе') + '</div>' +
       (res.length ? '<div class="kv">' + res.map(r =>
         '<span>' + r.name + (h.deposits && h.deposits.includes(r.key) ? ' ◆' : '') + '</span><b>' +
         n0(h.res[r.key]) + '</b>').join('') + '</div>'
@@ -394,7 +411,7 @@ const PlanetUI = (() => {
 
     // 1б. ДОБЫЧА КОРАБЛЁМ С ЭТОГО ГЕКСА (слово пользователя 2026-12-19: «при щелчке на гекс нет кнопки добывать») — те же действия, что
     // в разделе «Управление» (act: harvest / park / unpark → Ship.harvest), чужая планета — отказ с причиной (Colony.foreign).
-    {
+    if (!h.deck) {                                     // с палубы станции корабль не копает
       const ship = World.active(), st = Ship.stats(tbl, ship);
       const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit);
       const fo = Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index);
@@ -424,7 +441,7 @@ const PlanetUI = (() => {
     // 2. что на нём стоит — и что с этим можно сделать
     const list = col ? Colony.hexInfo(col, ctxRef.surf, h.q, h.r) : [];
     if (list.length) {
-      out += '<div class="sect"><div class="rg-h">Постройки на гексе</div><div class="bld">' +
+      out += '<div class="sect"><div class="rg-h">Постройки на ' + (h.deck ? 'палубе' : 'гексе') + '</div><div class="bld">' +
         list.map(b => {
           const mine = RESOURCES.filter(r => b.mine[r.key] > 0).map(r =>
             '<div class="rr"><span class="rn">' + r.name + '</span><span class="rv">' + n2(b.mine[r.key]) +
@@ -451,7 +468,7 @@ const PlanetUI = (() => {
     const F = !col ? foreign() : null;
     const fl = F ? Colony.hexInfo(F.col, ctxRef.surf, h.q, h.r) : [];
     if (fl.length) {
-      out += '<div class="sect"><div class="rg-h">Постройки на гексе — <span style="color:' + F.color + '">' + F.who + '</span></div><div class="bld">' +
+      out += '<div class="sect"><div class="rg-h">Постройки на ' + (h.deck ? 'палубе' : 'гексе') + ' — <span style="color:' + F.color + '">' + F.who + '</span></div><div class="bld">' +
         fl.map(b => '<div class="bli"><div class="blh"><b>' + b.name + (b.lvl > 1 ? ' · ур. ' + b.lvl : '') + '</b>' +
           '<i class="' + (b.working ? 'ok' : 'no') + '">' + (b.working ? 'работает' : b.why) + '</i></div>' +
           (b.dome ? '<div class="blf">Заселено ' + b.dome.n + ' из ' + b.dome.cap + '</div>' : '') + '</div>').join('') + '</div></div>';
@@ -476,7 +493,8 @@ const PlanetUI = (() => {
       const adv = Colony.advice(col, ctxRef.surf, here ? ship : null);
       out += '<div class="sect"><div class="rg-h">Построить здесь</div>';
       for (const C of COL_CLASSES) {
-        const list2 = COL_BUILDINGS.filter(B => !!B.orbital === lowOrbit && colClassOf(B.key) === C.key);
+        const list2 = COL_BUILDINGS.filter(B => !!B.orbital === lowOrbit && colClassOf(B.key) === C.key
+          && (!h.deck || B.where === 'station' || B.where === 'both'));
         if (!list2.length) continue;
         const rows = list2.map(B => {
           const err = Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
@@ -1136,11 +1154,11 @@ const PlanetUI = (() => {
     if (!ctxRef) return out; // карта рисуется раньше, чем догрузится таблица компонентов
     const F = !col ? foreign() : null;
     if (F) {
-      for (const b of Colony.live(F.col)) out.push({ q: b.q, r: b.r, kind: 'b', model: b.kind, label: bldLabel(b, F.who), color: F.color });
-      for (const st of Colony.sites(F.col)) out.push({ q: st.q, r: st.r, kind: 'site', ring: Colony.siteDone(st), text: '', color: F.color });
+      for (const b of Colony.live(F.col)) out.push({ q: b.q, r: b.r, kind: 'b', model: b.kind, span: deckSpan(COL_BUILDING[b.kind]), label: bldLabel(b, F.who), color: F.color });
+      for (const st of Colony.sites(F.col)) out.push({ q: st.q, r: st.r, kind: 'site', span: deckSpan(COL_BUILDING[st.kind]), ring: Colony.siteDone(st), text: '', color: F.color });
     }
     if (col) {
-      for (const b of Colony.live(col)) out.push({ q: b.q, r: b.r, kind: 'b', model: b.kind, label: bldLabel(b, 'ваша колония'), color: '#8fb4ff' });
+      for (const b of Colony.live(col)) out.push({ q: b.q, r: b.r, kind: 'b', model: b.kind, span: deckSpan(COL_BUILDING[b.kind]), label: bldLabel(b, 'ваша колония'), color: '#8fb4ff' });
       // КРУЖОК ПРОГРЕССА НА ГЕКСЕ, ГДЕ ИДЁТ СТРОЙКА (решение пользователя 2026-12-10: «когда на гексе
       // идёт стройка, этого не видно — сделай там кружок прогресса»). Строек на гексе может быть
       // несколько; показываем самую готовую — она встанет первой. Раньше рисовалось многоточие и
@@ -1148,9 +1166,9 @@ const PlanetUI = (() => {
       const byHex = new Map();
       for (const st of Colony.sites(col)) {
         const k = st.q + ',' + st.r, p = Colony.siteDone(st);
-        if (!byHex.has(k) || byHex.get(k).p < p) byHex.set(k, { q: st.q, r: st.r, p });
+        if (!byHex.has(k) || byHex.get(k).p < p) byHex.set(k, { q: st.q, r: st.r, p, span: deckSpan(COL_BUILDING[st.kind]) });
       }
-      for (const s of byHex.values()) out.push({ q: s.q, r: s.r, kind: 'site', ring: s.p, text: '' });
+      for (const s of byHex.values()) out.push({ q: s.q, r: s.r, kind: 'site', span: s.span, ring: s.p, text: '' });
     }
     const ship = World.active();
     // Снятые в этом такте гексы — любым кораблём: они закрыты до конца такта.

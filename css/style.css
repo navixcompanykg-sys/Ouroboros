@@ -383,12 +383,41 @@ body.planet #hexpop .rail-x, body.planet #sect .rail-x {
   display: block; position: absolute; right: 8px; top: 8px; width: 28px; min-height: 28px; padding: 0;
 }
 
-/* телефон: панели уже и ниже, чтобы шар оставался виден */
+body.planet #ptabs { display: none; }   /* только телефон, см. ниже */
+
+/* планшет: панели уже и ниже, чтобы шар оставался виден */
 @media (max-width: 860px), (max-height: 520px) {
   body.planet .pnl, body.planet #p-lt, body.planet #p-lb, body.planet #p-rt, body.planet #p-rm, body.planet #p-rb {
     width: 170px; max-width: 46vw; max-height: calc(44vh - 30px); padding: 6px 8px; font-size: 11.5px; }
   body.planet .pnl .kv, body.planet .wh, body.planet .shp { font-size: 11px; }
   body.planet #vtabs .vt { padding: 4px 8px; font-size: 11.5px; }
+}
+/* ТЕЛЕФОН: карта сверху, под ней лист с ОДНОЙ панелью и вкладки панелей над ним; повторный щелчок по вкладке убирает лист и
+   отдаёт место карте. Выбранная панель — body[data-pnl] (js/planet-ui.js), без него лист свёрнут. Порядок блоков намеренный.
+   Условие буквально совпадает с PHONE_MQ в js/planet-ui.js. Лёжа лист стоит справа от карты. */
+@media (max-width: 700px), (max-height: 520px) {
+  body.planet { --bar: calc(50px + env(safe-area-inset-bottom)); --tabs: 42px; --sheet: 0px; }
+  body.planet[data-pnl] { --sheet: 38vh; --sheet: 38dvh; }
+  body.planet #maparea { bottom: calc(var(--bar) + var(--sheet) + var(--tabs)); }
+  body.planet .pnl, body.planet #p-lt, body.planet #p-lb, body.planet #p-rt, body.planet #p-rm, body.planet #p-rb {
+    display: none; left: 0; right: 0; top: auto !important; bottom: var(--bar); width: auto; max-width: none;
+    height: var(--sheet) !important; max-height: none; padding: 8px 12px; border-width: 1px 0 0; border-radius: 0; }
+  body.planet[data-pnl="p-lt"] #p-lt, body.planet[data-pnl="p-lb"] #p-lb, body.planet[data-pnl="p-rt"] #p-rt,
+  body.planet[data-pnl="p-rm"] #p-rm, body.planet[data-pnl="p-rb"] #p-rb { display: block; }
+  body.planet .pnl .kv, body.planet .wh, body.planet .shp { font-size: 13px; }
+  body.planet .pnl .acts button, body.planet .pnl .rlist .chip, body.planet .whtabs .vt { min-height: 36px; font-size: 12.5px; }
+  body.planet #ptabs { position: absolute; z-index: 6; left: 0; right: 0; bottom: calc(var(--bar) + var(--sheet)); height: var(--tabs);
+    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; padding: 3px 6px; background: rgba(8, 12, 20, .92); }
+  body.planet #ptabs .vt { min-height: 36px; padding: 2px; font-size: 12.5px; }
+  body.planet #botbar { background: rgba(8, 12, 20, .92); }
+  body.planet #vtabs .vt { min-height: 36px; font-size: 12.5px; }
+}
+@media (max-height: 520px) and (min-aspect-ratio: 1/1) {
+  body.planet[data-pnl] { --sheet: 46vw; }
+  body.planet #maparea { bottom: var(--bar); right: var(--sheet); }
+  body.planet .pnl, body.planet #p-lt, body.planet #p-lb, body.planet #p-rt, body.planet #p-rm, body.planet #p-rb {
+    left: auto; right: env(safe-area-inset-right); width: var(--sheet); top: var(--tabs) !important; height: auto !important; border-width: 0 0 0 1px; }
+  body.planet #ptabs { top: 0; bottom: auto; left: auto; width: 46vw; right: env(safe-area-inset-right); }
 }
 
 /* Здания на гексе — окно гекса на экране планеты (ТЗ §8.21). */

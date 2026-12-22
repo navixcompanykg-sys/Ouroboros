@@ -23,7 +23,7 @@
   if (!surf) { location.href = World.systemUrl(gstar.id); return; } // поверхности нет вовсе
   // У газового гиганта твёрдой поверхности нет: корабль висит на НИЗКОЙ ОРБИТЕ и черпает газ
   // с гексов верхних слоёв атмосферы (ТЗ §8.13).
-  const lowOrbit = !!PLANET_TYPES[planet.type].lowOrbit;
+  const lowOrbit = !!(PLANET_TYPES[planet.type] || {}).lowOrbit;   // у станции типа планеты нет
   // Оповещение «к кораблю» приводит сюда с ?pick= — сначала делаем этот корабль активным.
   const pick = parseInt(qs.get('pick'), 10);
   if (pick > 0 && World.fleet().some(s => s.id === pick)) World.setActive(pick);
@@ -65,6 +65,13 @@
     if (k >= 1) spinTween = null;
   }
 
+  // СТАНЦИЯ (ТЗ §8.36): вместо шара — кольцо палуб (js/decks.js). Всё, что зависит от вида поверхности, идёт через VIEW:
+  // рисунок и попадание; палуба под большой постройкой отвечает первой её палубой — там постройка и записана.
+  const VIEW = surf.station ? Decks : Globe;
+  if (surf.station) spin.pitch = Decks.PITCH;
+  const marksNow = () => typeof PlanetUI !== 'undefined' ? PlanetUI.marks() : [];
+  const cellAt = (sx, sy) => surf.station ? Decks.deckAt(sx, sy, surf.hexes, globeView(), marksNow()) : Globe.hexAt(sx, sy, surf.hexes, surf.radius, globeView());
+
   const cam = createViewport(cvs, {
     onTap: handleTap,
     onHover: (x, y) => hoverTip(x, y),
@@ -74,7 +81,7 @@
       if (mode !== 'globe') return false;
       spinTween = null;                       // рука игрока отменяет начатый доворот
       spin.yaw -= dx / Math.max(60, globeView().rad);
-      spin.pitch = Globe.clampPitch(spin.pitch + dy / Math.max(60, globeView().rad));
+      spin.pitch = VIEW.clampPitch(spin.pitch + dy / Math.max(60, globeView().rad));
       return true;
     },
     minZoom: () => fitZoom(), // дальше «всё в экран» не отдаляем
@@ -88,7 +95,11 @@
   // Шар на экране: центр и радиус. Масштаб берётся у той же камеры, что и у плоской карты,
   // поэтому колесо и щипок работают привычно.
   function globeView() {
-    const base = Math.min(cam.W, cam.H) * 0.40;
+    let base = Math.min(cam.W, cam.H) * 0.40;
+    if (surf.station) {                      // кольцо палуб целиком между боковыми панелями; панели во всю ширину (телефон) не считаем
+      const L = $('p-lt').getBoundingClientRect(), R = $('p-rt').getBoundingClientRect(), free = R.left - L.right;
+      if (L.width && free > cam.W * 0.3) base = Math.min(cam.H * 0.40, free / 2 * 0.9);
+    }
     const k = Math.max(0.6, Math.min(3, cam.zoom / fitZoom()));
     return { cx: cam.W / 2, cy: cam.H / 2, rad: base * k, yaw: spin.yaw, pitch: spin.pitch };
   }
@@ -123,15 +134,15 @@
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
     drawBackdrop(ctx, cam, bgStars);
     const mx = layer === 'terrain' ? 0 : maxOf(layer);
-    const marks = (typeof PlanetUI !== 'undefined' ? PlanetUI.marks() : []).map(m => ({
-      q: m.q, r: m.r, text: m.text, ring: m.ring,   // ring — доля готовности стройки, globe.js рисует кружок
+    const marks = marksNow().map(m => ({
+      q: m.q, r: m.r, span: m.span, text: m.text, ring: m.ring,   // ring — доля готовности стройки, globe.js рисует кружок
       model: m.model, label: m.label, color: m.color,   // постройка — моделька (js/bmodels.js), подпись при наведении и выделении
       fill: m.kind === 'ship' ? 'rgba(255,205,120,0.92)' : m.kind === 'site' ? 'rgba(130,160,210,0.75)' : 'rgba(14,22,40,0.88)',
       stroke: m.color || (m.ring != null ? '#ffb454' : m.kind === 'ship' ? '#ffd48a' : '#8fb4ff'),   // color — хозяин (колония NPC)
       ink: m.kind === 'ship' ? '#2a1c04' : '#dce7ff',
     }));
-    Globe.draw(ctx, surf.hexes, surf.radius, globeView(),
-      { paint: h => hexColor(h, mx), marks, sel: selected, hover: hoverHex });
+    VIEW.draw(ctx, surf.hexes, surf.radius, globeView(),
+      { paint: h => hexColor(h, mx), marks, sel: selected, hover: hoverHex, far: surf.starOrbit });
     drawFamily();
   }
 
@@ -139,8 +150,8 @@
   // «В интерфейсе планеты луны видны слева и справа от планеты и можно переключиться на них».
   // Семья тела — планета и её луны; на экране — все, кроме открытого, поочерёдно справа и слева.
   // Щелчок открывает тело в режиме просмотра; тело, где стоит корабль, — обычным адресом.
-  const parent = parentBody(sys, planet);
-  const family = [parent].concat(parent.moons || []).filter(b => b !== planet);
+  const parent = planet.station && planet.moonOf == null ? null : parentBody(sys, planet);   // у дальней станции соседей нет
+  const family = parent ? [parent].concat(parent.moons || []).filter(b => b !== planet) : [];
   function familySpots() {
     const g = globeView(), base = Math.min(cam.W, cam.H) * 0.40;
     const side = [[], []];
@@ -193,14 +204,15 @@
   let hoverHex = null, hoverLayer = null;
   function hoverTip(sx, sy) {
     const tip = $('tip'); if (!tip) return;
-    const h = Globe.hexAt(sx, sy, surf.hexes, surf.radius, globeView());
+    const h = cellAt(sx, sy);
     if (!h || familyAt(sx, sy)) { tip.hidden = true; hoverHex = null; return; }
     if (h !== hoverHex || layer !== hoverLayer) {
       hoverHex = h; hoverLayer = layer;
       const col = typeof PlanetUI !== 'undefined' ? (PlanetUI.shown ? PlanetUI.shown() : PlanetUI.colony()) : null;
       const bld = col && typeof Colony !== 'undefined' && Colony.hexInfo
         ? Colony.hexInfo(col, surf, h.q, h.r).map(b => b.name + (b.lvl > 1 ? ' · ур. ' + b.lvl : '')) : [];
-      tip.innerHTML = `<b>${SURFACE_TYPES[h.type].name}</b>` +
+      if (h.deck) tip.innerHTML = `<b>${h.q ? 'Палуба ' + h.q : 'Основа станции'}</b><div class="note">${bld.length ? bld.join(', ') : h.q ? 'Свободна' : 'Палуба 0'}</div>`;
+      else tip.innerHTML = `<b>${SURFACE_TYPES[h.type].name}</b>` +
         `<div class="note">Гекс ${h.q}, ${h.r}` + (h.fresh ? ' · пресная вода' : '') +
         (h.deposits ? ' · месторождение' : '') + ` · пустой породы ${f2(h.waste || 0)} из 100</div>` +
         resRows(h.res, h.deposits) +
@@ -216,7 +228,7 @@
     const fb = familyAt(sx, sy);
     if (fb) { openBody(fb); return; }
     if (mode === 'globe') {                   // с шара — обратной проекцией (js/globe.js)
-      selected = Globe.hexAt(sx, sy, surf.hexes, surf.radius, globeView());
+      selected = cellAt(sx, sy);
       renderCard();
       if (typeof PlanetUI !== 'undefined') PlanetUI.render();
       return;
@@ -270,6 +282,7 @@
     // Список живёт ВНУТРИ панели планеты, а её рисует planet-ui — при первом вызове контейнера
     // может ещё не быть.
     const box = $('layers'); if (!box) return;
+    if (surf.station) { box.innerHTML = ''; return; }   // на палубах сырья нет — фильтровать нечего
     // ОДНА КНОПКА НА РЕСУРС (решение пользователя 2026-12-09: «сама надпись „водород 168“ является
     // кнопкой», отдельной кнопки со числом свободных гексов не надо). Кнопка делает сразу две вещи:
     // красит шар по этому ресурсу и доворачивает планету к лучшему свободному гексу; ещё раз — к
