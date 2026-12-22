@@ -5,15 +5,87 @@
   const $ = id => document.getElementById(id);
 
   let sys, ship, simT = 0, selected = null;
+  const S3 = typeof Scene3D !== 'undefined' && typeof THREE !== 'undefined' ? Scene3D.create($('view3d')) : null;   // null — нет WebGL, остаётся плоская карта
+  let camReady = false;
   const cam = createViewport(cvs, {
-    onTap: (x, y) => handleTap(x, y),
+    onTap: (x, y, e) => { if (!(v3 && turning(e))) handleTap(x, y); },
     onHover: (x, y) => hoverPlanet(x, y),
-    onPanStart: () => setFollow(false),
+    onPanStart: e => { if (!(v3 && turning(e))) setFollow(false); },
+    onDrag: (dx, dy, e) => v3 && drag3(dx, dy, e),
+    onTwist: da => { if (v3) { view3.off -= da; saveView3(); } },
+    zoomCenter: () => v3,
+    onResize: () => { if (S3 && camReady) S3.resize(cam.W, cam.H, cam.DPR); },
     minZoom: () => (Math.min(cam.W, cam.H) * 0.46) / sys.radius, // вся система в экран — дальше не отдаляем
     maxZoom: () => 40,
     panLimit: () => cam.follow && ship ? Math.max(sys.radius, Math.hypot(ship.x, ship.y) + 10) : sys.radius, // внутри системы; за кораблём — и за край
   });
-  const toScreen = cam.toScreen, toWorld = cam.toWorld;
+  // ---------- 3D-ВИД (js/scene3d.js, ТЗ §4.1) ----------
+  // Два вида одной системы: «Корабль» — 3D, камера сзади корабля; «Система» — плоская карта сверху. Расчёты общие и плоские,
+  // высота — только место на экране. Всё, что рисуется на 2D-холсте, берёт место через toScreen/toWorld/kAt и ringPath/polyPath —
+  // они одни знают, какой сейчас вид. cam.zoom в обоих видах — пикселей на мировую единицу в точке обзора.
+  let v3 = !!S3; camReady = true;
+  if (S3) S3.resize(cam.W, cam.H, cam.DPR);
+  const VIEW3 = { pitch: 0.42, dist: 85, min: 0.06, max: 1.5 };   // наклон по умолчанию, рад; расстояние, мировые ед.; пределы наклона (ДОПУЩЕНИЯ)
+  // off — поворот камеры игроком относительно кормы, base — курс, за которым камера идёт плавно.
+  const view3 = { off: 0, pitch: VIEW3.pitch, base: 0, dx: 0, dy: 0, was: false };
+  const zoom3 = () => cam.H / 2 / Math.tan(Math.PI * 25 / 180) / (VIEW3.dist * Math.max(1, 0.9 * cam.H / cam.W));
+  function saveView3() { try { localStorage.setItem('ouro.v3.cam3', JSON.stringify({ off: view3.off, pitch: view3.pitch, zoom: cam.zoom })); } catch (_) { /* приватный режим */ } }
+  // Камера вращается с зажатым Ctrl (слово пользователя: «контрл, так как кнопки альт нет на макбуках») или правой кнопкой мыши:
+  // на Mac Ctrl + щелчок и есть правая кнопка, а с Ctrl + W в ручном полёте браузер закрывает вкладку.
+  const turning = e => !!e && (e.ctrlKey || e.button === 2 || (e.buttons & 2) !== 0);
+  function drag3(dx, dy, e) {
+    if (turning(e)) {
+      view3.off -= dx * 0.006; view3.pitch = Math.max(VIEW3.min, Math.min(VIEW3.max, view3.pitch + dy * 0.005)); saveView3();
+    } else {                                          // обзор: мир едет за курсором
+      const y = view3.base + view3.off, k = dy / Math.max(0.25, Math.sin(view3.pitch));
+      cam.x += (Math.sin(y) * dx + Math.cos(y) * k) / cam.zoom; cam.y += (-Math.cos(y) * dx + Math.sin(y) * k) / cam.zoom; cam.clampPan();
+    }
+    return true;
+  }
+  cvs.addEventListener('contextmenu', e => { if (v3) e.preventDefault(); });
+  cvs.addEventListener('wheel', () => { if (v3) saveView3(); }, { passive: true });
+  function setView3(on) { v3 = on && !!S3; $('view3d').style.display = v3 ? 'block' : 'none'; lastScale = ''; }
+  function homeView3() { view3.off = 0; view3.pitch = VIEW3.pitch; cam.zoomGoal = zoom3(); saveView3(); }   // вид по умолчанию — «Корабль»
+  function stepView3(dt) {
+    // За кораблём камера держится жёстко (на скорости света отставание — тысячи единиц); при возврате к нему сдвиг гаснет плавно.
+    if (cam.follow) {
+      if (!view3.was) { view3.dx = cam.x - ship.x; view3.dy = cam.y - ship.y; }
+      const k = Math.exp(-5 * dt); view3.dx *= k; view3.dy *= k; cam.x = ship.x + view3.dx; cam.y = ship.y + view3.dy;
+      const d = Math.atan2(Math.sin(ship.heading - view3.base), Math.cos(ship.heading - view3.base)); view3.base += d * Math.min(1, dt * 1.8);
+    }
+    view3.was = cam.follow;
+  }
+  const placeCam3 = () => S3.setView(cam.x, cam.y, shipH(), view3.base + view3.off, view3.pitch, cam.zoom);
+  const shipH = () => shipPose().h;
+  // Где рисовать корабль у тела p: стоянка — на своём слое; посадка — спуск на верх планеты, стыковка — к станции (слой тел).
+  function poseAt(x, y, h, p, k) {
+    if (!p || !(k > 0)) return { x, y, h };
+    const c = planetPos(p, simT), s = p.station || p.sector ? 1 : 1 - 0.55 * k, X = c.x + (x - c.x) * s, Y = c.y + (y - c.y) * s, d = Math.hypot(X - c.x, Y - c.y);
+    const top = p.station || p.sector ? 1.5 : Math.sqrt(Math.max(0, p.r * p.r - d * d)) + 0.2;
+    return { x: X, y: Y, h: h + (top - h) * k };
+  }
+  function shipPose() {
+    const k = ship.state === 'landed' ? 1 : ship.state === 'landing' ? smooth(ship.anim) : ship.state === 'takeoff' ? 1 - smooth(ship.anim) : 0;
+    return poseAt(ship.x, ship.y, Scene3D.shipHeight(shipDesign(World.active())), ship.planet, k);
+  }
+  const toScreen = (x, y, h) => v3 ? S3.project(x, y, h) : cam.toScreen(x, y);
+  const toWorld = (sx, sy, h) => v3 ? S3.ground(sx, sy, h) : cam.toWorld(sx, sy);
+  const kAt = (x, y, h) => v3 ? S3.scaleAt(x, y, h) : cam.zoom;                       // пикселей на мировую единицу в этой точке
+  const meOnScreen = () => { if (!v3) return toScreen(ship.x, ship.y); const p = shipPose(); return toScreen(p.x, p.y, p.h); };
+  const lineH = () => v3 ? shipH() : 0;                                                 // линии корабля (след, курс, дуги) — на его слое
+  const scrAng = (x, y, a, h) => { if (!v3) return a; const d = 2, p = toScreen(x, y, h), q = toScreen(x + Math.cos(a) * d, y + Math.sin(a) * d, h); return Math.atan2(q.y - p.y, q.x - p.x); };
+  // Путь по точкам мира; кусок за спиной камеры пропускается.
+  function polyPath(pts, h) {
+    ctx.beginPath(); let on = false;
+    for (const p of pts) { const s = toScreen(p.x, p.y, h); if (s.behind) { on = false; continue; } on ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); on = true; }
+  }
+  // Окружность или дуга мира радиуса R (мировые ед.): на карте — дуга, в 3D — ломаная в перспективе.
+  function ringPath(x, y, R, h, a0 = 0, a1 = Math.PI * 2) {
+    if (!v3) { const s = toScreen(x, y); ctx.beginPath(); ctx.arc(s.x, s.y, R * cam.zoom, a0, a1); return; }
+    const n = Math.max(12, Math.ceil((a1 - a0) / 0.03)), pts = [];
+    for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; pts.push({ x: x + Math.cos(a) * R, y: y + Math.sin(a) * R }); }
+    polyPath(pts, h);
+  }
   let bgStars = [], belt = [], nebula = [];
 
   // ---------- Мир ----------
@@ -84,8 +156,15 @@
     if (left > 0) ship.hitT = simT - (COMBAT_LOCK_T - left);
     selected = home;
 
-    fitCamera();
-    cam.follow = false; // после прыжка — обзор всей системы; «Корабль» включает слежение
+    if (S3) S3.load(sys, belt, nebula);
+    if (v3) {                                    // 3D: сразу за кораблём, вид — какой оставил игрок
+      cam.follow = true; cam.x = ship.x; cam.y = ship.y; cam.zoomGoal = 0; view3.base = ship.heading; cam.zoom = zoom3();
+      try { const c = JSON.parse(localStorage.getItem('ouro.v3.cam3') || 'null'); if (c && isFinite(c.off) && isFinite(c.pitch) && c.zoom > 0) { view3.off = c.off; view3.pitch = c.pitch; cam.zoom = c.zoom; } } catch (_) { /* приватный режим */ }
+      placeCam3();
+    } else {
+      fitCamera();
+      cam.follow = false; // после прыжка — обзор всей системы; «Корабль» включает слежение
+    }
     $('h-ship').textContent = shipStatus();
     renderHud();
     renderCard(true);
@@ -209,7 +288,7 @@
     const pts = ship.eco ? ship.eco.path : [target.planet ? planetPos(target.planet, simT) : target];
     let far = 1;
     for (const p of pts) far = Math.max(far, Math.hypot(p.x - ship.x, p.y - ship.y));
-    if (cam.follow) cam.zoomGoal = Math.min(cam.zoom, (Math.min(cam.W, cam.H) * 0.42) / far);
+    if (cam.follow && !v3) cam.zoomGoal = Math.min(cam.zoom, (Math.min(cam.W, cam.H) * 0.42) / far);
     renderCard(true);
   }
   // Под обстрелом корабль не садится и не уходит из системы: 5 секунд после последнего попадания
@@ -679,7 +758,7 @@
     const W = World.active(), P = gunPrefs(), guns = shipGuns().filter(g => !P.off[g.id] && (!opts.only || opts.only(g)));
     if (!shipGuns().length) { say('Орудий нет — на корабле нет оружия (конструктор: кинетическое, энергетическое, ракеты)'); return; }
     const p0 = T.at(); if (!p0) return;
-    const aim = { x: p0.x, y: p0.y, at: T.at }, Tk = shipTank(W), C = W.cargo = W.cargo || {};
+    const aim = { x: p0.x, y: p0.y, at: T.at, h: targetH(T) }, Tk = shipTank(W), C = W.cargo = W.cargo || {};
     let n = 0, ammo = 0, energy = 0, cellsUsed = 0; const why = new Set();
     guns.forEach(g => {
       const id = g.id; if (simT < (gunReady[id] || 0)) { why.add('перезарядка ' + GUN_RELOAD + ' с'); return; }
@@ -783,10 +862,10 @@
   // яркая — готово.
   function drawGunArcs() {
     if (ship.state !== 'manual') return;
-    const s = toScreen(ship.x, ship.y), h = ship.heading || 0;
+    const h = ship.heading || 0;
     ctx.save();
     for (const g of shipGuns()) {
-      const R = g.range * cam.zoom; if (R < 6) continue;
+      if (g.range * cam.zoom < 6) continue;
       // КРАСНАЯ И НЕБРОСКАЯ (слово пользователя 2026-12-19: «круг обстрела красным и не таким броским, чтоб не отвлекал и не закрывал
       // собою цели; он идёт самым нижним слоем») — выключенное орудие серое
       const off = !!gunPrefs().off[g.id], k = off ? 0 : gunReadyK(g), col = off ? '#7a8494' : '#e0584a';
@@ -794,14 +873,18 @@
       // только граница (слово пользователя 2026-12-19: «круг внутри прозрачный, рисуем только границу круга с учётом секторов
       // обстрела, обрезаем с учётом поворота корабля») — дуга сектора на дальности, без заливки и без краёв
       ctx.globalAlpha = 0.1 + 0.3 * k; ctx.strokeStyle = col; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(s.x, s.y, R, a0, a1); ctx.stroke();
+      ringPath(ship.x, ship.y, g.range, lineH(), a0, a1); ctx.stroke();
     }
     ctx.restore();
   }
   function drawShots() {
     if (!shots.length) return;
-    const map = { px: (x, y) => { const s = toScreen(x, y); return [s.x, s.y]; }, k: cam.zoom };
-    for (const sh of shots) GunFx.draw(ctx, sh, map);
+    // В 3D выстрел идёт со слоя корабля на слой цели — высота по доле пути.
+    const h0 = lineH();
+    for (const sh of shots) {
+      const L = Math.hypot(sh.to.x - sh.from.x, sh.to.y - sh.from.y) || 1, h1 = sh.to.h == null ? h0 : sh.to.h;
+      GunFx.draw(ctx, sh, { k: cam.zoom, px: (x, y) => { const s = toScreen(x, y, h0 + (h1 - h0) * Math.min(1, Math.hypot(x - sh.from.x, y - sh.from.y) / L)); return [s.x, s.y]; } });
+    }
   }
   // Выход из ручного режима: гасим скорость полной тягой, без притяжения (иначе у звезды не встать), потом стоп.
   function manualStop(s, dt) {
@@ -1033,7 +1116,7 @@
         addFx('out', ev.jump.x, ev.jump.y, ev.jump.h, { veil: false });
         addFx('in', s.x, s.y, s.heading, { follow: true, veil: true, delay: 0.25 });
         s.trail = [];
-        if (cam.follow) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.4) / ev.jump.R;
+        if (cam.follow && !v3) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.4) / ev.jump.R;
         return;
       }
       s.thrust = s.th > s.accel * 0.05;
@@ -1177,7 +1260,7 @@
     ship.orbitAng = Math.atan2(ship.y - pp.y, ship.x - pp.x);
     ship.orbitRad = Math.hypot(ship.y - pp.y, ship.x - pp.x);
     // На орбите камера приближается к планете.
-    if (cam.follow) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.14) / p.orbitR;
+    if (cam.follow && !v3) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.14) / p.orbitR;
     renderCard();
     // ПРИЛЕТЕЛ К СТАНЦИИ — сразу её окно со «Стыковкой» (иначе пришлось бы снова искать станцию двойным щелчком)
     if (p.station) openPoint({ planet: p }, p.name, 'станция');
@@ -1187,7 +1270,84 @@
   }
 
   // ---------- Отрисовка ----------
+  // Высота цели выделения и огня в 3D: корабль NPC и точка — на слое кораблей, тела и станции — внизу.
+  function targetH(T) {
+    if (!v3 || !T) return 0;
+    if (T.key === 'pt') return shipH();
+    if (T.key.slice(0, 2) !== 'sh') return 0;
+    const v = npcView.find(x => 'sh' + x.ship.id === T.key); return v ? Scene3D.shipHeight(shipDesign(v.ship)) : 0;
+  }
+  // 3D: мир рисует Scene3D, 2D-холст поверх прозрачен — на нём подписи, метки, прицелы и эффекты.
+  function draw3() {
+    placeCam3();
+    ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0); ctx.clearRect(0, 0, cam.W, cam.H);
+    const cell = S3.placeGrid(showGrid) / AU;
+    if (showGrid) { const txt = `Сетка · клетка ${niceNum(cell)} а. е. (${lightTime(cell)})`; if (txt !== lastScale) { lastScale = txt; $('h-scale').textContent = txt; } }
+    const c = toScreen(0, 0);
+    drawGunArcs(); labels3(); drawAntimatter(); npcMesh = [];
+    drawOverlay(c);
+    const P = shipPose(), hid = ship.hidden > 0 || shipVeiled(), list = npcMesh.slice(), beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
+    const st = beta > 0.2 && ['flying', 'warpout', 'coast', 'adrift'].includes(ship.state) ? Math.min(1, ((beta - 0.2) / 0.78) ** 2) : 0;   // вытягивание от скорости — как на карте
+    if (!hid) list.push({ id: 'me', minPx: 44, design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust });
+    S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, dust: dust3 });
+    jumpFx.forEach(drawFx);
+  }
+  // Имена тел, кольцо выделения, номера секторов.
+  function labels3() {
+    ctx.textAlign = 'center'; ctx.lineWidth = 1;
+    const label = (b, name, on, small) => {
+      const w = planetPos(b, simT), s = toScreen(w.x, w.y); if (s.behind || s.x < -60 || s.y < -60 || s.x > cam.W + 60 || s.y > cam.H + 60) return;
+      const r = planetScreenR(b), sel = b === selected;
+      if (sel) { ctx.strokeStyle = '#7fb6ff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(s.x, s.y, r + 6, 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1; }
+      if (!sel && !on) return;
+      ctx.font = (small ? 11 : 12) + 'px system-ui, sans-serif'; ctx.fillStyle = sel ? '#cfe2ff' : small ? 'rgba(200,215,240,0.5)' : 'rgba(200,215,240,0.7)';
+      ctx.fillText(name, s.x, s.y + r + (small ? 13 : 16));
+    };
+    for (const p of sys.planets) {
+      const w = planetPos(p, simT), k = kAt(w.x, w.y);
+      label(p, p.type === 'asteroid' ? p.name.split(' (')[0] : p.name, cam.zoom * p.a > 60, false);
+      if (p.type === 'asteroid') {
+        for (const m of p.moons) label(m, m.name.split(' (')[0], cam.zoom * m.a > 60, false);
+        for (const q of p.sectors || []) {
+          const a = sectorAngle(q, simT), rr = p.a + (p.beltHalfWidth || 1) + 4, x = Math.cos(a) * rr, y = Math.sin(a) * rr, s = toScreen(x, y);
+          if (s.behind || kAt(x, y) * p.a * 2 * Math.PI / p.sectors.length < 60) continue;
+          ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = q === selected || q === hoverKey ? '#cfe2ff' : 'rgba(200,190,170,0.55)'; ctx.fillText(String(q.sectorNo + 1), s.x, s.y);
+        }
+      } else if (moonsVisible(p)) for (const m of p.moons) label(m, m.name, (m.ma - p.r) * k > 40, true);
+    }
+  }
+  // Частицы мира: метеорные потоки, хвосты комет, вещество к чёрной дыре. add(x, высота, y, r, g, b, a, размер px).
+  function dust3(add) {
+    const LY = Scene3D.LAYER, lo = LY.big, up = LY.small - LY.big, skip = cam.W < 768 ? 2 : 1;   // на телефоне — каждая вторая
+    for (const o of sys.streams) eachStream(o, skip, (x, y, a, q) => add(x, lo + up * (q.ph / 6.28), y, 1, (190 + (q.ph * 9 | 0) % 50) / 255, 0.59, a, q.s * 1.6));
+    for (const o of sys.comets) {
+      const T = cometTails(o, 1), p = T.p;
+      add(p.x, 0, p.y, 0.91, 0.96, 1, 1, Math.max(3, o.nucleus * 2 * (1 + 0.02 * kAt(p.x, p.y))));
+      for (const F of T.flows) flow3(add, F, skip);
+    }
+    for (const F of bhFlows(cam.zoom)) bez3(add, F, skip);
+  }
+  const bez = (p, m, q, t) => { const u = 1 - t; let dx = 2 * u * (m.x - p.x) + 2 * t * (q.x - m.x), dy = 2 * u * (m.y - p.y) + 2 * t * (q.y - m.y); const l = Math.hypot(dx, dy) || 1;
+    return { x: u * u * p.x + 2 * u * t * m.x + t * t * q.x, y: u * u * p.y + 2 * u * t * m.y + t * t * q.y, dx: dx / l, dy: dy / l }; };
+  function flow3(add, F, skip) {                       // хвост кометы — те же частицы, что drawTailFlow, в мировых координатах
+    for (let i = 0; i < F.parts.length; i += skip) {
+      const pa = F.parts[i], t = (pa.ph + pa.sp * simT) % 1, u = 1 - t, b = bez(F.p, F.m, F.q, t), w = (F.W0 + (F.W1 - F.W0) * Math.sqrt(t)) * pa.off;
+      const a = pa.a * Math.min(1, t * 8) * Math.pow(u, 1.3) * (0.35 + 0.65 * F.k);
+      if (a > 0.02) add(b.x - b.dy * w, w * Math.sin(pa.ph * 40) * 0.6, b.y + b.dx * w, F.rgb[0] / 255, F.rgb[1] / 255, F.rgb[2] / 255, a, pa.sz * 1.6);
+    }
+  }
+  function bez3(add, F, skip) {                        // поток к дыре — те же частицы, что drawBezierFlow
+    const c = [1, 3, 5].map(i => parseInt(F.col.slice(i, i + 2), 16) / 255);
+    for (let i = 0; i < F.parts.length; i += skip) {
+      const pa = F.parts[i], tl = (pa.phase + pa.speed * F.time) % 1, t = Math.pow(tl, 1.6), b = bez(F.p, F.m, F.q, t), w = F.W0 * Math.pow(1 - t, 1.25) * pa.off, hot = Math.min(1, t * 1.4);
+const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
+      for (let j = 0; j < 5; j++) add(b.x - b.dy * w - b.dx * j * 3, w * Math.sin(pa.phase * 40), b.y + b.dx * w - b.dy * j * 3,   // чёрточка из пяти точек — в перспективе одиночные теряются
+        c[0] + (1 - c[0]) * hot, c[1] + (0.67 - c[1]) * hot, c[2] + (0.31 - c[2]) * hot, al * (1 - j * 0.18), pa.size * 2.6 * F.k);
+    }
+  }
+
   function draw() {
+    if (v3) { draw3(); return; }
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
     drawBackdrop(ctx, cam, bgStars);
     if (showGrid) drawScaleGrid();
@@ -1283,7 +1443,13 @@
       drawMoons(p, s, c);
       if (p.type === 'asteroid') for (const m of p.moons) drawBig(m, c);
     }
-
+    drawOverlay(c);
+    if (!(ship.hidden > 0) && !shipVeiled()) drawShip();
+    jumpFx.forEach(drawFx);
+  }
+  // Общее для обоих видов: станции, хозяева, корабли NPC, рамка, выстрелы, курс, вспышки.
+  function drawOverlay(c) {
+    ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center';
     drawStations(c);
     drawOwners();
     drawNpcShips();
@@ -1292,7 +1458,7 @@
 
     // Точка назначения.
     if (ship.state === 'flying' && ship.target) {
-      const t = toScreen(ship.target.x, ship.target.y);
+      const t = toScreen(ship.target.x, ship.target.y, lineH());
       ctx.strokeStyle = 'rgba(127,182,255,0.8)';
       ctx.beginPath(); ctx.arc(t.x, t.y, 6, 0, Math.PI * 2);
       ctx.moveTo(t.x - 11, t.y); ctx.lineTo(t.x - 3, t.y); ctx.moveTo(t.x + 3, t.y); ctx.lineTo(t.x + 11, t.y);
@@ -1302,9 +1468,7 @@
 
     // След.
     if (ship.trail.length > 1) {
-      ctx.beginPath();
-      ship.trail.forEach((pt, i) => { const s = toScreen(pt.x, pt.y); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
-      const s = toScreen(ship.x, ship.y); ctx.lineTo(s.x, s.y);
+      polyPath(ship.trail.concat({ x: ship.x, y: ship.y }), lineH());
       ctx.strokeStyle = 'rgba(127,182,255,0.35)'; ctx.stroke();
     }
 
@@ -1313,8 +1477,7 @@
     if (ship.eco) {
       const e = ship.eco;
       ctx.save(); ctx.setLineDash([4, 6]); ctx.strokeStyle = 'rgba(255,200,120,0.55)'; ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      e.path.forEach((pt, i) => { const s = toScreen(pt.x, pt.y); i ? ctx.lineTo(s.x, s.y) : ctx.moveTo(s.x, s.y); });
+      polyPath(e.path, lineH());
       ctx.stroke(); ctx.setLineDash([]);
       for (const L of e.legs) if (L.end) {
         const q = toScreen(...Object.values(planetPos(L.end, L.tb)));
@@ -1327,8 +1490,6 @@
     flashes.forEach(drawFlash);
     for (let i = jumpFx.length - 1; i >= 0; i--) if (fxU(jumpFx[i]) >= 1) jumpFx.splice(i, 1);
     drawRescue();
-    if (!(ship.hidden > 0) && !shipVeiled()) drawShip();
-    jumpFx.forEach(drawFx);
   }
 
   // Частицы хвоста кометы — свои у каждой кометы, детерминированы от seed системы и номера кометы.
@@ -1412,6 +1573,45 @@
     });
   }
 
+  // ХВОСТЫ КОМЕТЫ в мировых координатах — один расчёт на оба вида. z — масштаб, при котором хвост не короче 18 px.
+  // Два хвоста, как у настоящих комет (пользователь заметил «хвост по направлению движения»):
+  //  - газовый (ионный) — его сдувает звёздный ветер, ВСЕГДА строго от звезды, даже если комета уходит от звезды и хвост
+  //    оказывается впереди; тонкий, голубоватый;
+  //  - пылевой — пыль отстаёт от ядра: тянется ПОЗАДИ вдоль орбиты, изгибаясь от звезды; широкий, желтоватый — главный видимый хвост.
+  // Хвосты — потоки частиц (пользователь: «анимируй потоком частиц, а не плашкой»). Длина растёт к перицентру.
+  function cometTails(o, z) {
+    const p = keplerPos(o, simT), r = Math.hypot(p.x, p.y), k = Math.max(0, 1 - r / (40 * AU)); // активность — у звезды
+    if (!(k > 0)) return { p, k, flows: [] };
+    const L = Math.max(18 / z, (6 + 50 * k * k) * Math.sqrt(AU / Math.max(r, 0.2 * AU)) * 4.5);
+    const ux = p.x / r, uy = p.y / r;                                   // от звезды
+    const p2 = keplerPos(o, simT + 0.05);
+    let vx = p2.x - p.x, vy = p2.y - p.y; const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl; // по движению
+    const tp = o.tail || (o.tail = makeTailParts(sys.seed, sys.comets.indexOf(o)));
+    // Пылевой: изогнутая дуга — от ядра назад по орбите, к концу уходит от звезды; шире и медленнее.
+    let dx = ux - vx * 1.3, dy = uy - vy * 1.3; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+    const Ld = L * 0.85, at = (x, y) => ({ x: p.x + x, y: p.y + y });
+    return { p, k, flows: [
+      { p, m: at(ux * L * 0.55, uy * L * 0.55), q: at(ux * L * 1.1, uy * L * 1.1), W0: 1 / z, W1: L * 0.07, parts: tp.ion, rgb: [150, 205, 255], k, streak: 1.4 },
+      { p, m: at(-vx * Ld * 0.55, -vy * Ld * 0.55), q: at(dx * Ld, dy * Ld), W0: 2 / z, W1: Ld * (0.22 + 0.2 * k), parts: tp.dust, rgb: [255, 228, 185], k, streak: 1 }] };
+  }
+  // Частицы метеорного потока: fn(x, y, прозрачность, частица) — один расчёт на оба вида.
+  function eachStream(o, skip, fn) {
+    const parts = o.parts || (o.parts = streamParts(o)), tab = o.tab;
+    const Mh = o.m0 + o.dir * o.n * simT, span = o.hi - o.lo;
+    for (let i = 0; i < parts.length; i += skip) {
+      const q = parts[i];
+      // Сдвиг от головы течёт вдоль ленты и переносится в начало дуги.
+      let dM = q.dM + q.rate * simT;
+      dM = o.lo + (((dM - o.lo) % span) + span) % span;
+      const P = orbitAt(tab, Mh - o.dir * dM);                  // позади головы — против движения
+      const widen = 0.6 + 0.8 * Math.min(1, Math.abs(dM) / (span * 0.5)); // к хвосту ленты шире
+      const edge = Math.min(1, (dM - o.lo) / (span * 0.08), (o.hi - dM) / (span * 0.05)); // концы дуги гаснут
+      const tw = 0.55 + 0.45 * Math.sin(simT * 2 + q.ph);                                   // мерцание
+      const a = (q.core ? 0.8 : 0.45) * (0.5 + 0.5 * tw) * Math.max(0, edge);
+      if (a > 0.02) fn(P.x - P.ty * q.lat * widen, P.y + P.tx * q.lat * widen, a, q);
+    }
+  }
+
   // Кометы и метеорные потоки (gen.js generateSmallBodies, keplerPos): кеплеровы орбиты вокруг звезды.
   // Комета — бледная орбита, ядро с комой и хвост от звезды: у звезды длинный и яркий, дальше
   // ~40 а. е. хвоста нет. Поток метеоров — облако частиц, вытянутое вдоль орбиты.
@@ -1429,27 +1629,8 @@
       const r = Math.hypot(p.x, p.y), k = Math.max(0, 1 - r / (40 * AU)); // активность — у звезды
       if (sp.x < -900 || sp.y < -900 || sp.x > cam.W + 900 || sp.y > cam.H + 900) continue; // длинный хвост виден и при ядре за краем
       if (k > 0) {
-        // Два хвоста, как у настоящих комет (пользователь заметил «хвост по направлению движения»):
-        //  - газовый (ионный) — его сдувает звёздный ветер, ВСЕГДА строго от звезды, даже если комета
-        //    уходит от звезды и хвост оказывается впереди; тонкий, голубоватый;
-        //  - пылевой — пыль отстаёт от ядра: тянется ПОЗАДИ вдоль орбиты, изгибаясь от звезды;
-        //    широкий, желтоватый — главный видимый хвост.
-        // Длина растёт к перицентру (мировые ед.), на экране — не короче 6 px.
-        const L = Math.max(18, (6 + 50 * k * k) * Math.sqrt(AU / Math.max(r, 0.2 * AU)) * 4.5 * z); // ×3 к прежнему (пользователь)
-        const ux = p.x / r, uy = p.y / r;                                   // от звезды
-        const p2 = keplerPos(o, simT + 0.05);
-        let vx = p2.x - p.x, vy = p2.y - p.y; const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl; // по движению
-        // Хвосты — потоки частиц (пользователь: «анимируй потоком частиц, а не плашкой»).
-        const tp = o.tail || (o.tail = makeTailParts(sys.seed, sys.comets.indexOf(o)));
-        // Газовый: прямо от звезды, быстрые голубые частицы, узкий.
-        const gx = sp.x + ux * L * 1.1, gy = sp.y + uy * L * 1.1;
-        drawTailFlow(sp, { x: (sp.x + gx) / 2, y: (sp.y + gy) / 2 }, { x: gx, y: gy }, 1, L * 0.07,
-          tp.ion, simT, [150, 205, 255], k, 1.4);
-        // Пылевой: изогнутая дуга — от ядра назад по орбите, к концу уходит от звезды; шире и медленнее.
-        let dx = ux - vx * 1.3, dy = uy - vy * 1.3; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
-        const Ld = L * 0.85;
-        drawTailFlow(sp, { x: sp.x - vx * Ld * 0.55, y: sp.y - vy * Ld * 0.55 }, { x: sp.x + dx * Ld, y: sp.y + dy * Ld },
-          2, Ld * (0.22 + 0.2 * k), tp.dust, simT, [255, 228, 185], k, 1);
+        const T = cometTails(o, z), S = w => toScreen(w.x, w.y);
+        for (const F of T.flows) drawTailFlow(S(F.p), S(F.m), S(F.q), F.W0 * z, F.W1 * z, F.parts, simT, F.rgb, F.k, F.streak);
         // Кома.
         const cg = ctx.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, 4 + 8 * k);
         cg.addColorStop(0, `rgba(220,240,255,${0.5 * k + 0.15})`); cg.addColorStop(1, 'rgba(220,240,255,0)');
@@ -1458,33 +1639,19 @@
       ctx.fillStyle = '#e8f4ff';
       ctx.beginPath(); ctx.arc(sp.x, sp.y, o.nucleus, 0, Math.PI * 2); ctx.fill();
     }
-    for (const o of sys.streams) {
-      const parts = o.parts || (o.parts = streamParts(o)), tab = o.tab;
-      const Mh = o.m0 + o.dir * o.n * simT, span = o.hi - o.lo;
-      for (const q of parts) {
-        // Сдвиг от головы течёт вдоль ленты и переносится в начало дуги.
-        let dM = q.dM + q.rate * simT;
-        dM = o.lo + (((dM - o.lo) % span) + span) % span;
-        const P = orbitAt(tab, Mh - o.dir * dM);                  // позади головы — против движения
-        const widen = 0.6 + 0.8 * Math.min(1, Math.abs(dM) / (span * 0.5)); // к хвосту ленты шире
-        const wx = P.x - P.ty * q.lat * widen, wy = P.y + P.tx * q.lat * widen;
-        const x = (wx - cam.x) * z + cam.W / 2, y = (wy - cam.y) * z + cam.H / 2;
-        if (x < -4 || y < -4 || x > cam.W + 4 || y > cam.H + 4) continue;
-        const edge = Math.min(1, (dM - o.lo) / (span * 0.08), (o.hi - dM) / (span * 0.05)); // концы дуги гаснут
-        const tw = 0.55 + 0.45 * Math.sin(simT * 2 + q.ph);                                   // мерцание
-        const a = (q.core ? 0.8 : 0.45) * (0.5 + 0.5 * tw) * Math.max(0, edge);
-        if (a <= 0.02) continue;
-        ctx.fillStyle = `rgba(255,${190 + (q.ph * 9 | 0) % 50},150,${a})`;
-        const qs = q.s * 1.4;
-        ctx.fillRect(x - qs / 2, y - qs / 2, qs, qs);
-      }
-    }
+    for (const o of sys.streams) eachStream(o, 1, (wx, wy, a, q) => {
+      const x = (wx - cam.x) * z + cam.W / 2, y = (wy - cam.y) * z + cam.H / 2;
+      if (x < -4 || y < -4 || x > cam.W + 4 || y > cam.H + 4) return;
+      ctx.fillStyle = `rgba(255,${190 + (q.ph * 9 | 0) % 50},150,${a})`;
+      const qs = q.s * 1.4;
+      ctx.fillRect(x - qs / 2, y - qs / 2, qs, qs);
+    });
     ctx.restore();
   }
 
   // Вспышка скачка: яркое ядро гаснет, кольцо расходится; у ухода — ещё световой росчерк по курсу.
   function drawFlash(f) {
-    const s = toScreen(f.x, f.y), u = f.t / FLASH_T, a = 1 - u;
+    const s = toScreen(f.x, f.y, lineH()), fa = scrAng(f.x, f.y, f.h || 0, lineH()), u = f.t / FLASH_T, a = 1 - u;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const core = 22 * (f.out ? 1 - u * 0.6 : 0.4 + u * 0.6);
@@ -1496,7 +1663,7 @@
     if (f.out && f.h !== undefined) {
       const L = 90 * (0.3 + u);
       ctx.strokeStyle = `rgba(200,225,255,${a})`; ctx.lineWidth = 2 * a + 0.5;
-      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x + Math.cos(f.h) * L, s.y + Math.sin(f.h) * L); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x + Math.cos(fa) * L, s.y + Math.sin(fa) * L); ctx.stroke();
     }
     ctx.restore();
   }
@@ -1516,17 +1683,21 @@
   // дугой»): от планеты к точке канала чуть дальше её проекции, входят в канал по касательной. Планеты обращаются —
   // струи следуют за ними. Только частицы, без заливки (правило карты галактики).
   let planetFlows = null;
-  function drawBhStream(c, sr) {
-    const bh = sys.gstar.bh;
-    if (!bh) return;
-    const ch = bhChannel(sys.gstar, World.galaxy().stars, sys.radius);
+  function drawBhStream() {
     const S = w => toScreen(w.x, w.y);
-    const q = S(ch.q), m = S(ch.m);
-    const W0 = Math.max(sr * (1.3 + 0.8 * bh.index), sys.star.radius * 4 * cam.zoom, 4);
+    for (const F of bhFlows(cam.zoom)) drawBezierFlow(ctx, S(F.p), S(F.m), S(F.q), F.W0 * cam.zoom, F.parts, F.time, F.col, F.k);
+  }
+  // Струи в мировых координатах — один расчёт на оба вида; z — масштаб для наименьшей толщины в пикселях.
+  function bhFlows(z) {
+    const bh = sys.gstar.bh, out = [];
+    if (!bh) return out;
+    const ch = bhChannel(sys.gstar, World.galaxy().stars, sys.radius);
+    const sr = Math.max(4, sys.star.radius * z);
+    const W0 = Math.max(sr * (1.3 + 0.8 * bh.index), sys.star.radius * 4 * z, 4);
     if (!bhParticles) bhParticles = makeFlowParticles(sys.gstar.seed, 420);
     // makeFlowParticles: средняя скорость ~0,1 пути за единицу времени → переводим в а. е./с.
     const rate = FLOW_AU_PER_S * (0.6 + 0.8 * bh.index) / (0.1 * (ch.L / AU));
-    drawBezierFlow(ctx, c, m, q, W0, bhParticles, simT * rate, sys.star.color, 1.3);
+    out.push({ p: { x: 0, y: 0 }, m: ch.m, q: ch.q, W0: W0 / z, parts: bhParticles, time: simT * rate, col: sys.star.color, k: 1.3 });
     if (!planetFlows) planetFlows = sys.planets.map((p, i) => makeFlowParticles((sys.gstar.seed ^ Math.imul(i + 1, 0x9e37)) >>> 0, 160));
     sys.planets.forEach((p, i) => {
       if (p.type === 'asteroid') return;
@@ -1544,15 +1715,15 @@
       const sC = (Math.min(sP, sJ) + sJ) / 2;
       const C = { x: ax.x * sC + pr.x * lC, y: ax.y * sC + pr.y * lC };
       const dj = Math.hypot(C.x - P.x, C.y - P.y) + Math.hypot(J.x - C.x, J.y - C.y);
-      const ps = S(P), cs = S(C), js = S(J);
       const col = PLANET_TYPES[p.type].colors[0];
       // Струя планеты НЕ толще и НЕ гуще центральной (слово пользователя): ширина — меньше трети ширины канала в точке
       // входа, частиц — по длине струи с плотностью вдвое ниже, чем у канала.
-      const W = Math.max(1, Math.min(planetScreenR(p) * 0.6, W0 * Math.pow(1 - tj, 1.25) * 0.3));
+      const W = Math.max(1, Math.min(Math.max(4, p.r * z) * 0.6, W0 * Math.pow(1 - tj, 1.25) * 0.3));
       const nP = Math.max(6, Math.min(planetFlows[i].length, Math.round(bhParticles.length * 0.5 * dj / ch.L)));
       const r2 = FLOW_AU_PER_S * (0.6 + 0.8 * bh.index) / (0.1 * Math.max(1, dj / AU));
-      drawBezierFlow(ctx, ps, cs, js, W, planetFlows[i].slice(0, nP), simT * r2, /^#[0-9a-f]{6}$/i.test(col) ? col : sys.star.color, 0.7);
+      out.push({ p: P, m: C, q: J, W0: W / z, parts: planetFlows[i].slice(0, nP), time: simT * r2, col: /^#[0-9a-f]{6}$/i.test(col) ? col : sys.star.color, k: 0.7 });
     });
+    return out;
   }
 
   // ---------- АНТИМАТЕРИЯ В КАНАЛЕ (ТЗ §5.2) И ЗАХВАТ ГРУЗА ----------
@@ -1614,7 +1785,7 @@
     ctx.restore();
     // Луч захвата — от корабля к грузу, пока он в радиусе.
     if (ship.amBeam) {
-      const a = toScreen(ship.x, ship.y), b = toScreen(ship.amBeam.x, ship.amBeam.y);
+      const a = meOnScreen(), b = toScreen(ship.amBeam.x, ship.amBeam.y);
       ctx.save(); ctx.strokeStyle = 'rgba(190,150,255,0.45)'; ctx.lineWidth = 2; ctx.setLineDash([2, 5]);
       ctx.lineDashOffset = -simT * 30; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.restore();
     }
@@ -1709,7 +1880,7 @@
       ctx.beginPath(); ctx.ellipse(c.x, c.y, sr * 3, sr * 0.9, -0.3, 0, Math.PI * 2); ctx.stroke();
       ctx.lineWidth = 1;
     }
-    drawBhStream(c, sr);
+    drawBhStream();
     disc(sr * 0.9, '#fff');
     disc(sr, hexA(col, 0.8));
   }
@@ -1772,9 +1943,9 @@
     let u = fxU(f);
     if (f.delay) { const d = f.delay / f.T; if (u < d) return; u = (u - d) / (1 - d); }
     const wx = f.follow ? ship.x : f.x, wy = f.follow ? ship.y : f.y, h = f.follow ? ship.heading : f.h;
-    const p = toScreen(wx, wy), L = 13;
-    if (f.kind === 'out' || f.kind === 'in') drawStreak(p, h, L, f.kind === 'out' ? u : 1 - u, f.kind === 'out' ? 1 : -1);
-    else drawTeleport(f, p, h, L, u);
+    const hh = lineH(), p = toScreen(wx, wy, hh), L = v3 ? Math.max(13, S3.shipLen(shipDesign(World.active())) * kAt(wx, wy, hh) / 1.7) : 13, ha = scrAng(wx, wy, h, hh);
+    if (f.kind === 'out' || f.kind === 'in') drawStreak(p, ha, L, f.kind === 'out' ? u : 1 - u, f.kind === 'out' ? 1 : -1);
+    else drawTeleport(f, p, ha, L, u);
   }
   // СКАЧОК: фаза А — корпус тянется вперёд в линию и сужается; фаза Б — линия срывается вперёд, хвост догоняет нос,
   // и она гаснет. Выход из скачка — то же в обратную сторону (u идёт от 1 к 0), линия приходит СЗАДИ (dir = −1).
@@ -1859,9 +2030,10 @@
     ctx.restore();
   }
 
-  const planetScreenR = p => p.moonOf != null ? Math.max(1.5, p.r * cam.zoom) : Math.max(p.type === 'asteroid' ? 2.5 : 4, p.r * cam.zoom);
+  const kBody = p => { if (!v3) return cam.zoom; const w = planetPos(p, simT); return kAt(w.x, w.y); };
+  const planetScreenR = p => p.moonOf != null ? Math.max(1.5, p.r * kBody(p)) : Math.max(p.type === 'asteroid' ? 2.5 : 4, p.r * kBody(p));
   // Луны видны, когда их орбиты на экране отходят от планеты (иначе — каша из точек на диске).
-  const moonsVisible = p => p.type !== 'asteroid' && p.moons && p.moons.length && (p.moons[0].ma - p.r) * cam.zoom > 6;
+  const moonsVisible = p => p.type !== 'asteroid' && p.moons && p.moons.length && (p.moons[0].ma - p.r) * kBody(p) > 6;
   // КРУПНЫЙ АСТЕРОИД ПОЛЯ (ТЗ §5.10): заметно больше камней пояса, с именем; на нём можно сесть.
   function drawBig(m, c) {
     const mp = planetPos(m, simT), ms = toScreen(mp.x, mp.y), r = Math.max(2.5, m.r * cam.zoom);
@@ -1910,7 +2082,7 @@
     const w = toWorld(sx, sy), d = Math.hypot(w.x, w.y), ang = Math.atan2(w.y, w.x);
     for (const p of sys.planets) {
       if (p.type !== 'asteroid' || !p.sectors) continue;
-      const hw = Math.max(p.beltHalfWidth || 1, 8 / cam.zoom);
+      const hw = Math.max(p.beltHalfWidth || 1, 8 / kAt(w.x, w.y));
       if (Math.abs(d - p.a) > hw) continue;
       const n = p.sectors.length, base = sectorAngle(p.sectors[0], simT) - Math.PI / n;
       let k = Math.floor((((ang - base) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / (2 * Math.PI / n));
@@ -1951,7 +2123,7 @@
   // вокруг него, разнесены по номеру); летит в системе — по прямой между телами по доле времени; межзвёздный — первая
   // половина времени уходит от тела к краю системы в сторону цели, вторая — от края к телу назначения. Цвет: колонии NPC —
   // красноватые, торговцы — жёлтые. Рисунок только показывает: расчёты полёта остаются у Routes и Npc.
-  let npcDrawn = [], npcView = [], npcViewAt = 0;
+  let npcDrawn = [], npcView = [], npcViewAt = 0, npcMesh = [];   // npcMesh — корабли NPC этого кадра для 3D-сцены
   const npcShipAt = (sx, sy) => { let best = null; for (const n of npcDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < 12 && (!best || d < best.d)) best = { d, v: n.v }; } return best; };
   function npcBodyPos(planet) {
     const b = planet != null ? sysBody(sys, planet) : null;
@@ -2003,17 +2175,22 @@
     for (const v of npcView) {
       const P = npcPosAt(v, simT); i++;
       if (!P) continue;
-      const { w, h, L } = P;
-      const s = toScreen(w.x, w.y);
+      const { h } = P, d = typeof shipDesign === 'function' ? shipDesign(v.ship) : null;
+      let { w, L } = P, hh = 0;
+      if (v3) {                                       // севший — на верху планеты, прочие — на слое по размеру
+        const q = poseAt(w.x, w.y, Scene3D.shipHeight(d), v.at.landed && v.at.planet != null ? sysBody(sys, v.at.planet) : null, v.at.landed ? 1 : 0);
+        w = q; hh = q.h; L = Math.max(Scene3D.SHIP_MIN_PX, S3.shipLen(d) * kAt(q.x, q.y, hh)) / 1.7;
+      }
+      const s = toScreen(w.x, w.y, hh);
       if (s.x < -20 || s.y < -20 || s.x > cam.W + 20 || s.y > cam.H + 20) continue;
       const trader = v.kind === 'trader';
       // МЕТКА ХОЗЯИНА ПОД КОРАБЛЁМ (слово пользователя 2026-12-18): цвет колонии; колония — круг, торговец — ромб; контур без
       // заливки, корабль рисуется поверх.
       const oc = Npc.shipColor ? Npc.shipColor(v) : null;
       if (oc) markShape(s.x, s.y, L + 5, oc, trader);
-      ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(h);
       const style = trader ? { fill: '#fff0b8', stroke: '#e0a92a', line: 1 } : { fill: '#ffd0c8', stroke: '#e0584a', line: 1 };
-      const d = typeof shipDesign === 'function' ? shipDesign(v.ship) : null;
+      if (v3) { npcMesh.push({ id: v.ship.id, design: d, style, x: w.x, y: w.y, h: hh, heading: h }); npcDrawn.push({ x: s.x, y: s.y, v }); continue; }
+      ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(h);
       if (d && typeof drawShipBody === 'function') drawShipBody(ctx, d, L, style);
       else { ctx.fillStyle = style.fill; ctx.beginPath(); ctx.moveTo(L, 0); ctx.lineTo(-L * 0.7, -L * 0.6); ctx.lineTo(-L * 0.7, L * 0.6); ctx.fill(); }
       ctx.restore();
@@ -2063,18 +2240,18 @@
     ctx.save();
     for (const { b, col } of list) {
       const host = b.moonOf != null ? sys.planets[b.moonOf] : null;
-      if (host && !moonsVisible(host) && (b.ma - host.r) * cam.zoom < 6) continue;
+      if (host && !moonsVisible(host) && (b.ma - host.r) * kBody(host) < 6) continue;
       const bp = planetPos(b, simT), s = toScreen(bp.x, bp.y);
       const moonR = host && host.moons && host.moons.length ? Math.max(...host.moons.map(m => planetScreenR(m))) : planetScreenR(b);
       const R = Math.max(9, moonR * 1.6, host ? planetScreenR(host) * 0.3 : 0);
       if (s.x < -R - 40 || s.y < -R - 40 || s.x > cam.W + R + 40 || s.y > cam.H + R + 40) continue;
       if (b.starOrbit) {                                     // дальняя орбита — тонкая окружность у края системы
         ctx.strokeStyle = 'rgba(170,150,230,0.10)'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.arc(c.x, c.y, b.a * cam.zoom, 0, Math.PI * 2); ctx.stroke();
+        ringPath(0, 0, b.a, 0); ctx.stroke();
       } else if (host) {
-        const hp = toScreen(planetPos(host, simT).x, planetPos(host, simT).y);
+        const hp = planetPos(host, simT);
         ctx.strokeStyle = 'rgba(160,190,220,0.14)'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.arc(hp.x, hp.y, b.ma * cam.zoom, 0, Math.PI * 2); ctx.stroke();
+        ringPath(hp.x, hp.y, b.ma, 0); ctx.stroke();
       }
       const kinds = new Set(((col && col.buildings) || []).filter(x => !x.dead).map(x => x.kind));
       const glow = kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
@@ -2116,7 +2293,7 @@
         ctx.beginPath(); ctx.arc(s.x, s.y - R * 0.36 - 2, Math.max(1.2, R * 0.08), 0, Math.PI * 2); ctx.fill();
       }
       if (b === selected) { ctx.strokeStyle = '#7fb6ff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2.2 + 4, 0, Math.PI * 2); ctx.stroke(); }
-      if (b === selected || cam.zoom * (b.ma || b.a) > 40) {
+      if (b === selected || kBody(b) * (b.ma || b.a) > 40) {
         ctx.fillStyle = 'rgba(200,215,240,0.7)'; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
         ctx.fillText(b.name, s.x, s.y + R * 2.2 + 12);
       }
@@ -2262,7 +2439,7 @@
     }
     if (pHit) return { key: 'p' + pHit.index, name: pHit.name, at: () => planetPos(pHit, simT), r: () => planetScreenR(pHit),
       open: () => { selected = pHit; pt = null; renderPt(); renderCard(true); } };   // карточка: как лететь — кнопками в ней
-    const w = toWorld(sx, sy);
+    const w = toWorld(sx, sy, lineH());   // пустое место — на слое корабля
     // Точку внутри звезды выносим на границу запретной зоны.
     const wd = Math.hypot(w.x, w.y), ex = sys.star.excl * 1.6; // не зависать в сильной гравитации у звезды
     if (wd < ex) { w.x *= ex / (wd || 1); w.y *= ex / (wd || 1); if (!wd) w.x = ex; }
@@ -2290,7 +2467,7 @@
   function drawPick() {
     if (!pick) return;
     const w = pick.at(); if (!w) { pick = null; return; }
-    const s = toScreen(w.x, w.y), R = Math.max(12, (pick.r ? pick.r() : 0) + 8), L = Math.max(5, R * 0.45);
+    const s = toScreen(w.x, w.y, targetH(pick)), R = Math.max(12, (pick.r ? pick.r() : 0) + 8), L = Math.max(5, R * 0.45);
     const war = ship.state === 'manual';   // боевой режим: рамка — прицел, красная
     ctx.save(); ctx.strokeStyle = war ? 'rgba(255,110,95,0.95)' : 'rgba(160,210,255,0.95)'; ctx.lineWidth = 1.6; ctx.beginPath();
     for (const [dx, dy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
@@ -2382,7 +2559,12 @@
     cam.follow = on;
     $('b-follow').classList.toggle('on', on);
   }
-  $('b-follow').onclick = () => setFollow(!cam.follow);
+  // «Корабль» — всегда вид по умолчанию: 3D, камера сзади корабля, исходные наклон и расстояние (без WebGL — слежение на карте).
+  $('b-follow').onclick = () => {
+    if (!S3) { setFollow(!cam.follow); return; }
+    if (!v3) { setView3(true); view3.base = ship.heading; view3.was = true; view3.dx = view3.dy = 0; cam.zoom = zoom3(); }
+    setFollow(true); homeView3();
+  };
   // «Газ»: удержание пальцем/мышью и клавиша W (по коду клавиши — работает и в русской раскладке).
   // «Газ» (W) и «Тормоз» (S): удержание пальцем/мышью или клавишей (по коду — и в русской раскладке).
   for (const [id, mode] of [['b-gas', 1], ['b-brake', -1]]) {
@@ -2421,7 +2603,7 @@
     gunPrefs().prio[gunMenu] = e.target.value; gunPrefsSave(); renderGunMenu();
   });   // индикатор режима — тот же переключатель, что R (на телефоне клавиши нет)
   $('b-grid').onclick = () => { showGrid = !showGrid; $('b-grid').classList.toggle('on', showGrid); $('h-scale').hidden = !showGrid; };
-  $('b-fit').onclick = () => { setFollow(false); fitCamera(); };
+  $('b-fit').onclick = () => { setView3(false); setFollow(false); fitCamera(); };
   $('b-galaxy').onclick = () => { location.href = World.galaxyUrl(); };
   $('minigal').onclick = () => { location.href = World.galaxyUrl(); };
   $('c-close').onclick = () => { selected = null; renderCard(true); };
@@ -2678,8 +2860,8 @@
     if (!list.length) { if (box) box.hidden = true; rescueKey = ''; return; }
     if (!box) {
       box = document.createElement('div'); box.id = 'rescue';
-      box.style.cssText = 'position:fixed;left:12px;bottom:64px;z-index:20;max-width:340px;padding:8px 10px;border-radius:8px;background:rgba(10,14,24,.9);border:1px solid rgba(255,255,255,.15);font-size:13px;line-height:1.4';
-      document.body.appendChild(box);
+      box.style.cssText = 'max-width:340px;padding:8px 10px;border-radius:8px;background:rgba(10,14,24,.9);border:1px solid rgba(255,255,255,.15);font-size:13px;line-height:1.4';
+      $('bot-l').prepend(box);
       box.addEventListener('click', e => {
         const b = e.target.closest('button[data-r]'); if (!b) return;
         const f = World.fleet().find(x => x.id === +b.dataset.id), me = World.active(), tb = typeof partsTable === 'function' ? partsTable() : null;
@@ -2713,9 +2895,9 @@
     const blink = 0.5 + 0.5 * Math.sin(performance.now() / 250);
     for (const f of fleetHere()) {
       const p = fleetPos(f); if (!p) continue;
-      const s = toScreen(p.x, p.y);
+      const s = toScreen(p.x, p.y, v3 ? Scene3D.shipHeight(shipDesign(f)) : 0);
       if (a.tow === f.id) {
-        const m = toScreen(ship.x, ship.y);
+        const m = meOnScreen();
         ctx.save(); ctx.strokeStyle = 'rgba(200,220,255,.6)'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(s.x + 14, s.y); ctx.stroke(); ctx.restore();
         continue;
       }
@@ -2734,7 +2916,8 @@
     updateShip(dt);
     rescueStep(dt);
     amPickStep(dt);
-    if (cam.follow) {
+    if (v3) stepView3(dt);
+    else if (cam.follow) {
       const k = Math.min(1, dt * 4);
       cam.x += (ship.x - cam.x) * k; cam.y += (ship.y - cam.y) * k;
     }
@@ -2759,6 +2942,7 @@
     fire: () => pick && fireAt(pick),   // огонь по выделенной цели (проверка выстрелов)
     est: (x, y, cap) => estimateFast({ x, y }, cap),   // прикидка полёта в точку (проверка облёта звезды)
     screenOf: i => { const p = planetPos(sysBody(sys, i), simT); return toScreen(p.x, p.y); },
+    v3: () => ({ on: v3, view: view3, S3, h: shipH(), me: meOnScreen() }),   // 3D-вид: камера, сцена, место корабля
     // __dbg().plan(i) — прикидка к планете i обоими режимами без вылета (время прокладки — eco.ms).
     plan: i => estimates(sysBody(sys, i)),
     fly: (i, mode) => orderFlyTo({ planet: sysBody(sys, i) }, mode),
@@ -2790,8 +2974,8 @@
     qs.delete('arrive');
     history.replaceState(null, '', location.pathname + '?' + qs); // перезагрузка не повторяет пролёт
     screenFade(1, 0); screenFade(0, 700);
-    setFollow(false);
-    cam.flyTo(() => ship, (Math.min(cam.W, cam.H) * 0.14) / ship.planet.orbitR, 2.2, () => setFollow(true));
+    if (!v3) setFollow(false);
+    if (!v3) cam.flyTo(() => ship, (Math.min(cam.W, cam.H) * 0.14) / ship.planet.orbitR, 2.2, () => setFollow(true));
   }
   // Межзвёздный перелёт: ?warp=ID[&dest=N] — разгон отсюда; ?jumpin=1 — выход из скачка здесь.
   {
@@ -2805,6 +2989,7 @@
   }
   // Вернулись с поверхности кнопкой «Взлёт» — корабль взлетает с планеты.
   if (new URLSearchParams(location.search).get('takeoff') && ship.state === 'landed') startTakeoff();
-  if (ship.state !== 'warpout' && !ship.jumpIn) setFollow(false); // при перелёте камера следит за кораблём
+  if (v3) { setView3(true); setFollow(true); placeCam3(); }
+  else if (ship.state !== 'warpout' && !ship.jumpIn) setFollow(false); // при перелёте камера следит за кораблём
   requestAnimationFrame(frame);
 })();

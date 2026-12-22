@@ -7,9 +7,11 @@
 <title>Уроборос · Галактика</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
-<body>
+<body class="map">
 <canvas id="view"></canvas>
 
+<!-- Панели карты — соседи по раскладке, а не подобранные отступы: при сужении окна раздвигают друг друга. -->
+<div id="top">
 <div id="hud" class="glass">
   <div>
     <div class="t"><span id="h-star"></span> <span id="h-seed"></span></div>
@@ -17,9 +19,7 @@
     <div class="s" id="h-gal"></div>
   </div>
 </div>
-
-<div id="gauges" class="glass"><div id="g-speed"></div><div id="g-fuel"></div></div>
-<div id="g-jump" class="glass" hidden><span></span><b></b></div>
+<div id="top-r">
 <div id="tools">
   <a class="btn" href="menu.html" title="Меню игры">Меню</a>
   <button id="b-ship" title="Перейти в систему корабля">Корабль</button>
@@ -28,6 +28,20 @@
   <button id="b-grid" class="on" title="Сетка зон и секторов">Сетка</button>
   <button id="b-newgal" title="Сгенерировать новую галактику">Новый мир</button>
 </div>
+<div id="gauges" class="glass"><div id="g-speed"></div><div id="g-fuel"></div></div>
+<div id="g-jump" class="glass" hidden><span></span><b></b></div>
+</div>
+</div>
+<div id="bot">
+<div id="bot-l">
+<div id="h-scale" class="glass"></div>
+</div>
+<div id="bot-c">
+<div id="hint">Щелчок по звезде — карточка и перелёт · по пустому месту — сектор · колесо/щипок — масштаб</div>
+</div>
+</div>
+
+
 
 <div id="card" class="glass" hidden>
   <div class="c-head">
@@ -47,9 +61,7 @@
   <div id="c-list" hidden></div>
 </div>
 
-<div id="h-scale" class="glass"></div>
 
-<div id="hint">Щелчок по звезде — карточка и перелёт · по пустому месту — сектор · колесо/щипок — масштаб</div>
 
 <script src="js/serve-guard.js"></script>
 <script src="js/esc-menu.js"></script>

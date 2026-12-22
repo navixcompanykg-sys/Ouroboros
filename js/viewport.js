@@ -11,7 +11,7 @@ function createViewport(cvs, opts) {
     const before = vp.toWorld(sx, sy);
     vp.zoom = Math.min(opts.maxZoom(), Math.max(opts.minZoom(), vp.zoom * factor));
     const after = vp.toWorld(sx, sy);
-    if (!vp.follow) { vp.x += before.x - after.x; vp.y += before.y - after.y; vp.clampPan(); }
+    if (!vp.follow && !(opts.zoomCenter && opts.zoomCenter())) { vp.x += before.x - after.x; vp.y += before.y - after.y; vp.clampPan(); }
   };
 
   // Плавный автозум к vp.zoomGoal — вызывать каждый кадр.
@@ -57,11 +57,15 @@ function createViewport(cvs, opts) {
     // должна пересчитываться, когда панель свернули или развернули (docs/Интерфейс.md §1).
     // Если CSS почему-то не задал канвасу размер, его clientWidth — это собственные 300×150,
     // и мерить их бессмысленно: берём окно.
+    // Свой прежний размер в стиле сначала снять: с ним клиентская ширина — это вчерашнее число, а не коробка,
+    // холст навсегда оставался бы первого размера, и картинка сплющивалась при сужении окна.
+    cvs.style.width = cvs.style.height = '';
     const w = cvs.clientWidth, h = cvs.clientHeight;
     vp.W = w > 310 ? w : window.innerWidth;
     vp.H = h > 160 ? h : window.innerHeight;
     cvs.width = Math.round(vp.W * vp.DPR); cvs.height = Math.round(vp.H * vp.DPR);
-    cvs.style.width = vp.W + 'px'; cvs.style.height = vp.H + 'px';
+    if (vp.W !== w) cvs.style.width = vp.W + 'px';
+    if (vp.H !== h) cvs.style.height = vp.H + 'px';
     if (opts.onResize) opts.onResize();
   }
   window.addEventListener('resize', resize);
@@ -86,7 +90,7 @@ function createViewport(cvs, opts) {
     if (pointers.size === 1) drag = { x: px(e), y: py(e), moved: false };
     else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
-      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) };
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), ang: Math.atan2(b.y - a.y, b.x - a.x) };
       drag = null;
     }
   });
@@ -99,16 +103,19 @@ function createViewport(cvs, opts) {
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       vp.zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, d / pinch.d);
       pinch.d = d;
+      // Поворот двумя пальцами — экрану, которому он нужен (камера 3D-вида системы).
+      const ang = Math.atan2(b.y - a.y, b.x - a.x), da = Math.atan2(Math.sin(ang - pinch.ang), Math.cos(ang - pinch.ang));
+      pinch.ang = ang; if (opts.onTwist) opts.onTwist(da);
     } else if (drag) {
       if (!drag.moved && Math.hypot(px(e) - drag.x, py(e) - drag.y) > 7) {
         drag.moved = true;
-        if (opts.onPanStart) opts.onPanStart();
+        if (opts.onPanStart) opts.onPanStart(e);
       }
       if (drag.moved) {
         const dx = px(e) - prev.x, dy = py(e) - prev.y;
         // Экран может взять перетаскивание на себя (глобус планеты ВРАЩАЕТСЯ, а не ездит):
         // opts.onDrag вернул true — камеру не двигаем.
-        if (!(opts.onDrag && opts.onDrag(dx, dy))) {
+        if (!(opts.onDrag && opts.onDrag(dx, dy, e))) {
           vp.x -= dx / vp.zoom;
           vp.y -= dy / vp.zoom;
           vp.clampPan();
@@ -119,7 +126,7 @@ function createViewport(cvs, opts) {
   const endPointer = e => {
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
-    if (drag && !drag.moved && e.type === 'pointerup') opts.onTap(px(e), py(e));
+    if (drag && !drag.moved && e.type === 'pointerup') opts.onTap(px(e), py(e), e);
     if (pointers.size < 2) pinch = null;
     drag = null;
   };
@@ -298,3 +305,21 @@ function drawShipBody(c, design, L, style) {
   c.lineWidth = st.line || 1.2;
   c.stroke();
 }
+
+// Высота панелей карты → переменные CSS (--tools, --under, --sheet): карточка и нижние строки встают по НАСТОЯЩЕМУ
+// размеру соседей, а не по подобранным отступам — текст в панелях переносится, и высота у них разная.
+function trackPanels() {
+  const $ = id => document.getElementById(id), st = document.documentElement.style, H = () => window.innerHeight;
+  const set = (k, v) => st.setProperty(k, Math.round(v) + 'px');
+  const upd = () => {
+    set('--tools', H() - $('tools').getBoundingClientRect().top);
+    set('--under', $('gauges').getBoundingClientRect().bottom);
+    const low = $('status') || $('h-scale'), r = low.getBoundingClientRect();
+    set('--sheet', H() - (r.height ? r.top : $('tools').getBoundingClientRect().top));
+  };
+  window.addEventListener('resize', upd);
+  const ro = new ResizeObserver(upd);
+  for (const id of ['hud', 'tools', 'gauges', 'status', 'h-scale']) if ($(id)) ro.observe($(id));
+  upd();
+}
+if (document.body.classList.contains('map')) trackPanels();
