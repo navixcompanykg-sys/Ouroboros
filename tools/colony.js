@@ -756,7 +756,7 @@ async function runShared(N) {
       const o = 'npc:' + x.col.star;
       x.col.owner = o; x.col.npc = true; x.col.npcHome = x.col.star;
       if (CHAIN.has(i)) x.col.needsChain = false;   // --nochain=0,3 — без цепочки нужд на этих ячейках (сравнение с прежним порядком)
-      for (const k in x.subs || {}) x.subs[k].owner = o;
+      for (const k in x.subs || {}) { x.subs[k].owner = o; x.subs[k].npc = true; x.subs[k].npcHome = x.col.star; }
       for (const s of x.fleet || []) s.owner = o;
     };
     S.gen = worldSlotGen(i, S);

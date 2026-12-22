@@ -121,6 +121,7 @@ const COL = {
   DOME_MEAL: { 1: { food: 8, water: 3 }, 2: { food: 3, water: 2 }, 3: { food: 1, water: 1 } },
   SHIP_FOOD_KEEP: 150,   // ДОПУЩЕНИЕ: пищи сверх запаса куполов — на жизнеобеспечение корабля (~его полный блок)
   FARM_STATION_KEEP: 0.3, // ферма станции не трогает резерв сырья пищи в 30 % склада станции — производству и на продажу (ДОПУЩЕНИЕ, 2026-12-14)
+  IDLE_NORM: 0.2,        // норма безработных — доля жителей (слово пользователя 2026-12-19); люди сверх неё — вахтам, добыче, производству
   FARM_WASTE_ROOM: 0.05, // ферма переводит сырьё без брони в пищу, когда склад полон или места меньше 5 % (ДОПУЩЕНИЕ, 2026-12-14)
   FARM_OPS: 20,          // ферма 1 ур. — 20 компонентов пищи за такт (число пользователя 2026-12-06)
   // ВЫХОД ПИЩИ ИЗ БИОМАССЫ ПО УРОВНЮ ФЕРМЫ (числа пользователя 2026-12-09: «×2 на ферме 1 уровня, ×3 на
@@ -747,6 +748,11 @@ const Colony = (() => {
   // Ниже брони генератор не жжёт, а очередь склада давала сырья ровно на бронь: запас стоял на брони, зданиям недодавалось,
   // фермы не майнили (Цеми-662 d, Вемор-762 c, Шарпра-102 d на 80-х сутках). Постоянная тысяча сверху (GEN_KEEP) пробовалась —
   // отбирала водород у бедных колоний, смертей стало 2; запас по своему спросу у бедной колонии мал.
+  // ВАХТА БЕЗ СВОИХ КОРАБЛЕЙ (2026-12-19): ей не нужны ни топливо флоту (FLEET_FUEL), ни рабочий запас GEN_KEEP (он держит майнинг и
+  // рейсы), ни пища на новую вахту. С ними генератор посёлка перегонял в батареи каждый привезённый водород и воду, и 30 водорода
+  // на следующую шахту не набиралось никогда (эталон 2026-12-19b: 21 посёлок стоял на 3–4 зданиях с 5-х по 20-е сутки).
+  const noFleet = col => col.role === 'supply' && !col.station && !(col.fleet || []).length && !live(col).some(b => b.kind === 'port' || b.kind === 'mfarm');
+  const fleetFuel = col => noFleet(col) ? 0 : COL.FLEET_FUEL, genKeep = col => noFleet(col) ? 0 : COL.GEN_KEEP;
   const burnBuf = col => Math.ceil(((col.plan || {}).demand || 0) / COL.ENERGY_PER_COMP[1] * 36);
   function shipWantE(col) {
     const W = col.wantEnergy; if (!W) return {};
@@ -812,6 +818,14 @@ const Colony = (() => {
     const h2In = (col.minedNow || {}).hydrogen > 0 || Object.values(col.lines || {}).some(x => ((x.rate || {}).hydrogen || 0) > 0) || (col.stock.hydrogen || 0) >= H2_PLENTY;
     const lowE = h2In && (col.comp.energy1 || 0) < reserveComp(col, 'energy1');   // бронь колонии — та же цель, что e1Gap ниже   // та же цель, что e1Gap ниже: иначе запас застревал между двумя порогами
     let planLeft = P && P.make1 != null && !devE && !lowE ? Math.floor(P.acc) : Infinity;
+    // ВОДОРОД СНАЧАЛА НА БУРЫ (слово пользователя 2026-12-20): генератор работает раньше производства и забирал пул «буры и энергоносители»
+    // целиком — у 1544 все 6,8 тыс. водорода в сутки шли в батареи, половину их жёг майнинг, а 10 кораблей стояли без буров. Пока
+    // батарей хватает на содержание и сутки ¼ энергии зданий (upkeepKeep + burnBuf), сырьё недостающих буров генератор не трогает.
+    const drillHold = {}; { const mx = compMix('equip', 1) || {}, PE = ((col.queues || {}).pool || {}).energy || {};
+      if (L.some(b => b.kind === 'prod' && !b.off)) {
+        let nb = Math.max(0, reserveComp(col, 'equip1') - drillStock(col)) / (outOf('equip', 1) || 1);
+        for (const k in mx) if (k !== 'hydrogen') nb = Math.min(nb, Math.floor((PE[k] || 0) / mx[k]));   // другого сырья рецепта нет — водород держать незачем
+        if (nb >= 1) for (const k in mx) drillHold[k] = nb * mx[k]; } }
     for (const g of gens) {
       // 1. изготовление — до потолка запаса
       // ПОТОЛОК — РАБОЧИЙ ЗАПАС ПОВЕРХ БРОНИ (2026-12-11): майнинг-ферма майнит, только пока батарей не меньше
@@ -821,7 +835,13 @@ const Colony = (() => {
       // уровням закрывался углеводородами, и дейтерий ниже брони не доделывался: в базе d60 у Улсуряр-794 b было 197
       // дейтерия при брони 1 024 и 3 149 углеводородов — майнинг-фермы стояли, крипта 0.
       const e1Gap = reserveComp(col, 'energy1') - (col.comp.energy1 || 0);   // = содержание + FLEET_FUEL + burnBuf + resv(1): одна мера с бронью колонии
-      let n = Math.max(0, Math.min(COL.GEN_MAKE * g.lvl, Math.max(e1Gap, COL.GEN_KEEP + upkeepKeep(col, 'energy1') + COL.FLEET_FUEL - have()), planLeft));
+      let n = Math.max(0, Math.min(COL.GEN_MAKE * g.lvl, Math.max(e1Gap, genKeep(col) + upkeepKeep(col, 'energy1') + fleetFuel(col) - have()), planLeft));
+      // СЫРЬЁ, ОТЛОЖЕННОЕ ПОД НАБОР ДОЧЕРНЕЙ (devHeld), НЕ ЖЖЁМ, пока батарей не меньше ядра брони: набору нужно 60 водорода, а генератор
+      // сжигал каждый привезённый до нуля, и набор не собирался никогда (проверка 2026-12-19: 2396, 2526, 4769).
+      if (n > 0 && col.devRaw && (col.comp.energy1 || 0) >= reserveComp(col, 'energy1', { plans: false, subs: false })) {
+        const mx = compMix('energy', 1) || {}, o1 = outOf('energy', 1) || 1;
+        for (const k in mx) if (isRawKey(k) && mx[k] > 0 && devHeld(col, k) > 0) n = Math.min(n, Math.max(0, Math.floor(((col.stock[k] || 0) - devHeld(col, k)) / mx[k] * o1)));
+      }
       // СТАРШИЕ БАТАРЕИ — ТОЛЬКО ПО ЗАКАЗУ (col.wantEnergy[уровень], ставит рейс корабля), дальше —
       // дешёвые (2026-12-07, «нужно уметь балансировать»). Раньше генератор делал сначала старшие и
       // при запасе 1 000 превращал ВСЮ биомассу в углеводороды — а она нужна на буры и пищу.
@@ -830,7 +850,12 @@ const Colony = (() => {
       // суток (прогон 2026-12-07).
       const want = shipWantE(col);
       let m = COL.GEN_MAKE * g.lvl;
+      // СНАЧАЛА ДЕЙТЕРИЙ ЗДАНИЯМ (2026-12-21, 2975): заказ рейса и топливо маршрутов на углеводороды забирали весь водород пула (50 за такт),
+      // дейтерия было 186 при брони 1 170, майнинг стоял. Энергия колонии важнее рейса: старшие батареи — когда дейтерия хватает на
+      // содержание и запас сжигания (upkeepKeep + burnBuf, тот же порог, что у буров drillHold).
+      const e1Low = (col.comp.energy1 || 0) < upkeepKeep(col, 'energy1') + burnBuf(col);
       for (const t of [3, 2]) {
+        if (e1Low) break;
         const lim = Math.min(m, Math.max(0, Math.ceil((want[t] || 0) + lineFuelKeep(col, t) - (col.comp['energy' + t] || 0))));   // дробный остаток после заправки — тоже повод сделать штуку
         if (lim <= 0) continue;
         const got2 = craft(col, 'energy', t, poolBatches(col, 'energy', t, lim, 'energy'));
@@ -840,8 +865,12 @@ const Colony = (() => {
       // Батарея — обычный компонент: партия даёт outOf штук, ингредиент берётся из своего
       // хранилища. Генератор не производство: его предел — COL.GEN_MAKE, а не COL.PROD_RATE.
       // Бронь флоту (COL.FLEET_FUEL) — из пула содержания, раньше всех прочих батарей.
-      const fleetGap = Math.min(n, Math.max(0, Math.ceil(COL.FLEET_FUEL - (col.comp.energy1 || 0))));
+      const fleetGap = Math.min(n, Math.max(0, Math.ceil(fleetFuel(col) - (col.comp.energy1 || 0))));
       if (fleetGap > 0) { const g0 = craft(col, 'energy', 1, poolBatches(col, 'energy', 1, fleetGap, 'upkeep')); useBatches(col, 'energy', 1, g0, 'upkeep'); made += g0; n -= g0; }
+      if (n > 0 && (col.comp.energy1 || 0) >= upkeepKeep(col, 'energy1') + burnBuf(col)) {
+        const mx = compMix('energy', 1) || {}, PE = ((col.queues || {}).pool || {}).energy || {}, o1 = outOf('energy', 1) || 1;
+        for (const k in mx) if (drillHold[k] > 0) n = Math.min(n, Math.max(0, Math.floor(((PE[k] || 0) - drillHold[k]) / mx[k] * o1)));
+      }
       if (n > 0) { const got1 = craft(col, 'energy', 1, poolBatches(col, 'energy', 1, n, 'energy')); useBatches(col, 'energy', 1, got1, 'energy'); made += got1; n -= got1; planLeft -= got1; if (P && P.make1 != null) P.acc -= got1; }
       // 2. сжигание
       let burn = COL.GEN_BURN * g.lvl;
@@ -1046,6 +1075,13 @@ const Colony = (() => {
     const now = D.d === d ? D.now : {}, prev = D.d === d ? D.prev : D.d === d - 1 ? D.now : {};
     return ((now[k] || 0) + (prev[k] || 0)) > 0;
   }
+
+  // ПРОДАЖА ВЫБРАСЫВАЕМОГО — ТОЛЬКО ПОКА СКЛАД ПОЛОН (2026-12-21, прогон 0→20 «буры и флот», 4086): dumping помнит выброс двое суток,
+  // и колония, раз выбросив 387 воды, двое суток отдавала весь запас сверх брони по TRADE.F_DUMP (0,7 за штуку) при складе, занятом на
+  // треть, а у брони покупала ту же воду по 41–48 — за 10 часов 230 тыс. крипты, на счету осталось 78. Даром отдаём только то, что
+  // пропадёт сейчас: выброс был и места меньше FARM_WASTE_ROOM (та же мерка «склад полон», что у фермы). Шахты и маршруты по-прежнему
+  // смотрят на dumping — для них важен сам факт выброса, а не цена.
+  const dumpSell = (col, k) => dumping(col, k) && roomLeft(col) < capacity(col) * COL.FARM_WASTE_ROOM;
 
   // Положить на склад, сколько влезет; вернуть, сколько легло.
   // СКЛАД ПОЛОН — ВЫБРАСЫВАЕТСЯ НЕНУЖНОЕ, то есть то, чего на складе НАВАЛОМ: место освобождает
@@ -1521,7 +1557,7 @@ const Colony = (() => {
         // реактор и аккумуляторы станции (always) вахты не держат — нечем платить: стоят сутки, вахту не трогаем
         // работали одни экипажи кораблей, а платить нечем — модуль стоит сутки (до следующего счёта), не ломается
         b.unpaid = col.t + COL.UPKEEP_EVERY; b.missed = 0;
-      } else if ((col.needsChain !== false) && !col.station && NEED_HOLD.includes(b.kind) && upkeepRank(b.kind) >= 2) {
+      } else if ((col.needsChain !== false) && !col.station && (NEED_HOLD.includes(b.kind) || (b.kind === 'mfarm' && mfarmNeeded(col, L))) && upkeepRank(b.kind) >= 2) {
         // ЦЕПОЧКА НУЖД (2026-12-16): веха без платы стоит до следующего счёта, а не сносится за долги — её содержание ниже нужды 3
         // (очередь «запасы»), и колония, закрыв нужды выше, заплатит. Снос вехи терял вложенное (Анзеол d: космодром за 147 struct1).
         b.unpaid = col.t + COL.UPKEEP_EVERY; b.missed = 0;
@@ -1669,6 +1705,22 @@ const Colony = (() => {
           useBatches(col, order.mat, order.tier, m, q);
           b.freeCap = Math.max(0, b.freeCap - m);
           made += m;
+        }
+        // НЕЗАНЯТАЯ МОЩНОСТЬ — СЛЕДУЮЩЕМУ ЗАКАЗУ (слово пользователя 2026-12-20): заказ буров, которому хватало водорода на 1–5 штук за такт,
+        // занимал всё производство — у пяти колоний загрузка 0…19 %, излишки сырья выбрасывались. После буров — ОДИН следующий заказ того же
+        // autoOrder; дальше — только из сырья, которое выбрасывают (saleOrder, dump). Несколько заказов на продажу за такт съедали
+        // осмирид, который копится на стройку (4791: 6 312 → 738, зданий 57 вместо 67). Станции заказ ставит npc.js — у них своё правило.
+        if (col.auto && !col.station && surf && prs.some(b => b.freeCap >= 1)) {
+          const done = new Set([order.mat + order.tier]), up0 = col.needProdUp;
+          const run = o => { done.add(o.mat + o.tier);
+            for (const b of prs) {
+              if (o.tier > b.lvl || !(b.freeCap >= 1)) continue;
+              const m = craft(col, o.mat, o.tier, poolBatches(col, o.mat, o.tier, b.freeCap, o.queue || 'build'));
+              useBatches(col, o.mat, o.tier, m, o.queue || 'build');
+              b.freeCap = Math.max(0, b.freeCap - m); made += m;
+            } };
+          if (order.drill) { const o = autoOrder(col, surf, done); if (o && o.kind === 'comp') run(o); col.needProdUp = up0 || col.needProdUp; }
+          for (let o; prs.some(b => b.freeCap >= 1) && (o = saleOrder(col, pr.lvl, null, done, true));) run(o);
         }
         col.made = made;
         col.prodLoad = (col.prodLoad || 0) + ((cap > 0 ? made / cap : 0) - (col.prodLoad || 0)) / PROD_LOAD_TICKS;
@@ -1971,7 +2023,9 @@ const Colony = (() => {
     // Провизия на новую вахту (+1) — излишек, который маршрут везёт на развитие планет маршрута.
     // + недостача ЖО кораблей с прошлой заправки (col.shipFood пишет Ship.recharge): корабль берёт пищу только сверх брони, и без
     // этой добавки ферма вставала ровно на броне — клипер станции стоял у фермы с пустым ЖО (SOS, прогон 2026-12-15, станция #7)
-    const keep1 = foodKeep1(col) + (col.shipFood || 0);   // одна мера с бронью колонии (foodRes1)   // и сутки пищи экипажам маршрутов   // и пища на заказ дочерней колонии
+    // ЗАКАЗЫ РАЗВИТИЯ (вахтам по заявкам, дочерней, новой вахте) — НЕ ОТСЮДА, а ниже, из свободного сверх брони: из пула содержания они
+    // выедали реголит зданий, и базу сносили за долги (проверка 2026-12-19, база 4791: 19 зданий → 2)
+    const keep1 = foodKeep1(col, { orders: false }) + (col.shipFood || 0);   // одна мера с бронью колонии (foodRes1)   // и сутки пищи экипажам маршрутов   // и пища на заказ дочерней колонии
     const stockT = () => (M[3] || 0) + (M[2] || 0) / COL.DOME_MEAL[2].food + Math.max(0, (M[1] || 0) - keep1) / COL.DOME_MEAL[1].food;
     // Сырьё — из пула очереди содержания (пища куполам — выживание, 2026-12-07).
     const PU = ((col.queues || {}).pool || {}).upkeep || null;
@@ -2008,7 +2062,13 @@ const Colony = (() => {
     // До этого ферма брала 1 сырьё + 1 воду на штуку — вчетверо-вшестеро дешевле рецепта.
     const R1 = foodMix(1), R2 = foodMix(2), R3 = foodMix(3);
     const has = (R, ok) => Object.keys(R.raw).every(k => ok(k, R.raw[k]));
-    const ok1 = (k, n) => k === 'water' ? water() >= n : avail(k) >= n;
+    // ПОСЁЛОК (вахта без купола и кораблей): пищу возит база — 1 место трюма вместо 10 (вода 6 + реголит 4 на штуку). Своя ферма, пока
+    // пищи жителям больше суток, не берёт сырьё содержания зданий и цели стройки: она выпивала привезённые 80 воды на шахту и воду
+    // содержания, шахту сносили за долги (проверка на эталоне 2026-12-19b).
+    const holdRaw = {};
+    if (!domes && noFleet(col)) { const G = goalSpec(col), D = dayUpkeep(col).raw; for (const k of Object.keys(R1.raw)) holdRaw[k] = (D[k] || 0) * COL.UPKEEP_RESERVE_DAYS + (((G || {}).raw || {})[k] || 0); }
+    const held = k => holdRaw[k] && (M[1] || 0) + (M[2] || 0) + (M[3] || 0) >= (col.pop || 0) * COL.DAY_TICKS ? holdRaw[k] : 0;
+    const ok1 = (k, n) => (S[k] || 0) - held(k) >= n && (k === 'water' ? water() >= n : avail(k) >= n);
     const ok2 = (k, n) => k === 'water' ? waterF() >= n : k === 'biomass' ? bioLeft >= n : availF(k) >= n;
     const can1R = () => has(R1, ok1), can2R = () => has(R2, ok2);
     const can3R = () => Object.keys(R3.comp).every(k => (M[+k.slice(-1)] || 0) - (k === 'food1' ? keep1 : 0) >= R3.comp[k]);
@@ -2030,7 +2090,7 @@ const Colony = (() => {
     // ПИЩА ДО БРОНИ (2026-12-18): ферма вставала на FOOD_KEEP тактах, а бронь колонии (foodRes1) — пища куполов на срок риска;
     // две мерки одного запаса, и бронь пищи не набиралась никогда. Добираем свободными сборками: сырьё — своя доля содержания
     // и пул торговли (как биомасса), питьё на срок риска не трогаем (drinkFull).
-    const foodAll = () => [1, 2, 3].reduce((a, l) => a + (M[l] || 0) * FV1(l), 0), foodGoal = foodRes1(col) + (col.shipFood || 0);
+    const foodAll = () => [1, 2, 3].reduce((a, l) => a + (M[l] || 0) * FV1(l), 0), foodGoal = foodRes1(col, { orders: false }) + (col.shipFood || 0);
     const okRes = (k, n) => (k !== 'water' || (S.water || 0) - drinkFull >= n) && (k === 'biomass' ? bioLeft >= n : availF(k) >= n);
     while (ops >= 1 && foodAll() < foodGoal) {
       const l = has(R2, okRes) ? 2 : has(R1, okRes) ? 1 : 0; if (!l) break;
@@ -2038,6 +2098,23 @@ const Colony = (() => {
       for (const k in R.raw) { S[k] -= R.raw[k]; useF(k, R.raw[k]); }
       if (l === 2) { bioLeft -= R.raw.biomass || 0; bio += R.raw.biomass || 0; }
       M[l] = (M[l] || 0) + y; rawOps++; sets += y / COL.DOME_MEAL[l].food; ops--; made++;
+    }
+    // ПИЩА НА РАЗВИТИЕ — ИЗ СВОБОДНОГО (слово пользователя 2026-12-19: «если копится вода, есть смысл растить производство пищи и растить
+    // число вахт»): заказы вахт, дочерней и новой вахты — только сырьё сверх брони колонии и цели стройки (rawFree).
+    if (ops >= 1 && !noFleet(col)) {
+      const goal2 = foodRes1(col) + (col.shipFood || 0), F = {};
+      if (foodAll() < goal2) {
+        for (const k of new Set(Object.keys(R1.raw).concat(Object.keys(R2.raw)))) F[k] = rawFree(col, k, { goal: true, orders: false }) - devHeld(col, k);   // без отложенного под набор дочерней
+        F.biomass = Math.min(F.biomass || 0, Math.max(0, bioLeft));
+        const okF = (k, n) => (F[k] || 0) >= n;
+        while (ops >= 1 && foodAll() < goal2) {
+          const l = has(R1, okF) ? 1 : has(R2, okF) ? 2 : 0; if (!l) break;      // вахтам и набору дочерней — пища 1 ур.
+          const R = l === 2 ? R2 : R1, y = yieldOf(l, take(true));
+          for (const k in R.raw) { S[k] -= R.raw[k]; F[k] -= R.raw[k]; useF(k, R.raw[k]); }
+          if (l === 2) bioLeft -= R.raw.biomass || 0;
+          M[l] = (M[l] || 0) + y; ops--; made++;
+        }
+      }
     }
     // ОТХОДЫ В ПИЩУ (решение пользователя 2026-12-14: «если ферма перерабатывает в пищу то, что иначе ушло бы в отходы, колония
     // и освобождает склад, и получает товар, который всегда нужен колониям и кораблям — хорошее решение»): склад полон (добыча
@@ -2051,7 +2128,7 @@ const Colony = (() => {
     // и прочие очереди ферма из отходов не трогает. На станции — то же плюс резерв ниже.
     const freeT = k => Math.min(S[k] || 0, PT ? (PT[k] || 0) : 0);
     const useT = (k, v) => { if (PT && PT[k] != null) PT[k] = Math.max(0, PT[k] - v); };
-    if (ops >= 1 && PT && (col.station || col.fullWarned || roomLeft(col) < capacity(col) * COL.FARM_WASTE_ROOM)) {
+    if (ops >= 1 && PT && (col.station || col.fullWarned || Object.keys(R1.raw).concat(Object.keys(R2.raw)).some(k => dumping(col, k)) || roomLeft(col) < capacity(col) * COL.FARM_WASTE_ROOM)) {
       // На станции — не всё (слово пользователя 2026-12-14: «ну всё-то прям не надо, что-то в резерве для продажи держать надо
       // хоть немного»): остаётся резерв FARM_STATION_KEEP склада станции, поделённый по рецепту (вода 6 из 10, реголит 4 из 10) —
       // производству и на продажу. Резерв от вместимости, а не от запаса: доля от запаса таяла бы каждый такт до нуля.
@@ -2060,9 +2137,16 @@ const Colony = (() => {
       // резерв станции — от СКЛАДА: пул торговли уже свободен от прочих очередей, вычитать резерв ещё и из пула значило не делать
       // ничего (станция #3, прогон соседей 2026-12-15: воды 15 тыс., реголита 7 тыс., пищи на продажу — ноль)
       const okW = (k, n) => Math.min(freeT(k), (k === 'water' ? (S.water || 0) - drinkFull : (S[k] || 0)) - (st0[k] || 0)) >= n;
-      while (ops >= 1 && has(R1, okW)) { const y = yieldOf(1, take(false)); for (const k in R1.raw) { S[k] -= R1.raw[k]; useT(k, R1.raw[k]); }
-        M[1] = (M[1] || 0) + y; ops--; made++; wasteOps++; }
-      col.farmWaste = (col.farmWaste || 0) + wasteOps * Object.values(R1.raw).reduce((a, v) => a + v, 0);   // сырья спасено от отходов
+      // Сперва пища 2 ур. (вода + биомасса, запас на улучшение производства — bioKeep — не трогаем): она сытнее, а реголита не просит,
+      // потом 1 ур. (вода + реголит). Станция — только 1 ур.: её биомасса — товар и сырьё заданий. В счёт биомассы ферм (bio → ledger)
+      // отходы не идут: это не нужда, под неё шахту не ставят.
+      const okB = (k, n) => k === 'biomass' ? freeT(k) - bioKeep(col) >= n : okW(k, n);
+      while (ops >= 1) {
+        const l = !col.station && has(R2, okB) ? 2 : has(R1, okW) ? 1 : 0; if (!l) break;
+        const R = l === 2 ? R2 : R1, y = yieldOf(l, take(false));
+        for (const k in R.raw) { S[k] -= R.raw[k]; useT(k, R.raw[k]); col.farmWaste = (col.farmWaste || 0) + R.raw[k]; }   // farmWaste — сырья спасено от отходов
+        M[l] = (M[l] || 0) + y; ops--; made++; wasteOps++;
+      }
     }
     col.farmBio = bio;   // для карточки и прогона: сколько биомассы ушло в пищу за такт
     col.farmBioAvg = (col.farmBioAvg == null ? bio : col.farmBioAvg) * (1 - 1 / COL.DAY_TICKS) + bio / COL.DAY_TICKS;   // среднее ~сутки — для баланса (ledger)
@@ -2314,7 +2398,7 @@ const Colony = (() => {
   }
   // Заказ производству: сперва планетарная единица, потом компоненты на майнинг-ферму и космодром.
   const SAVE_EVERY = 4;     // ДОПУЩЕНИЕ: каждый 4-й такт производства — на накопление
-  function autoOrder(col, surf) {
+  function autoOrder(col, surf, skip) {   // skip — Set ключей ('equip1'), уже исполненных в этом такте
     // ЗАКАЗЫ ПРОИЗВОДСТВУ ПО ОЧЕРЕДЯМ (2026-12-07): сверху вниз — компоненты на сутки содержания,
     // буры, компоненты в запас содержания, компоненты на цель стройки. У заказа — его очередь (queue):
     // сырьё производство берёт ТОЛЬКО из её пула. Нет заказа — производство стоит (сырьё не ест).
@@ -2328,7 +2412,7 @@ const Colony = (() => {
         // ПИЩУ ДЕЛАЕТ ФЕРМА, БАТАРЕИ — ГЕНЕРАТОР (2026-12-11): с содержанием маршрутов (lineUpkeep) в сутках
         // появились пища и батареи экипажей; заказ «пища в запас» вставал первым, сырья на него в пуле запасов
         // не было — и до компонентов космодрома очередь не доходила 30 суток ни у одной колонии.
-        if (m === 'food' || m === 'energy') continue;
+        if (m === 'food' || m === 'energy' || (skip && skip.has(k))) continue;
         // НЕВЫПОЛНИМЫЙ ЗАКАЗ НЕ ЗАНИМАЕТ ПРОИЗВОДСТВО (2026-12-12): Улсуряр-794 b держала заказ «оборудование 2 ур.» (нужен
         // родий, на складе 3), вычислители 1 ур. из криолёда и осмирида (их десятки тысяч) не делались, и в первый такт
         // 40-х суток производство, космодром и майнинг-ферму разобрали за долги. Нет сырья в пуле — следующий компонент.
@@ -2340,7 +2424,7 @@ const Colony = (() => {
     const o1 = pick(1, 'upkeep', (col.needsChain !== false) ? dayUpkeep(col, 1).comp : dayAll); if (o1) return o1;
     // Буры — до брони оборудования колонии (reserveComp: DRILL_KEEP + содержание), той же меры, что держит стройка.
     const drillKeep = reserveComp(col, 'equip1');
-    if (prodLvl >= 1 && drillStock(col) < drillKeep) return { kind: 'comp', mat: 'equip', tier: 1, queue: 'energy', drill: true, until: drillKeep };
+    if (prodLvl >= 1 && drillStock(col) < drillKeep && !(skip && skip.has('equip1'))) return { kind: 'comp', mat: 'equip', tier: 1, queue: 'energy', drill: true, until: drillKeep };
     // Ход накопления: каждый SAVE_EVERY-й такт производство работает на заказ станции (col.stationWant) из пула
     // накопления — иначе бронь, которая у колоний с улучшенными шахтами не наполняется никогда, забирала весь выпуск.
     if (saveOn(col) && col.stationWant && col.t % SAVE_EVERY === 0) {
@@ -2350,7 +2434,7 @@ const Colony = (() => {
         // и у колонии, чья бронь больше заказа, производство считало его выполненным — Пратэшар b ждала ускоритель
         // с 110 свободными конструктивными при нужде 1 822 (база d60).
         const need = ((col.stationSet || {})[k] ?? col.stationWant[k]);
-        if (!/\d$/.test(k) || t > prodLvl || spareOf(col, k) >= need) continue;
+        if (!/\d$/.test(k) || t > prodLvl || (skip && skip.has(k)) || spareOf(col, k) >= need) continue;
         if (poolBatches(col, m, t, outOf(m, t), 'save') > 0) return { kind: 'comp', mat: m, tier: t, queue: 'save', until: (C[k] || 0) + need - spareOf(col, k), save: true };
       }
     }
@@ -2360,7 +2444,7 @@ const Colony = (() => {
     // Оборудование 2 ур. на космодром (из родия, которого нет), и до конструктивных 2 ур. очередь не
     // доходила 20 суток при 274 тыс. осмирида на складе (прогон 2026-12-08).
     const orderOf = (m, t, depth, need) => {
-      if (t > prodLvl) return null;
+      if (t > prodLvl || (skip && skip.has(m + t))) return null;
       if (poolBatches(col, m, t, outOf(m, t), 'build') > 0 && batches(col, m, t, outOf(m, t)) > 0) return { kind: 'comp', mat: m, tier: t, queue: 'build', until: need };
       if (depth > 2) return null;
       const mix = compMix(m, t) || {};
@@ -2383,7 +2467,7 @@ const Colony = (() => {
       }
       const o = firstOf(lack.filter(k => !buyCheaper(col, k)).map(k => [k.replace(/\d$/, ''), +k.slice(-1), G.comp[k] + keepG(k)])); if (o) return o;   // дешевле купить — не делаем
     }
-    const os = saleOrder(col, prodLvl, G); if (os) return os;
+    const os = saleOrder(col, prodLvl, G, skip); if (os) return os;
     return { kind: 'idle' };
   }
   // НА ПРОДАЖУ — ТО ЖЕ, ЧТО НА СТРОЙКУ (слова пользователя 2026-12-18: «на продажу делается та же продукция, что на стройку, чтоб
@@ -2393,23 +2477,26 @@ const Colony = (() => {
   // стройки, затем содержания зданий, затем прочие строительные — того вида, которого сверх брони меньше всего (разные по очереди).
   // Пищу делает ферма, батареи — генератор: сюда не входят.
   const SALE_MATS = ['struct', 'compute', 'equip', 'weapon'];
-  function saleOrder(col, prodLvl, G) {
+  function saleOrder(col, prodLvl, G, skip, dumpOnly) {   // dumpOnly — только из сырья, которое выбрасывают (dumping)
     if (!(prodLvl >= 1)) return null;
     const pools = (col.queues || allocate(col)).pool || {}, T = pools.trade || {};
     const rawVol = Object.values(T).reduce((a, v) => a + (v || 0), 0);
     let compVol = 0;
     for (const k in col.comp || {}) if (/^[a-z]+\d$/.test(k) && !/^(food|energy)/.test(k)) compVol += compFree(col, k) * volOf(k);
-    if (!(rawVol > 0) || compVol >= TRADE.COMP_SHARE * (rawVol + compVol)) return null;
+    if (!(rawVol > 0)) return null;
+    const full = dumpOnly || compVol >= TRADE.COMP_SHARE * (rawVol + compVol);   // доля компонентов набрана — только из выбрасываемого: компонент занимает вдесятеро меньше места
     const cand = [];
-    const put = k => { const m = k.replace(/\d$/, ''), t = +k.slice(-1); if (!/^(food|energy)/.test(m) && t <= prodLvl && !cand.some(c => c[0] === m && c[1] === t)) cand.push([m, t]); };
+    const put = k => { const m = k.replace(/\d$/, ''), t = +k.slice(-1); if (!/^(food|energy)/.test(m) && t <= prodLvl && !(skip && skip.has(k)) && !cand.some(c => c[0] === m && c[1] === t)) cand.push([m, t]); };
     for (const k in (G && G.comp) || {}) put(k);
     const goalN = cand.length;
     for (const k in dayUpkeep(col).comp || {}) put(k);
     for (const m of SALE_MATS) for (let t = 1; t <= Math.min(3, prodLvl); t++) put(m + t);
-    const ok = cand.map((c, i) => ({ m: c[0], t: c[1], goal: i < goalN, free: compFree(col, c[0] + c[1]) * volOf(c[0] + c[1]) }))
-      .filter(c => poolBatches(col, c.m, c.t, outOf(c.m, c.t), 'trade') > 0 && !buyCheaper(col, c.m + c.t));   // на рынке дешевле своей цены — не продать
+    const ok = cand.map((c, i) => ({ m: c[0], t: c[1], goal: i < goalN, dump: Object.keys(compMix(c[0], c[1]) || {}).some(k => isRawKey(k) && dumping(col, k)), free: compFree(col, c[0] + c[1]) * volOf(c[0] + c[1]) }))
+      .filter(c => poolBatches(col, c.m, c.t, outOf(c.m, c.t), 'trade') > 0 && (c.dump || (!full && !buyCheaper(col, c.m + c.t))));   // на рынке дешевле своей цены — не продать
+    // ВЫБРАСЫВАЕМОЕ — В ДЕЛО ПЕРВЫМ (слово пользователя 2026-12-20: «всего-то нужно два компонента излишка, чтоб что-то получить, — всё лучше, чем
+    // выбросить»): сырьё идёт за борт (dumping) — компонент из него делаем, даже если на рынке он дешевле; сырьё всё равно из пула торговли.
     if (!ok.length) return null;
-    const goalOk = ok.filter(c => c.goal), pickC = (goalOk.length ? goalOk : ok).sort((a, b) => a.free - b.free)[0];
+    const dumpOk = ok.filter(c => c.dump), goalOk = ok.filter(c => c.goal), pickC = (dumpOk.length ? dumpOk : goalOk.length ? goalOk : ok).sort((a, b) => a.free - b.free)[0];
     return { kind: 'comp', mat: pickC.m, tier: pickC.t, queue: 'trade', sale: true, until: ((col.comp || {})[pickC.m + pickC.t] || 0) + outOf(pickC.m, pickC.t) };
   }
 
@@ -2511,6 +2598,15 @@ const Colony = (() => {
   // «Качество сырья» (ТЗ §8.5) в коде пока не заведено — верхняя очередь просто первой получает своё.
   const QUEUES = ['upkeep', 'energy', 'subs', 'reserve', 'build', 'trade'];
   const QUEUE_NAME = { upkeep: 'содержание', energy: 'буры и энергоносители', subs: 'субколонии', reserve: 'запас содержания', build: 'стройка', trade: 'торговля' };
+  // БУРЫ НЕ ИЗ ЧЕГО ДЕЛАТЬ — КУПИТЬ (слово пользователя 2026-12-20): сколько буров до брони не закрыть ни складом, ни сырьём своей очереди.
+  // Расход буров у вставшего флота — ноль, и биржа звала их «не нужно»: 40 кораблей стояли при 74 тыс. буров на бирже. Одна мера для
+  // заявки (prices) и задания банка (bankWants). Производства нет (снесено), а космодром стоит — сутки съёмов одного шахтёра (DRILL_KEEP).
+  const DRILL_BID = 1.5;   // «покупает до V × 1,5» (число пользователя 2026-12-18)
+  function drillLack(col) {
+    if (col.station || col.role === 'supply' || !col.npc) return 0;
+    const L = live(col), prod = L.some(b => b.kind === 'prod'); if (!prod && !L.some(b => b.kind === 'port')) return 0;
+    return Math.max(0, Math.ceil((prod ? reserveComp(col, 'equip1') : COL.DRILL_KEEP) - drillStock(col) - (prod ? poolBatches(col, 'equip', 1, 1e6, 'energy') * (outOf('equip', 1) || 1) : 0)));
+  }
   // Недостача компонента key (например 'equip1') в сырьё его рецепта; ингредиенты-компоненты прошлого
   // уровня в сырьё не раскрываются (ДОПУЩЕНИЕ: их делает то же производство своим заказом).
   function compToRaw(put, key, qty) {
@@ -2568,7 +2664,7 @@ const Colony = (() => {
   }
   function needDay(col) {
     const out = {}, put = (k, v) => { if (v > 0) out[k] = (out[k] || 0) + v; };
-    const D = dayUpkeep(col);
+    const D = dayUpkeep(col, null, true);   // без топлива маршрутов (dayUpkeep noFuel)
     for (const k in D.raw) put(k, D.raw[k]);
     for (const k in D.comp) { const have = (col.comp || {})[k] || 0; if (have < D.comp[k] * 2) compToRaw(put, k, D.comp[k]); }   // компоненты содержания — сырьём, пока запас их меньше двух суток
     return out;
@@ -2603,6 +2699,8 @@ const Colony = (() => {
     for (const k in U.comp) if ((U.comp[k] || 0) > (U0.comp[k] || 0) && +k.slice(-1) > pLvl && kind !== 'prod') return null;
     const D = dayUpkeep(col), need = Object.assign({}, D.raw), put = (k, v) => { if (v > 0) need[k] = (need[k] || 0) + v; };
     for (const k in D.comp) compToRaw(put, k, D.comp[k]);
+    // УЖЕ ЗАЛОЖЕННОЕ ТОЖЕ БУДЕТ ПЛАТИТЬ (2026-12-19): без него несколько построек подряд проходили проверку по одному и тому же потоку
+    for (const st of sites(col)) if (!st.upgrade && COL_BUILDING[st.kind]) { const V = upkeepOf(COL_BUILDING[st.kind], { lvl: 1 }); for (const k in V.raw) put(k, V.raw[k]); for (const k in V.comp) compToRaw(put, k, V.comp[k]); }
     const add = {}, putA = (k, v) => { if (v > 0) add[k] = (add[k] || 0) + v; };
     for (const k in U.raw) putA(k, U.raw[k] - (U0.raw[k] || 0));
     for (const k in U.comp) compToRaw(putA, k, U.comp[k] - (U0.comp[k] || 0));
@@ -2610,7 +2708,7 @@ const Colony = (() => {
     // СКЛАД — ТОЛЬКО ДЛЯ СТАРТА (решение пользователя 2026-12-11): новое производство и майнинг-ферма создают поток
     // (буры шахтёрам, крипта на жалованье), а без них потока нет — замкнутый круг. Им склад засчитывается как
     // поток на BOOT_DAYS суток вперёд. Улучшения и прочие здания — только из настоящего потока.
-    if (!of && BOOT_KINDS.has(kind)) for (const k in col.stock) sup[k] = (sup[k] || 0) + (col.stock[k] || 0) / BOOT_DAYS;
+    if (!of && BOOT_KINDS.has(kind)) { const C = (B.cost && B.cost.raw) || {}; for (const k in col.stock) sup[k] = (sup[k] || 0) + Math.max(0, (col.stock[k] || 0) - (C[k] || 0)) / BOOT_DAYS; }   // запас — за вычетом цены самой постройки
     return Object.keys(add).filter(k => (sup[k] || 0) < (need[k] || 0) + add[k]);
   }
   const BOOT_KINDS = new Set(['prod', 'mfarm', 'dome', 'mine_s', 'mine_c', 'mine_e', 'mine_b']);   // шахты и купола: склад — месяц подпитки, пока не тает (Нуильфе-131 b, 2026-12-11)
@@ -2696,7 +2794,12 @@ const Colony = (() => {
     return v;
   }
   // maxRank — только здания не ниже этой важности (upkeepRank): цепочка нужд делит содержание на нужду 3 и содержание вех
-  function dayUpkeep(col, maxRank) {
+  // noFuel — без топлива маршрутов (энергоносители lineUpkeep): ТОПЛИВО МАРШРУТА НЕ НУЖДА СЫРЬЯ ЕГО РЕЦЕПТА (2026-12-21, 2975): углеводороды
+  // двух межзвёздных маршрутов за биомассой и водой (≈ 5 тыс. в сутки) раскладывались по рецепту в очередь «содержание», вид роста и
+  // критичные нужды как 36 тыс. биомассы и 15,5 тыс. водорода в сутки при настоящем расходе 0,4 и 2,3 тыс. Колония видела «нехватку»
+  // биомассы и водорода, слала за ними те же маршруты (круг впятеро в убыток проходил как «критичный») и не делала дейтерий — майнинг
+  // стоял. Топливо маршрутов — в очереди «энергия» (queueNeeds), рядом с прочими батареями, а не нуждой, оправдывающей маршрут.
+  function dayUpkeep(col, maxRank, noFuel) {
     const raw = {}, comp = {};
     for (const b of live(col)) {
       if (maxRank != null && upkeepRank(b.kind) > maxRank) continue;
@@ -2705,7 +2808,7 @@ const Colony = (() => {
       for (const k in U.comp) comp[k] = (comp[k] || 0) + U.comp[k];
     }
     const LU = lineUpkeep(col);
-    for (const k in LU) comp[k] = (comp[k] || 0) + LU[k];
+    for (const k in LU) if (!(noFuel && /^energy/.test(k))) comp[k] = (comp[k] || 0) + LU[k];
     return { raw, comp };
   }
   // Нужда каждой очереди по сырью (что она хочет держать на складе).
@@ -2822,6 +2925,10 @@ const Colony = (() => {
     // запасной корабль сразу получал свой маршрут (lineReplan), маршрутов становилось столько же, сколько кораблей, и
     // правило «добытчиков на один больше маршрутов» требовало следующего: Цеми-662 d строила баржу в сутки.
     const spare = (col.lineNeed || []).some(k => !covered.has(k)) || miners < lines ? 1 : 0;
+    // ПОСЕЛЕНЧЕСКАЯ БАРЖА (2026-12-19, слова пользователя: «часть шахт и производств надо выносить за пределы родной планеты, развивая
+    // автономные планеты», «задержка базы не страшна, если вложения в колонии обернутся со временем большим поступлением ресурсов») —
+    // место под дочернюю есть, а ни один свой корабль туда не долетит (daughterSpot → needShip). Одна на заказ.
+    if (col.colonialWant && col.t - col.colonialWant.t <= COL.DAY_TICKS * 2 && !n('colonial')) now.push({ role: 'colonial', why: 'дочерняя колония на ' + col.colonialWant.name + ': своим кораблям не хватает жизнеобеспечения' });
     // ПО КОРАБЛЮ НА ВАХТУ (слово пользователя 2026-12-18: «держать пропорцию вахт и кораблей — по кораблю на вахту, чтоб корабли
     // постоянно курсировали и были привязаны к вахте»): вахта без своего корабля маршрута (sref.line — живой корабль на маршруте)
     // — ещё добытчик; он её и возит (снабжение — supplyJob, маршрут — lineReplan).
@@ -2888,7 +2995,11 @@ const Colony = (() => {
     }
     // разобранный как лишний — RAZE_HOLD суток не строится снова (правило зданий)
     if (col.razed && col.t - (col.razed.miner ?? -Infinity) < RAZE_HOLD * COL.DAY_TICKS) for (let i = now.length - 1; i >= 0; i--) if (now[i].role === 'miner') now.splice(i, 1);
-    return { now, later, civil, miners, lines, afford, upkeep: cost, pay, count: { guard: n('guard'), defense: n('defense'), explorer: n('explorer'), miner: n('miner') } };
+    // вложение в дочернюю — не доходом дня, а запасом денег на месяц содержания (та же мера FLEET_DAYS)
+    const affordLong = gap <= 0 || (col.crypto || 0) >= gap * COL.DAY_TICKS * FLEET_DAYS;
+    // ФЛОТ НЕ ПО ДОХОДУ (слово пользователя 2026-12-20): нынешний флот дороже чистого дохода, а денег меньше чем на RISK.MONEY_SHORT суток расхода
+    const over = fleetNow - ((col.income || 0) - (col.wage || 0)), broke = over > 0 && (col.crypto || 0) < fleetNow * COL.DAY_TICKS * RISK.MONEY_SHORT;
+    return { now, later, civil, miners, lines, broke, debt: broke && (col.crypto || 0) < fleetNow * COL.DAY_TICKS / 24, topCost: shipUpkeep(Math.max(0, all - 1)) * COL.DAY_TICKS, afford, affordLong, upkeep: cost, pay, count: { guard: n('guard'), defense: n('defense'), explorer: n('explorer'), miner: n('miner') } };
   }
   // Корабль — цель стройки: компоненты собраны — космодром начинает сборку, иначе их заказывает
   // производство (autoOrder по goalSpec), а сырьё ложится в очередь стройки.
@@ -2921,10 +3032,14 @@ const Colony = (() => {
   // (сами корабли её и берут: заправка, паёк), goal — плюс сырьё и компоненты цели стройки (их нельзя продать и отдать).
   const FV1 = l => COL.DOME_MEAL[1].food / COL.DOME_MEAL[l].food;   // штука пищи l-го ур. — в штуках 1 ур.
   // Пища вахтам (по SUB.DAYS суток на вахту и на новую), дочерней колонии и экипажам маршрутов — бронь фермы (keep1).
+  const subFoodOf = col => Object.keys(col.subFood || {}).reduce((a, key) => a + ((col.subs || []).some(x => x.star + ':' + x.planet === key) ? Math.max(0, col.subFood[key] - COL.DAY_TICKS * SUB.DAYS) : 0), 0);
   function foodKeep1(col, o) {
     // core — только доля экипажей (цепочка нужд): пища вахтам и развитию — нужда «излишки», экипажам снабженцев — нужда «пища»
     if (o && o.core) return upkeepKeep(col, 'food1');
-    return upkeepKeep(col, 'food1') + ((col.subs || []).length + 1) * COL.DAY_TICKS * SUB.DAYS + (o && o.orders === false ? 0 : Math.max(col.daughterFood || 0, devWant(col, 'food1')));
+    // ДОЛЯ ВАХТ — ИМ ЖЕ: subs === false (grantAsk) её не бронирует, иначе база не отдавала вахте то, что для неё же и держит. Сверх неё —
+    // пища по заявкам, которые привёз корабль (col.subFood, routes.js): в посёлке живёт 3–4 человека, а держали на одного.
+    return upkeepKeep(col, 'food1') + (o && o.subs === false ? 0 : ((col.subs || []).length + (noFleet(col) ? 0 : 1)) * COL.DAY_TICKS * SUB.DAYS)
+      + (o && (o.orders === false || o.subs === false) ? 0 : Math.max(col.daughterFood || 0, devWant(col, 'food1')) + subFoodOf(col));
   }
   // Пища всех уровней — один запас в штуках 1 ур.: foodKeep1 + наборы куполов (и пища вахтовиков) на срок пищи.
   function foodRes1(col, o) {
@@ -2962,7 +3077,11 @@ const Colony = (() => {
     const fleet = o.fleet !== false, t = +String(k).slice(-1), m = String(k).replace(/\d$/, '');
     let v = upkeepKeep(col, k);
     if (m === 'energy') {
-      if (t === 1) v += (o.plans !== false ? burnBuf(col) : 0) + (fleet ? COL.FLEET_FUEL : 0);
+      // БЕЗ ДОЛИ КОРАБЛЕЙ — И БЕЗ ТОПЛИВА МАРШРУТОВ, КОТОРОЕ СИДИТ В СОДЕРЖАНИИ (lineUpkeep, 2026-12-19): fleet === false спрашивает сам
+      // корабль «сколько мне взять»; его же суточное топливо × срок запаса стояло в брони, и межзвёздный круг на 395 углеводородов не
+      // взлетал при 535 на складе — никогда (Улсуряр, поселенческая баржа).
+      if (!fleet) v = Math.max(0, v - (lineUpkeep(col)[k] || 0) * (1 + compKeepDays(col, k)));
+      if (t === 1) v += (o.plans !== false ? burnBuf(col) : 0) + (fleet ? fleetFuel(col) : 0);
       if (fleet && o.plans !== false) v += lineFuelKeep(col, t) + (shipWantE(col)[t] || 0);
       if (o.orders !== false && o.plans !== false) v += devWant(col, k) + ((col.stationWant || {})[k] || 0);
     } else if (k === 'equip1' && live(col).some(b => b.kind === 'prod')) v += COL.DRILL_KEEP;
@@ -2987,7 +3106,9 @@ const Colony = (() => {
   function reserveRaw(col, k, o) {
     o = o || {};
     const day = dayUpkeep(col), C = col.comp || {};
-    let v = ((day.raw[k] || 0) + (subUpkeep(col).raw[k] || 0)) * (1 + keepDays(col, k));   // + содержание субколоний сверх их добычи
+    // core — сутки содержания и питьё куполов: ниже этого база не отдаёт и содержание своих вахт (subLive, grantAsk)
+    if (o.core) return (day.raw[k] || 0) + (k === 'water' ? drinkNeed(col, mealsNow(col)) : 0);
+    let v = ((day.raw[k] || 0) + (o.subs === false ? 0 : subUpkeep(col).raw[k] || 0)) * (1 + keepDays(col, k));   // + содержание субколоний сверх их добычи
     if (k === 'water') v += drinkNeed(col, mealsNow(col));
     const put = (kk, q) => { if (kk === k) v += q; };
     for (const c of new Set(Object.keys(day.comp).concat(['energy1', 'energy2', 'energy3', 'equip1'])))
@@ -3065,7 +3186,7 @@ const Colony = (() => {
     const battOut = battEn + fuelLines + (U.comp.energy1 || 0) - (LU.energy1 || 0);
     const energy = { demand: enBld, mfarm: enMf, burnCap: burnCap * Y1, makeDay: makeCap * D, battOut,
       got: col.enGot || 0, need: col.enNeed || 0, gens: gens.length, made: (col.gen || {}).made || 0, burned: (col.gen || {}).burned || 0,
-      stock: (col.comp || {}).energy1 || 0, keep: upkeepKeep(col, 'energy1') + COL.FLEET_FUEL + lineFuelKeep(col, 1) };
+      stock: (col.comp || {}).energy1 || 0, keep: upkeepKeep(col, 'energy1') + fleetFuel(col) + lineFuelKeep(col, 1) };
     if (enBld + enMf > burnCap * Y1) flags.push('генераторы сжигают не больше ' + burnCap * Y1 + ' энергии за такт, спрос ' + Math.round(enBld + enMf));
     if (makeCap * D < battOut) flags.push('батарей делается не больше ' + makeCap * D + ' в сутки, расход ' + Math.round(battOut));
     if (energy.need > energy.got + 1e-6) flags.push('энергии недодано ' + Math.round(energy.need - energy.got) + ' за такт: сожжено ' + energy.burned + ' батарей при ' + gens.length + ' генераторах, запас ' + Math.round(energy.stock) + ' при брони ' + Math.round(energy.keep));
@@ -3338,7 +3459,7 @@ const Colony = (() => {
       // ВЫБРАСЫВАЕМОЕ — ПРОДАЁМ (2026-12-19): склад полон, и это сырьё колония сутки подряд отправляет за борт (dumping). Выброс берёт всё
       // сверх брони (makeRoom, rawFree) — биржа обязана мерить излишек той же меркой: иначе вода уходила в отходы и одновременно
       // числилась «убылью», её не продавали и просили купить ещё. Бронь (питьё, содержание, цель стройки) не трогаем.
-      const over = dumping(col, k) ? rawFree(col, k, { goal: true }) : 0;
+      const over = dumpSell(col, k) ? rawFree(col, k, { goal: true }) : 0;
       // НА РАЗВИТИЕ (слово пользователя 2026-12-13: «да, на развитие»): сырьё на набор дочерней колонии, которого не хватает
       // (col.devRaw, daughterStep), — тоже ожидание, его можно купить на свободные деньги
       const dv = (col.devRaw && col.t - (col.devRaw.t || 0) < COL.DAY_TICKS * 2) ? Math.max(0, (col.devRaw[k] || 0) - stock) : 0;
@@ -3351,7 +3472,9 @@ const Colony = (() => {
       // ЗАКАЗ — КАК ТОЛЬКО РАСХОД БОЛЬШЕ ДОХОДА (слово пользователя 2026-12-15: «нужно делать заказ, как только расход больше дохода»;
       // Зесурта c погибла без осмирида, имея 756 тыс. крипты, — заявка ждала, пока запаса не станет меньше 5 суток, а торговцу нужно
       // время найти продавца и долететь): недостача за UPKEEP_RESERVE_DAYS суток, и не меньше добора запаса до этого срока.
-      if (drain && !(gap > 0)) gap = Math.ceil(Math.max((g.out - (g.in || 0)) * COL.UPKEEP_RESERVE_DAYS, g.out * COL.UPKEEP_RESERVE_DAYS - stock));
+      // БОЛЬШАЯ ИЗ ДВУХ НЕДОСТАЧ (2026-12-21, 38: вода убывала на 16,5 тыс. в сутки, очереди дали недостачу 38 — и заявка была на 38 штук):
+      // недостача очередей склада и убыль за UPKEEP_RESERVE_DAYS суток — одна заявка на большую из них, а не на ту, что посчитана первой.
+      if (drain) gap = Math.max(gap, Math.ceil(Math.max((g.out - (g.in || 0)) * COL.UPKEEP_RESERVE_DAYS, g.out * COL.UPKEEP_RESERVE_DAYS - stock)));
       // ЗАДАНИЯ НА ЦЕЛИ (слово пользователя 2026-12-14: «колонии с деньгами должны постоянно иметь задания на привоз ресурсов,
       // которого им не хватает для их целей, включая субколонии»): недостача целей, которую колония ждала от своих шахт
       // (wait: стройка, улучшение, набор дочерней колонии — devRaw), при свободных деньгах — не «ускорение, если дешевле
@@ -3362,7 +3485,7 @@ const Colony = (() => {
       let goalQ = 0; if (rich && wait > 0) { goalQ = wait; gap += wait; wait = 0; }
       const act = gap > 0 ? 'buy' : wait > 0 ? 'speed' : spare > 0 && !drain && (over >= 1 || days > TRADE.SELL_K * H) ? 'sell' : 'hold';
       if (act === 'sell') V = base * surplusK(col, k, spare);   // продажа — от эталона, скидка по размеру излишка
-      if (act === 'sell' && dumping(col, k)) V = base * TRADE.F_DUMP;   // выбрасываем — почти даром (TRADE.F_DUMP)
+      if (act === 'sell' && dumpSell(col, k)) V = base * TRADE.F_DUMP;   // выбрасываем — почти даром (TRADE.F_DUMP)
       const mined = ((col.minedNow || {})[k] || 0) * COL.DAY_TICKS;
       out[k] = { base, stock, use: g.out, days, fStock, fNeed, queue, V, waitDays: act === 'speed' && mined > 0 ? wait / mined : 0,
         ask: V * (1 + TRADE.MARGIN), bid: V * (1 - TRADE.MARGIN), act, qty: act === 'sell' ? spare : act === 'buy' ? gap : act === 'speed' ? wait : 0, goalQ,
@@ -3374,7 +3497,8 @@ const Colony = (() => {
     // нужда ×2, пока запас ниже брони содержания (upkeepKeep); продаёт сверх большего из брони и SELL_DAYS суток расхода.
     // ВСЕ КОМПОНЕНТЫ ПРОДАЮТСЯ И ПОКУПАЮТСЯ (слово пользователя 2026-12-13): нерасходуемый тоже — продаётся сверх брони,
     // покупается на свободные деньги (open — остаток денег после заявок, его делит tradeQuote).
-    const CK = new Set(Object.keys(col.comp || {}).concat(Object.keys(G.comp || {}), Object.keys(planComp)));
+    const dLack = drillLack(col);
+    const CK = new Set(Object.keys(col.comp || {}).concat(Object.keys(G.comp || {}), Object.keys(planComp), dLack >= 1 ? ['equip1'] : []));
     // ПИЩА ВСЕХ УРОВНЕЙ — ОДИН ЗАПАС (решение пользователя 2026-12-13, «да, все четыре»): купол и вахта едят пищу любого
     // уровня, ферма считает запас так же (stockT в farmFood). Прежде пища 1 ур. мерилась своим расходом (в нём и сборка пищи
     // 3 ур.) без пищи 2–3 ур. — колонии «хотели» 14–61 тыс. штук по ≈ 2 200 и тут же продавали пищу 2 ур. Теперь запас и
@@ -3448,6 +3572,8 @@ const Colony = (() => {
       const fNeed = stock < keep ? 2 : 1; let V = base * fStock * fNeed;
       let want = use > 0 ? Math.max(0, use * Hc - stock) : 0, goalQ = 0;
       // компоненты цели и вехи — купить готовыми на свободные деньги (СПРОС ПОД ПЛАН, выше)
+      // буры: по цене рынка, иначе их никто не повезёт (торговец берёт лот биржи, только если здесь заметно дороже)
+      if (k === 'equip1' && dLack >= 1) { want = Math.max(want, dLack); const ask = marketAsk(col, k); V = Math.max(base, isFinite(ask) ? ask : 0) * DRILL_BID; }   // с наградой (от +20 %) проходит порог торговца TR.ARB сразу
       const pc = Math.max(0, (planComp[k] || 0) - stock) - want; if (rich && pc >= 1) { goalQ = pc; want += pc; }
       const spare = Math.max(0, stock - Math.max(keep, use * TRADE.SELL_K * Hc, planComp[k] || 0));
       const act = want > 0 ? 'buy' : spare > 0 ? 'sell' : 'hold';
@@ -3567,7 +3693,10 @@ const Colony = (() => {
   function setBankProbe(p) { BPROBE = p || null; }
   // СТАНЦИЯ ТОРГОВЦА — ТОЖЕ ЗАКАЗЧИК (слово пользователя 2026-12-18: «станциям вторым заданием давай нужды снабжения и развития, как у
   // колоний, а товары на биржу — это отдельное задание»): её нужды знает npc.js (BPROBE.stationWants), дальше — тот же bankStep.
-  const bankOn = col => col.station ? !!(BPROBE && BPROBE.stationAsks && BPROBE.stationAsks(col)) : !!col.npc && col.role !== 'supply' && col.role !== 'trader' && (col.pop || 0) > 0;
+  const bankOn = col => col.station ? !!(BPROBE && BPROBE.stationAsks && BPROBE.stationAsks(col)) : !!col.npc && (col.role !== 'supply' || selfStand(col)) && col.role !== 'trader' && (col.pop || 0) > 0;
+  // АВТОНОМНАЯ СУБКОЛОНИЯ (слово пользователя 2026-12-19: «как только какая-то колония вышла на автономию (есть купол), она должна тоже
+  // давать задания на развитие своё»): выросла и живёт под своим куполом
+  function selfStand(col) { return col.role === 'supply' && !col.station && !!col.grown && live(col).some(b => b.kind === 'dome'); }
   const bankBase = (col, k) => isRawKey(k) ? RESOURCE_VALUE[k] || 0 : (valueOfComp(k.slice(0, -1), +k.slice(-1)) || 0) * (1 + workK(col, +k.slice(-1)));
   // ЦЕНА — ПО СОСТОЯВШИМСЯ СДЕЛКАМ БИРЖИ (слово пользователя 2026-12-18: «исправляем цену по реальным сделкам; пока их нет — нет и
   // заданий»); усреднённая с базовой ценностью (мерка эталона цен колонии). Сделок по товару не было — 0: задания на него нет.
@@ -3581,7 +3710,10 @@ const Colony = (() => {
     if (col.station) { for (const x of BPROBE.stationWants(col) || []) put(x.k, Math.min(x.n, roomLeft(col) / Math.max(1e-9, volOf(x.k))), x.why, null, x.days); return out; }
     // СОДЕРЖАНИЕ — ПЕРВЫМ (слова пользователя 2026-12-18: «если чего-то не хватает на содержание, можно выставить потребность в этом
     // ресурсе заданием»): вся недостача брони, самое срочное (меньше суток запаса) впереди
-    for (const { k, d } of reserveLacks(col)) put(k, (isRawKey(k) ? reserveRaw(col, k) : k === 'food1' ? foodRes1(col) : reserveComp(col, k)) - resHave(col, k), UPKEEP_WHY, null, d);
+    for (const { k, d } of reserveLacks(col)) put(k, (isRawKey(k) ? reserveRaw(col, k) : k === 'food1' ? foodRes1(col, { orders: false }) : reserveComp(col, k)) - resHave(col, k), UPKEEP_WHY, null, d);
+    { const dl = drillLack(col); if (dl >= 1) { const dd = drillStock(col) / COL.DRILL_KEEP; put('equip1', dl, UPKEEP_WHY, null, dd);
+      const x = out.find(q => q.k === 'equip1'); if (x) x.days = Math.min(x.days ?? Infinity, dd);   // расход стоящего флота — ноль, а ждать буры нельзя
+      out.sort((a, b) => (a.days ?? Infinity) - (b.days ?? Infinity)); } }
     if (only === 'reserve') return out;
     const G = growthView(col), m = G && G.m;
     if (m) {
@@ -3686,7 +3818,7 @@ const Colony = (() => {
       // ЦЕНА НЕ НИЖЕ СЕБЕСТОИМОСТИ (ТЗ §8.10б «Логика брони и цены» п. 5, слово пользователя 2026-12-18: «проблема… в том, что они
       // продавались ниже себестоимости»): сырьё и сделанное колонией — не дешевле saleFloor с наценкой торговли. Исключение —
       // выбрасываемое (dumping): оно иначе пропадёт, отдаём почти даром (TRADE.F_DUMP).
-      if (!(isRawKey(k) && dumping(col, k))) ask = Math.max(ask, saleFloor(col, k) * (1 + TRADE.MARGIN));
+      if (!(isRawKey(k) && dumpSell(col, k))) ask = Math.max(ask, saleFloor(col, k) * (1 + TRADE.MARGIN));
       out.push({ key: k, V: p.V, bid: p.bid, ask, buyQty: Math.floor(buyQty), sellQty: Math.floor(sellQty), act: p.act, days: p.days, lot: !!p.lot, reward: p.reward || 0 });
     }
     // ЗАДАНИЯ БАНКА — строками биржи: везёт кто угодно, платит банк игры. У колонии — её задание (bankStep), место — всё свободное;
@@ -3999,7 +4131,7 @@ const Colony = (() => {
     if (!d || d.name !== name) return null;
     col.buildGoal = 'ship'; col.shipGoal = name;
     const cost = shipCost(null, d), C = col.comp = col.comp || {};
-    const keepOf = pick.role === 'miner' || pick.role === 'rescue' ? leanKeep : compKeep;
+    const keepOf = pick.role === 'miner' || pick.role === 'rescue' || pick.role === 'colonial' ? leanKeep : compKeep;
     if (!Object.keys(cost).every(k => (C[k] || 0) - keepOf(col, k) >= cost[k])) return null;
     for (const k in cost) C[k] -= cost[k];
     col.yard = { name, left: shipBuildTicks(d), role: pick.role };
@@ -4011,12 +4143,12 @@ const Colony = (() => {
     const Q = { upkeep: {}, energy: {}, subs: {}, reserve: {}, build: {} };
     const putQ = q => (k, v) => { if (v > 0) Q[q][k] = (Q[q][k] || 0) + v; };
     const C = col.comp || {};
-    const day = dayUpkeep(col);
+    const day = dayUpkeep(col, null, true);   // топливо маршрутов — в очереди «энергия» ниже (dayUpkeep noFuel)
     // ЦЕПОЧКА НУЖД (ТЗ §8.22, 2026-12-16; col.needsChain = false — прежний порядок): в очередь «содержание» — только выживание, шахты и производство (upkeepRank ≤ 1);
     // плата вех и прочих (космодром, наука, майнинг-ферма…) — в очередь «запасы», ниже батарей и буров. Иначе производство
     // переводило криолёд в конструктивные на содержание космодрома, а купол, генератор и производство платить было нечем
     // (Анзеол d, 12-е сутки: всё четверо — за долги).
-    const core = (col.needsChain !== false) ? dayUpkeep(col, 1) : day;
+    const core = (col.needsChain !== false) ? dayUpkeep(col, 1, true) : day;
     // 1. СОДЕРЖАНИЕ — сутки платы зданий (недостача компонентов — сырьём их рецепта) и пища куполам на
     //    сутки (выживание): набор 1 уровня — 8 пищи (вода 6 + реголит 4 за штуку) и 3 воды за такт.
     for (const k in core.raw) putQ('upkeep')(k, core.raw[k]);
@@ -4028,7 +4160,7 @@ const Colony = (() => {
     // ТОПЛИВО ФЛОТУ НА ПОДВОЗ — ТОЖЕ ВЫЖИВАНИЕ (2026-12-07): по баку дейтерия на корабль. Иначе на
     // бедной водой планете вода уходила на пищу, батареи не делались, корабли стояли без топлива и не
     // могли привезти ту же воду — колония гибла с полным складом водорода (прогон Ярзехо d).
-    compToRaw(putQ('upkeep'), 'energy1', COL.FLEET_FUEL - (C.energy1 || 0));
+    compToRaw(putQ('upkeep'), 'energy1', fleetFuel(col) - (C.energy1 || 0));
     const lived = mealsNow(col);
     if (lived) {
       const M = COL.DOME_MEAL[1], have = (C.food1 || 0) / M.food + (C.food2 || 0) / COL.DOME_MEAL[2].food + (C.food3 || 0) / COL.DOME_MEAL[3].food;
@@ -4060,8 +4192,9 @@ const Colony = (() => {
     // потолок, пул энергии пустел, и дейтерий на бронь не делался (Улсуряр-794 b, база d60: 3 149 углеводородов «под рейс»).
     const want = shipWantE(col);
     const bat = [1, 2, 3].reduce((a, t) => a + Math.max(0, (C['energy' + t] || 0) - (want[t] || 0)), 0);
-    for (const t of [3, 2]) if (want[t]) compToRaw(putQ('energy'), 'energy' + t, want[t] - (C['energy' + t] || 0));
-    compToRaw(putQ('energy'), 'energy1', Math.max(upkeepKeep(col, 'energy1') + COL.FLEET_FUEL + burnBuf(col) + lineFuelKeep(col, 1) + devWant(col, 'energy1') - Math.max(0, (C.energy1 || 0) - (want[1] || 0)), COL.GEN_KEEP + upkeepKeep(col, 'energy1') + COL.FLEET_FUEL - bat));   // бронь — дейтерием с запасом маршрутам (та же, что e1Gap в genStep), потолок — всеми   // тот же потолок, что у генератора (genStep)
+    // старшие батареи — заказ рейса и топливо маршрутов на сутки (lineFuelKeep, та же мера, что у генератора genStep)
+    for (const t of [3, 2]) { const v = (want[t] || 0) + lineFuelKeep(col, t); if (v > 0) compToRaw(putQ('energy'), 'energy' + t, v - (C['energy' + t] || 0)); }
+    compToRaw(putQ('energy'), 'energy1', Math.max(upkeepKeep(col, 'energy1') + fleetFuel(col) + burnBuf(col) + lineFuelKeep(col, 1) + devWant(col, 'energy1') - Math.max(0, (C.energy1 || 0) - (want[1] || 0)), genKeep(col) + upkeepKeep(col, 'energy1') + fleetFuel(col) - bat));   // бронь — дейтерием с запасом маршрутам (та же, что e1Gap в genStep), потолок — всеми   // тот же потолок, что у генератора (genStep)
     if (live(col).some(b => b.kind === 'prod')) compToRaw(putQ('energy'), 'equip1', reserveComp(col, 'equip1') - drillStock(col));   // буры до брони оборудования (та же мера, что autoOrder)
     // 3. СУБКОЛОНИИ (слово пользователя 2026-12-18: «третьей очередью брони»): содержание вахт и станций колонии сверх их добычи на
     //    срок запаса (subUpkeep — та же мера, что в брони reserveRaw/reserveComp); маршрут к ним — в очереди содержания (lineUpkeep).
@@ -4086,7 +4219,8 @@ const Colony = (() => {
     const tgAll = col.station && !live(col).some(b => b.kind === 'dome') ? {} : Object.assign({}, col.lineTarget || {}, col.critTarget || {});
     for (const key in tgAll) {
       const tg = tgAll[key];
-      if (!tg || !tg.mine || ((col.subs || []).some(x => (x.want || []).includes(key)) && !supplyShort(col, key))) continue;
+      if (!tg || !tg.mine || ((col.subs || []).some(x => (x.want || []).includes(key)) && !supplyShort(col, key)
+        && !(idleOver(col) >= 1 && !COL_MINES[col.buildGoal]))) continue;   // вахта ради занятости (subPlan) — но набор не отнимает сырьё у шахты дома
       // СВОЯ ШАХТА НА ЭТО СЫРЬЁ — ЦЕЛЬ СТРОЙКИ: набор вахты за ним не бронируем, сначала дом (2026-12-13: бронь набора вахты
       // за реголитом не давала собрать 1 000 реголита на шахту реголита дома — колонии первого посева стояли и гибли)
       if (col.buildGoal && COL_MINES[col.buildGoal] && (COL_MINES[col.buildGoal].keys || []).includes(key)) continue;
@@ -4140,7 +4274,7 @@ const Colony = (() => {
     let G = null; try { G = ledger(col, null); } catch (e) { G = null; }
     const L = live(col), prev = (col.resT || {}).prev;
     const grew = k => !!prev && resHave(col, k) > (prev[k] || 0);
-    const full = k => resHave(col, k) >= (isRawKey(k) ? reserveRaw(col, k) : k === 'food1' ? foodRes1(col) : reserveComp(col, k));
+    const full = k => resHave(col, k) >= (isRawKey(k) ? reserveRaw(col, k) : k === 'food1' ? foodRes1(col, { orders: false }) : reserveComp(col, k));
     const rawUp = k => ((G && G.raw[k]) || {}).net > 0 || grew(k);
     for (const r of RAW_ALL) if (!full(r.key) && !rawUp(r.key)) { out.push(r.key); if (first) return out; }
     const makes = k => k === 'energy1' ? !!G && G.energy.makeDay >= G.energy.battOut
@@ -4310,6 +4444,13 @@ const Colony = (() => {
       taken.add(h.q + ',' + h.r); kit.push({ kind, hex: h });
     }
     if (water && !has(water.kind)) kit.push({ kind: water.kind, hex: water.hex });
+    // РЕГОЛИТ — СВОЙ (2026-12-19): он и содержание, и половина рецепта пищи 1 ур. Дочь без шахты реголита съела привезённый запас за
+    // трое суток и вымерла (Цеми-662 c): ферма переводила реголит в пищу, на шахту его уже не оставалось.
+    if (!noDome && !has('mine_s')) {
+      const out = x => mineOutput(x, 'mine_s', 1).regolith || 0;
+      const h = surf.hexes.filter(x => out(x) > 0 && !taken.has(x.q + ',' + x.r) && !(water && water.hex === x) && hexCells(col, x) + COL_BUILDING.mine_s.cells <= cellsOf(x)).sort((a, b) => out(b) - out(a))[0];
+      if (h) { taken.add(h.q + ',' + h.r); kit.push({ kind: 'mine_s', hex: h }); }
+    }
     if (!has('dome') && !noDome) {
       const h = surf.hexes.filter(x => !SEA_HEX(x) && !taken.has(x.q + ',' + x.r) && hexCells(col, x) + COL_BUILDING.dome.cells <= cellsOf(x))[0];
       if (!h) return null;
@@ -4428,7 +4569,7 @@ const Colony = (() => {
   }
   function autoStep(col, surf, ship) {
     const was = IN_AUTO; IN_AUTO = true;
-    try { return autoStep0(col, surf, ship); } finally { IN_AUTO = was; }
+    try { return autoStep0(col, surf, ship); } finally { IN_AUTO = was; devLines(col); }
   }
   function autoStep0(col, surf, ship) {
     razeStep(col, surf);
@@ -4691,6 +4832,80 @@ const Colony = (() => {
     };
     const D = col.domes, prodB = L.find(b => b.kind === 'prod');
     let goal = null;
+    // СЫРЬЁ ЦЕЛИ (разбор — ступень 9а): одна функция на две ступени. Цель «корабль» занимает лестницу раньше 9а (ступень 3а-К), и
+    // нехватка его сырья не превращалась ни в шахту, ни в заказ маршрутам и вахтам (эталон 2026-12-19b: реголит ждали до 19 суток при
+    // 23 % безработных), — для корабля она зовётся до ступени флота, для зданий — на своём месте.
+    let goalRawDone = false;
+    const rawPause = () => col.t - (col.rawMineT ?? -Infinity) < BUILD_STALL;   // прошлая шахта не заложилась при собранном сырье — лестница свободна
+    // Сколько суток копить сырьё самой шахты: недостача сверх броней и очередей ÷ (приход − расход).
+    const rawWait = m => {
+      const U = m.upgradeOf ? upgradeSpec(COL_BUILDING[m.kind], m.upgradeOf.lvl + 1) : buildCost(COL_BUILDING[m.kind], 1);
+      let w = 0;
+      for (const k in (U && U.raw) || {}) {
+        const lack = U.raw[k] - Math.min(freeForBuild(col, k), rawFree(col, k)); if (lack <= 0) continue;
+        const g = ((LG && LG.raw) || {})[k] || { in: 0, out: 0 };
+        w = Math.max(w, g.in > g.out ? lack / (g.in - g.out) : Infinity);
+      }
+      return w;
+    };
+    // Выполнима ли: улучшение — если его содержание покроет поток и компоненты есть сейчас, иначе запасная новая шахта (alt). Без этого
+    // невыполнимое улучшение держало лестницу пустой целью (проверка на эталоне: 360, 4769, 5224).
+    const doable = m => {
+      if (!m || !m.upgradeOf) return m;
+      const b = m.upgradeOf, sh = upkeepShort(col, b.kind, b.lvl + 1, b);
+      return sh && !sh.length && !canUpgrade(col, b) ? m : m.alt || null;
+    };
+    const goalRaw = () => {
+      goalRawDone = true;
+      const Qb = col.queues || {}, needB = (Qb.need || {}).build || {}, poolB = (Qb.pool || {}).build || {};
+      const shortB = col.buildGoal ? Object.keys(needB).filter(k => isRawKey(k) && needB[k] - (poolB[k] || 0) >= 1) : [];
+      if (!shortB.length) col.buildShortT = null; else if (col.buildShortT == null) col.buildShortT = col.t;
+      const prevC = col.compNeed || [];
+      col.compNeed = [];
+      if (!goal && !col.site && shortB.length && col.t - col.buildShortT >= BUILD_STALL) {
+        const S = {}; for (const k of shortB) S[k] = needB[k] - (poolB[k] || 0);
+        // ШАХТ СТОЛЬКО, СКОЛЬКО НУЖНО И ПОТЯНЕТ СОДЕРЖАНИЕ (слово пользователя 2026-12-19: «нужно опираться на то, потянет ли содержание и
+        // насколько оно вырастет относительно запасов»): содержание проверяет upkeepShort (поток и запас против нужды с новой постройкой),
+        // а ещё одна шахта не нужна, когда чистый приход и так закроет недостачу за SHIP_CLOSE_DAYS.
+        const paced = rawPause() || shortB.every(k => { const g = ((LG && LG.raw) || {})[k] || { in: 0, out: 0 }; return S[k] <= Math.max(0, g.in - g.out) * SHIP_CLOSE_DAYS; });
+        const valS = shortB.reduce((a, k) => a + S[k] * RV(k), 0);
+        const gName = col.buildGoal === 'ship' ? 'корабль' : (COL_BUILDING[col.buildGoal] || { name: col.buildGoal }).name;
+        const why = 'сырьё на компоненты «' + gName + '»: ' + shortB.map(rawName).join(', ');
+        const m = paced ? null : doable(mineFor(shortB, why));
+        let mineDays = Infinity;
+        if (m) {
+          const b0 = m.upgradeOf, h = b0 ? hexAt(b0.q, b0.r) : m.hex, lvl = b0 ? b0.lvl : 0;
+          const o = h ? mineOutput(h, m.kind, lvl + 1) : {}, o0 = h && lvl ? mineOutput(h, m.kind, lvl) : {};
+          const per = shortB.reduce((a, k) => a + Math.max(0, (o[k] || 0) - (o0[k] || 0)) * RV(k), 0);
+          if (per > 0) mineDays = valS / (per * COL.DAY_TICKS);
+          // Шахте самой нужно сырьё: нет его в свободном — срок растёт на то время, за которое его наберёт приход сверх расхода
+          // (ledger). Прихода нет — шахту не поставить, везут корабли.
+          mineDays += rawWait(m);
+        }
+        const lineRate = k => Object.values(col.lines || {}).reduce((a, x) => a + ((x.rate || {})[k] || 0), 0);
+        const bestHex = k => Math.max(0, ...surf.hexes.map(h => Math.max(0, ...Object.keys(COL_MINES).map(kind => mineOutput(h, kind, 1)[k] || 0))));
+        const shipPer = shortB.reduce((a, k) => a + (lineRate(k) > 0 ? lineRate(k) / COL.DAY_TICKS : bestHex(k) * SHIP_SHARE) * RV(k), 0);
+        const shipDays = shipPer > 0 ? valS / (shipPer * COL.DAY_TICKS) : Infinity;
+        // Шахты нет (некуда или не на что) — остаются корабли (их срок тогда может быть неизвестен, но иного нет).
+        const ships = !isFinite(mineDays) || shipDays < mineDays;
+        const tag = 'шахта — ' + (isFinite(mineDays) ? mineDays.toFixed(1) + ' сут' : 'нет') + ', корабли — ' + (isFinite(shipDays) ? shipDays.toFixed(1) + ' сут' : '?');
+        if (ships) {
+          col.compNeed = shortB;
+          col.lineDay = col.lineDay || {};
+          for (const k of shortB) col.lineDay[k] = Math.max(col.lineDay[k] || 0, S[k] / SHIP_CLOSE_DAYS);
+          if (shortB.some(k => !String(col.compNote || '').split(',').includes(k))) { col.compNote = shortB.join(); note(col, 'Автостройка: ' + why + ' — везут корабли (' + tag + ')'); }
+        } else {
+          col.compNote = null;
+          goal = Object.assign({}, m, { why: m.why + ' (' + tag + ')' });
+          col.rawMine = { keys: shortB, why: goal.why, t: col.t };   // копит на шахту, пока не поставит: цель «корабль» её не перебивает
+        }
+      }
+      // Снятая просьба уходит из заказа маршрутам (иначе маршрут летал бы по ней вечно).
+      const keepL = new Set(col.compNeed);
+      col.lineNeed = (col.lineNeed || []).filter(k => keepL.has(k) || !prevC.includes(k));
+      for (const k of col.compNeed) if (!col.lineNeed.includes(k)) col.lineNeed.push(k);
+      
+    };
     // РЕАКТОР ВМЕСТО НОВОГО ГЕНЕРАТОРА И ВМЕСТО БАТАРЕЙ (2026-12-12): только если ВЫГОДЕН (`reactorPays`) и на него уже есть
     // компоненты сверх брони — ждать его нельзя, энергия нужна сейчас. Предела по числу нет.
     const tryReactor = why => {
@@ -4904,6 +5119,35 @@ const Colony = (() => {
     { const e1 = (col.comp || {}).energy1 || 0;
       if (col.e1Prev != null) { const d = (e1 - col.e1Prev) * COL.DAY_TICKS; col.e1Trend = col.e1Trend == null ? d : col.e1Trend + (d - col.e1Trend) / COL.DAY_TICKS; }
       col.e1Prev = e1; }
+    if (!goal && col.rawMine) {
+      const m = doable(mineFor(col.rawMine.keys, col.rawMine.why)), w = m ? rawWait(m) : Infinity;
+      if (w > 0) col.rawMine.t = col.t;
+      // сырьё есть, а шахта не закладывается BUILD_STALL тактов (содержание, токсичность) — отпускаем лестницу на BUILD_STALL
+      if (!isFinite(w)) col.rawMine = null;
+      else if (col.t - col.rawMine.t >= BUILD_STALL) { col.rawMine = null; col.rawMineT = col.t; }
+      else goal = Object.assign({}, m, { why: col.rawMine.why });
+    } else if (!goal && col.buildGoal === 'ship') goalRaw();
+    // 3а-Л. БЕЗРАБОТНЫЕ СВЕРХ НОРМЫ (idleOver): вахту ставит корабль маршрута (subPlan), её набор держит очередь
+    //     запасов, а из того, что свободно сверх него, — дома: шахта на сырьё, излишка которого меньше всей брони (водой, которой и так навалом, людей не занимаем), а шахту
+    //     ставить некуда и производство забито — ещё производство. Только из свободного сырья (rawWait = 0), сколько потянет содержание:
+    //     upkeepShort меряет поток и запас против нужды вместе с новой постройкой; токсичность и окупаемость — mineFor.
+    //     ЗА ПРЕДЕЛЫ ПЛАНЕТЫ — ПЕРВЫМ (слово пользователя 2026-12-19: «часть шахт и производств надо выносить за пределы родной планеты,
+    //     развивая автономные планеты, чтоб не упираться в экологию»): люди уходят посёлкам (subHands, routes.js), а пока копится набор
+    //     дочерней колонии (col.devRaw), дома ставится только шахта на его же сырьё.
+    if (!goal && prodB && !COL_MINES[col.buildGoal] && idleOver(col, surf) >= 1
+        && !rawPause() && !sites(col).some(st => COL_MINES[st.kind] || st.kind === 'prod')) {
+      const RB = reserveValue(col), Qn = col.queues || {}, nB = (Qn.need || {}).build || {}, pB = (Qn.pool || {}).build || {};
+      const lackB = Object.keys(nB).filter(k => isRawKey(k) && nB[k] - (pB[k] || 0) >= 1);   // сперва — чего ждёт цель стройки
+      const dr = devLack(col), other = dr.length ? dr : RAW_ALL.map(r => r.key).filter(k => rawFree(col, k) * RV(k) < RB);
+      const why = 'безработных ' + Math.round(freePop(col, surf)) + ' из ' + col.pop + ' — больше нормы';
+      // Занять людей — не нужда в сырье: отказ по токсичности (mineForNew) не должен оставлять заказа маршрутам.
+      const was = [col.growthNeed, col.lineNeed].map(a => a && a.slice()), noteT = col.toxOffNote;
+      let keys = lackB, m = null;
+      for (const ks of [lackB, other]) { if (!ks.length || m) continue; col.toxOffNote = ks.join(); m = doable(mineFor(ks, why)); if (m && (rawWait(m) > 0 || m.pay === Infinity)) m = null; keys = ks; }
+      [col.growthNeed, col.lineNeed] = was; col.toxOffNote = noteT;
+      if (m) { goal = m; col.rawMine = { keys, why: m.why, t: col.t }; }
+      else if (!dr.length && (col.prodLoad || 0) >= PROD_FULL) want('prod', why);
+    }
     if (!goal && have('port') && !col.yard) {
       const fp = fleetPlan(col);
       // РОСТ ФЛОТА БЕЗ ПОТОЛКА (слово пользователя 2026-12-11: «почему один добытчик? можно растить всё больше и
@@ -4917,6 +5161,8 @@ const Colony = (() => {
       // спасатель — первым (fleetPlan ставит его в начало): сравнение с шахтой ему не нужно, он не добывает. С бронью как у добытчика
       // (leanKeep) — иначе он держал бы очередь, пока не наберётся вся бронь компонентов.
       if (fp.afford && fp.now[0] && fp.now[0].role === 'rescue') return shipStep(col, fp.now[0]);
+      const settler = fp.now.find(x => x.role === 'colonial');
+      if (settler && fp.affordLong && col.powered !== false) return shipStep(col, settler);
       const pick = fp.now.find(x => x.role === 'miner')
         || (fp.afford && atWork ? { role: 'miner', why: 'рост флота: крипта позволяет, добытчиков ' + miners0.length + ', все при деле' } : null);
       if (pick) {
@@ -4940,7 +5186,7 @@ const Colony = (() => {
           + L.filter(b => b.kind === 'mfarm').reduce((a, b) => a + (COL.MFARM[b.lvl] || COL.MFARM[1]).en, 0)) / EPC * COL.DAY_TICKS
           + LL.reduce((a, x) => a + fuelOf(x), 0);
         const draining = makeDay < useDay + fuelDay;
-        const battOk = ((col.comp || {}).energy1 || 0) - (sc.energy1 || 0) >= upkeepKeep(col, 'energy1') + COL.FLEET_FUEL && !draining;
+        const battOk = ((col.comp || {}).energy1 || 0) - (sc.energy1 || 0) >= upkeepKeep(col, 'energy1') + fleetFuel(col) && !draining;
         // ВЫГОДА КОРАБЛЯ — ПО СЕБЕСТОИМОСТИ ПОЛНОГО ЦИКЛА: подвоз среднего маршрута в крипте (сырьё, которого на складе
         // вдоволь, — десятая часть цены: колонии оно не нужно) минус содержание криптой, расход маршрута и доля цены.
         const L0 = Object.values(col.lines || {});
@@ -5008,10 +5254,14 @@ const Colony = (() => {
       const yBest = f => Math.max(0, ...farms.map(b => COL.FARM_FOOD_YIELD[f][Math.min(3, b.lvl) - 1]));
       const R1 = foodMix(1), R2 = foodMix(2), y1 = yBest(1), y2 = yBest(2), meals = mealsNow(col) + 1;
       const per2 = COL.DOME_MEAL[2].food / Math.max(1, y2), per1 = COL.DOME_MEAL[1].food / Math.max(1, y1);   // сборок на набор
-      let water = (mined.water || 0) - meals * COL.DOME_MEAL[1].water;
+      // ПРОЧИЙ РАСХОД ТОЙ ЖЕ ВОДЫ И РЕГОЛИТА (2026-12-19): пища экипажам и субколониям, батареи, содержание. Без него Пратэшар d ставила восьмой
+      // купол на воду, которой хватало лишь куполам: 16 свободных жителей, пищи меньше брони, всё сырьё в ней — и ни одной стройки.
+      const other = k => { if (col.needsChain === false) return 0; let G0 = LG; if (!G0) try { G0 = ledger(col, surf); } catch (e) { G0 = null; } const r = G0 && G0.raw && G0.raw[k]; if (!r) return 0;
+        const w = r.why || {}; return Math.max(0, r.out - (w['пища куполам'] || 0) - (w['питьё'] || 0)) / COL.DAY_TICKS + subFoodOf(col) / (COL.DAY_TICKS * SUB.DAYS) * ((R1.raw[k] || 0) / Math.max(1, y1)); };
+      let water = (mined.water || 0) - other('water') - meals * COL.DOME_MEAL[1].water;
       const sets2 = y2 ? Math.min((mined.biomass || 0) / ((R2.raw.biomass || 1) * per2), Math.max(0, water) / ((R2.raw.water || 1) * per2)) : 0;
       water -= sets2 * (R2.raw.water || 0) * per2;
-      const sets1 = y1 ? Math.max(0, Math.min((mined.regolith || 0) / ((R1.raw.regolith || 1) * per1), water / ((R1.raw.water || 1) * per1))) : 0;
+      const sets1 = y1 ? Math.max(0, Math.min(Math.max(0, (mined.regolith || 0) - other('regolith')) / ((R1.raw.regolith || 1) * per1), water / ((R1.raw.water || 1) * per1))) : 0;
       const feedOk = sets2 + sets1 >= meals;
       // МОЖНО ЛИ ЕЩЁ КУПОЛ (для вахт, subPlan): сытый купол растёт, своя добыча кормит ещё один, есть гекс.
       { const h0 = autoHex(col, surf, 'dome'); col.domeCan = !!(D && D.grow1 > 0 && feedOk && h0 && !toxKills(hexCells(col, h0) > 0 ? COL_BUILDING.dome.cells : 0)); }
@@ -5022,8 +5272,11 @@ const Colony = (() => {
       // купола наперёд»): рост теперь от доли свободных мест (domeStep, GROW_K), и почти полные купола растут медленно.
       // Рабочих мест больше, чем жителей, — колония хочет роста: ставит купол, пока свободных мест меньше нехватки рабочих
       // плюс один купол. Пустой купол не ест, платит только содержание. Иначе — как прежде, когда купола полны.
-      const jobs = need.reduce((a, b) => a + crewOf(b), 0), lack = Math.max(0, jobs - (col.pop || 0));
-      const ahead = lack > 0 && domeCap(col) - (col.pop || 0) < lack + COL.DOME_CAP;
+      const jobs = need.reduce((a, b) => a + crewOf(b), 0), lack0 = Math.max(0, jobs - (col.pop || 0));
+      // СВОБОДНЫХ МЕНЬШЕ НОРМЫ (слова пользователя 2026-12-19: «держи норму безработицы в 20 процентов») — людей не хватает новым вахтам и
+      // зданиям: ждать, пока рабочих мест станет больше жителей, поздно. У 2975 купола стояли на 49 из 50, свободных ноль, и колония не росла.
+      const lack = Math.max(lack0, col.needsChain !== false ? Math.ceil((col.pop || 0) * COL.IDLE_NORM) - free : 0);
+      const ahead = lack > 0 && domeCap(col) - (col.pop || 0) < (lack0 > 0 ? Math.max(lack0 + COL.DOME_CAP, lack) : lack);
       if ((col.pop >= domeCap(col) || ahead) && D && D.grow1 > 0 && feedOk && (forSub || ahead || ((col.farmTight == null ? 1 : col.farmTight) < COL.FARM_TIGHT && free < COL.DOME_CAP))) {
         // Новый купол или улучшение младшего — что дешевле за те же 10 мест. Новому — цена постройки плюс
         // потеря биомассы от токсичности за PAYBACK_DAYS суток (купол — 1 секция: на пустом гексе даром).
@@ -5038,7 +5291,7 @@ const Colony = (() => {
         if (upCostV < newCost) goal = { kind: 'dome', hex: { q: d.q, r: d.r }, upgradeOf: d,
           why: 'жильё: улучшение купола (' + Math.round(upCostV) + ' крипты против ' + (isFinite(newCost) ? Math.round(newCost) : '—') + ' за новый)',
           alt: h ? { kind: 'dome', hex: h, why: 'жильё: купола полны, население растёт' } : null };
-        else if (h) goal = { kind: 'dome', hex: h, why: ahead ? 'жильё наперёд: рабочих мест больше жителей на ' + lack : 'жильё: купола полны, население растёт' };
+        else if (h) goal = { kind: 'dome', hex: h, why: ahead ? (lack0 > 0 ? 'жильё наперёд: рабочих мест больше жителей на ' + lack0 : 'жильё наперёд: свободных людей меньше нормы на ' + lack) : 'жильё: купола полны, население растёт' };
       }
     }
     // 4. сырьё на содержание
@@ -5198,51 +5451,7 @@ const Colony = (() => {
       //       добычи лучшего своего гекса (корабль снимает половину шахты и половину времени в пути).
       //     Что быстрее, то и делаем: шахта — цель стройки; корабли — ресурс в col.lineNeed (маршрут, а при
       //     нехватке подвоза план флота добавит добытчика, fleetPlan), мерка подвоза — недостача за SHIP_CLOSE_DAYS.
-      {
-        const Qb = col.queues || {}, needB = (Qb.need || {}).build || {}, poolB = (Qb.pool || {}).build || {};
-        const shortB = col.buildGoal ? Object.keys(needB).filter(k => isRawKey(k) && needB[k] - (poolB[k] || 0) >= 1) : [];
-        if (!shortB.length) col.buildShortT = null; else if (col.buildShortT == null) col.buildShortT = col.t;
-        const prevC = col.compNeed || [];
-        col.compNeed = [];
-        if (!goal && !col.site && shortB.length && col.t - col.buildShortT >= BUILD_STALL) {
-          const S = {}; for (const k of shortB) S[k] = needB[k] - (poolB[k] || 0);
-          const valS = shortB.reduce((a, k) => a + S[k] * RV(k), 0);
-          const gName = col.buildGoal === 'ship' ? 'корабль' : (COL_BUILDING[col.buildGoal] || { name: col.buildGoal }).name;
-          const why = 'сырьё на компоненты «' + gName + '»: ' + shortB.map(rawName).join(', ');
-          const m = mineFor(shortB, why);
-          let mineDays = Infinity;
-          if (m) {
-            const b0 = m.upgradeOf, h = b0 ? hexAt(b0.q, b0.r) : m.hex, lvl = b0 ? b0.lvl : 0;
-            const o = h ? mineOutput(h, m.kind, lvl + 1) : {}, o0 = h && lvl ? mineOutput(h, m.kind, lvl) : {};
-            const per = shortB.reduce((a, k) => a + Math.max(0, (o[k] || 0) - (o0[k] || 0)) * RV(k), 0);
-            if (per > 0) mineDays = valS / (per * COL.DAY_TICKS);
-            // Шахте самой нужно сырьё: нет его в свободном (пулы стройки и торговли) — сейчас её не поставить,
-            // сперва везут корабли (Цеми-662 d: шахта на реголит стоила реголит, а весь он лежал в запасе пищи).
-            const BC = b0 ? upgradeSpec(COL_BUILDING[m.kind], lvl + 1) : buildCost(COL_BUILDING[m.kind], 1);
-            if (BC && Object.keys(BC.raw || {}).some(k => freeForBuild(col, k) < BC.raw[k])) mineDays = Infinity;
-          }
-          const lineRate = k => Object.values(col.lines || {}).reduce((a, x) => a + ((x.rate || {})[k] || 0), 0);
-          const bestHex = k => Math.max(0, ...surf.hexes.map(h => Math.max(0, ...Object.keys(COL_MINES).map(kind => mineOutput(h, kind, 1)[k] || 0))));
-          const shipPer = shortB.reduce((a, k) => a + (lineRate(k) > 0 ? lineRate(k) / COL.DAY_TICKS : bestHex(k) * SHIP_SHARE) * RV(k), 0);
-          const shipDays = shipPer > 0 ? valS / (shipPer * COL.DAY_TICKS) : Infinity;
-          // Шахты нет (некуда или не на что) — остаются корабли (их срок тогда может быть неизвестен, но иного нет).
-          const ships = !isFinite(mineDays) || shipDays < mineDays;
-          const tag = 'шахта — ' + (isFinite(mineDays) ? mineDays.toFixed(1) + ' сут' : 'нет') + ', корабли — ' + (isFinite(shipDays) ? shipDays.toFixed(1) + ' сут' : '?');
-          if (ships) {
-            col.compNeed = shortB;
-            col.lineDay = col.lineDay || {};
-            for (const k of shortB) col.lineDay[k] = Math.max(col.lineDay[k] || 0, S[k] / SHIP_CLOSE_DAYS);
-            if (col.compNote !== shortB.join()) { col.compNote = shortB.join(); note(col, 'Автостройка: ' + why + ' — везут корабли (' + tag + ')'); }
-          } else {
-            col.compNote = null;
-            goal = Object.assign({}, m, { why: m.why + ' (' + tag + ')' });
-          }
-        }
-        // Снятая просьба уходит из заказа маршрутам (иначе маршрут летал бы по ней вечно).
-        const keepL = new Set(col.compNeed);
-        col.lineNeed = (col.lineNeed || []).filter(k => keepL.has(k) || !prevC.includes(k));
-        for (const k of col.compNeed) if (!col.lineNeed.includes(k)) col.lineNeed.push(k);
-      }
+      if (!goalRawDone) goalRaw();
       // 9б. ПРОИЗВОДСТВО ЗАБИТО — ВТОРОЕ ИЛИ УЛУЧШЕНИЕ ПЕРВОГО (решение пользователя 2026-12-10: «если
       //     производство заполнено полностью, есть смысл строить второе или повышать уровень первого»). Цель
       //     ждёт компонентов, а производства выпускают у предела (загрузка col.prodLoad ≥ PROD_FULL). Что
@@ -5319,7 +5528,7 @@ const Colony = (() => {
         const BATT_DAYS = 3;   // ДОПУЩЕНИЕ: запас сырья на батареи в сутках
         const mix = compMix('energy', 1) || {}, outN = (COMPONENTS.find(c => c.key === 'energy') || { out: [1] }).out[0] || 1;
         const burnDay = L.filter(b => b.kind === 'gen').reduce((a, b) => a + COL.GEN_BURN * b.lvl, 0) * COL.DAY_TICKS;
-        const low = ((col.comp || {}).energy1 || 0) < upkeepKeep(col, 'energy1') + COL.FLEET_FUEL;
+        const low = ((col.comp || {}).energy1 || 0) < upkeepKeep(col, 'energy1') + fleetFuel(col);
         const prev = col.battNeed || [];
         const keys = low ? Object.keys(mix).filter(k => RAW_ALL.some(r => r.key === k) && (col.stock[k] || 0) < mix[k] / outN * burnDay * Math.min(BATT_DAYS, keepDays(col, k))) : [];
         col.lineNeed = (col.lineNeed || []).filter(k => keys.includes(k) || !prev.includes(k) || (col.compNeed || []).includes(k));
@@ -5350,7 +5559,7 @@ const Colony = (() => {
             + L.filter(b => b.kind === 'mfarm').reduce((a, b) => a + (COL.MFARM[b.lvl] || COL.MFARM[1]).en, 0);
           const idle = (col.mfBurn || 0) < L.filter(b => b.kind === 'mfarm').reduce((a, b) => a + (COL.MFARM[b.lvl] || COL.MFARM[1]).en, 0);
           const why = 'крипта на корабль: ' + ROLE_DESIGN[fp.now[0].role];
-          const batt = ((col.comp || {}).energy1 || 0) >= upkeepKeep(col, 'energy1') + COL.FLEET_FUEL;   // та же бронь, что у майнинга
+          const batt = ((col.comp || {}).energy1 || 0) >= upkeepKeep(col, 'energy1') + fleetFuel(col);   // та же бронь, что у майнинга
           if (batt && (nominal < fp.upkeep * 1.5 || idle)) {
             // Генератор — только если упираемся в его мощность сжигания (genOut − used). Простой фермы (idle) теперь
             // бывает и от плана: батареи сверх брони копятся постепенно (planStep), и новый генератор не поможет —
@@ -5403,6 +5612,7 @@ const Colony = (() => {
       const b = goal.upgradeOf, err = canUpgrade(col, b);
       if (!err) {
         upgrade(col, b);
+        if (col.rawMine && COL_MINES[b.kind]) col.rawMine = null;
         note(col, 'Автостройка: улучшение «' + COL_BUILDING[b.kind].name + '» до ' + (b.lvl + 1) + ' уровня — ' + goal.why);
         return { kind: b.kind, hex: { q: b.q, r: b.r }, why: goal.why };
       }
@@ -5508,10 +5718,14 @@ const Colony = (() => {
     // Здание жизненного минимума берёт и из брони: выживание важнее запаса (Анзеол d: весь криолёд лежал в брони
     // содержания, ферма по плану не закладывалась, и колония погибла с 3 тыс. криольда на складе).
     // Необязательная стройка (не BUILD_LIVE) — ещё и сверх брони колонии: пул «торговля» питья и сырья батарей не держит.
-    const freeK = k => BUILD_LIVE.has(goal.kind) || goal.live ? (col.stock[k] || 0) + (ship && ship.cargo ? ship.cargo[k] || 0 : 0)
+    // ШАХТА БЕРЁТ ИЗ БРОНИ ТО, ЧТО САМА ДОБЫВАЕТ (2026-12-21, 38): наземной шахте, дающей водород, нужно 30 водорода, а весь приход забирала
+    // бронь батарей (очередь «энергия») — шахта не строилась 10 суток подряд, колония стояла на 44 зданиях. Своё сырьё шахта вернёт за часы.
+    const selfK = k => !!(COL_MINES[goal.kind] && goal.hex && (mineOutput(goal.hex, goal.kind, 1)[k] || 0) > 0);
+    const freeK = k => BUILD_LIVE.has(goal.kind) || goal.live || selfK(k) ? (col.stock[k] || 0) + (ship && ship.cargo ? ship.cargo[k] || 0 : 0)
       : Math.min(freeForBuild(col, k) + (vehaOpt(col, goal.kind, 1) ? vehaKept(col, k) : 0), rawFree(col, k, vehaOpt(col, goal.kind, 1)) + (ship && ship.cargo ? ship.cargo[k] || 0 : 0));
     if (!Object.keys(C).every(k => freeK(k) >= C[k])) return null;   // сырьё везут корабли (очередь стройки)
     if (build(col, goal.kind, goal.hex, false, ship || null, surf)) return null;
+    if (col.rawMine && COL_MINES[goal.kind]) col.rawMine = null;
     note(col, 'Автостройка: ' + COL_BUILDING[goal.kind].name + ' — ' + goal.why);
     if (goal.kind !== 'eco' && hexBusy(col, goal.hex) > 1) note(col, 'Автостройка: гекс ' + goal.hex.q + ', ' + goal.hex.r + ' уже занят — токсичность растёт');
     return goal;
@@ -5789,14 +6003,15 @@ const Colony = (() => {
   // ЗАКАЗ НА РАЗВИТИЕ (вахта, дочерняя колония): недостача компонентов, которую генератор и ферма делают сверх брони.
   // Живёт двое суток после последней неудачной проверки — не держит батареи вечно, если вахта больше не нужна.
   function devWant(col, k) { const D = col.devWant; return D && col.t - (D.t || 0) <= 2 * COL.DAY_TICKS ? (D[k] || 0) : 0; }
-  function spareOf(col, k) {
+  function spareOf(col, k, o) {
     const raw = RAW_ALL.some(r => r.key === k);
     const have = raw ? (col.stock[k] || 0) : ((col.comp || {})[k] || 0);
     // КОМПОНЕНТЫ — ЗА ВЫЧЕТОМ БРОНИ СОДЕРЖАНИЯ КОМПОНЕНТАМИ (2026-12-11): раньше вычиталось только сырьё, и для
     // компонента «лишним» был весь склад — вахта на Анзеол b увезла 2 000 батарей брони, генератор не успевал.
     // ИЗЛИШЕК — СВЕРХ БРОНИ КОЛОНИИ И ЦЕЛИ СТРОЙКИ (2026-12-14): раньше вычиталось только содержание зданий — воды в нём нет,
     // и вахте «излишком» шла вся вода, на которой живут купола; пища куполов тоже уходила.
-    return raw ? rawFree(col, k, { goal: true, orders: false }) : compFree(col, k, { goal: true, orders: false });
+    o = Object.assign({ goal: true, orders: false }, o);
+    return raw ? rawFree(col, k, o) : compFree(col, k, o);
   }
   // НАБОР СНАБЖЕНЦА — ВАХТОВАЯ ШАХТА (решение пользователя 2026-12-07): шахта на гексе нужного сырья
   // и один житель; купола, фермы и генератора нет — «таких шахт можно поставить много и дёшево
@@ -5838,6 +6053,12 @@ const Colony = (() => {
   // подвоза (subBuild), недостающее снабженец просит сам (subAsk). Причина отказа — в col.subWhy.
   // Подвоза мало: колония просит ресурс (lineNeed), а все маршруты везут меньше суток нужды (lineDay).
   // Тогда за ним можно ещё одну вахту и ещё один маршрут (Routes.lineShort — та же мерка).
+  // ЛЮДИ СВЕРХ НОРМЫ БЕЗРАБОТНЫХ (слово пользователя 2026-12-19: «держи норму безработицы в 20 процентов, в остальном нужно либо
+  // делать вахты, если ресурсы позволяют, либо растить добычу или производство на планете»). Вахта и станция живут без запаса людей.
+  function idleOver(col, surf) {
+    if (col.station || col.role === 'supply' || !(col.pop > 0)) return 0;
+    return Math.max(0, Math.floor(freePop(col, surf) - col.pop * COL.IDLE_NORM));
+  }
   function supplyShort(col, k) {
     if (!(col.lineNeed || []).includes(k)) return false;
     const rate = Object.values(col.lines || {}).reduce((a, x) => a + ((x.rate || {})[k] || 0), 0);
@@ -5853,7 +6074,8 @@ const Colony = (() => {
     // ниже (провизия на SUB.DAYS суток) и маршрут, который возит вахте пищу.
     if (!opts.key || !opts.target) return say('нет критического сырья или места под шахту');
     if (opts.target.surf && opts.target.surf.field) return say('в поле астероидов вахту не поставить');
-    if ((col.subs || []).some(x => (x.want || []).includes(opts.key)) && !supplyShort(col, opts.key)) return say('снабженец за этим сырьём уже есть, подвоза хватает');
+    // Безработных сверх нормы — вахта и при полном подвозе: людям нужно дело, а набор всё равно только из излишка (ниже).
+    if ((col.subs || []).some(x => (x.want || []).includes(opts.key)) && !supplyShort(col, opts.key) && !(idleOver(col, surf) >= 1)) return say('снабженец за этим сырьём уже есть, подвоза хватает');
     // Куда ставить — знаем по дальнему рейсу (хотя бы один был); КОГДА — решают излишки (ниже).
     if (!(opts.trips >= 1)) return say('за ' + opts.key + ' ещё не летали — не знаем, где ставить шахту');
     const kit = subKit(opts.key, opts.target.hex);
@@ -5960,7 +6182,15 @@ const Colony = (() => {
       : k === 'food1' ? [1, 2, 3].reduce((a, t) => a + ((sub.comp || {})['food' + t] || 0), 0) : ((sub.comp || {})[k] || 0);
     // growNeed — недостача сверх того, что уже лежит: в запрос — вместе с имеющимся (ниже вычитается).
     if (!sub.grown) for (const k in sub.growNeed || {}) need[k] = Math.max(need[k] || 0, sub.growNeed[k] + haveOf(k));
-    else { const G = goalSpec(sub); if (G) for (const k in G.raw) need[k] = (need[k] || 0) + G.raw[k]; }
+    else {
+      const G = goalSpec(sub); if (G) for (const k in G.raw) need[k] = (need[k] || 0) + G.raw[k];
+      if (!sub.station) {
+        // Содержание — настоящее (уровни зданий) и вместе с содержанием цели; пища — на всех живущих и на просимые руки.
+        const U0 = dayUpkeep(sub).raw, B = COL_BUILDING[sub.buildGoal], U1 = B ? upkeepOf(B, { lvl: 1 }).raw : {};
+        for (const k of new Set(Object.keys(U0).concat(Object.keys(U1)))) need[k] = Math.max(need[k] || 0, ((U0[k] || 0) + (U1[k] || 0)) * (days || SUB.DAYS) + (((G || {}).raw || {})[k] || 0));
+        if (isShift(sub)) need.food1 = Math.max(need.food1 || 0, ((sub.pop || 0) + subHands(sub)) * COL.FOOD_PER_POP * COL.DAY_TICKS * (days || SUB.DAYS));
+      }
+    }
     // ВАХТА С ГЕНЕРАТОРОМ ПРОСИТ СЫРЬЁ БАТАРЕЙ, А НЕ БАТАРЕИ (2026-12-15): батареи база отдаёт только сверх своей брони (их у неё
     // в обрез — давала 65 из 216), а водорода у той же базы свободно 28 тыс. — посёлки стояли без энергии. Недостача батарей
     // переводится в сырьё по рецепту (compCost — тот же, что у генератора), генератор вахты делает их сам.
@@ -5985,6 +6215,14 @@ const Colony = (() => {
   // Сколько рабочих мест вахты пустует (житель умер — шахта стоит, пока не привезут нового).
   const subCrew = sub => !sub || sub.role !== 'supply' ? 0
     : Math.max(0, live(sub).filter(b => COL_BUILDING[b.kind].work).length - (sub.pop || 0));
+  // РУКА НА СЛЕДУЮЩЕЕ ЗДАНИЕ ПОСЁЛКА (2026-12-19): жителей там ровно по рабочим местам, а новое рабочее здание без свободного жителя
+  // лестница не закладывает — база же слала людей только на пустые места уже стоящих. Круг: нет руки → нет здания → нет места → не шлют.
+  // Цель у посёлка одна — и рука на неё одна; база отдаёт только безработных сверх своей нормы (idleOver). Купол растит людей сам.
+  function subHands(sub) {
+    if (!sub || sub.role !== 'supply' || sub.station || !sub.grown || !isShift(sub) || sites(sub).length) return 0;
+    const B = COL_BUILDING[sub.buildGoal]; if (!B || !B.work || subCrew(sub) > 0) return 0;
+    return freePop(sub) >= 1 ? 0 : 1;
+  }
   // Свободные жители колонии — сверх рабочих мест её зданий (тот же crewPlan, что в subPlan).
   function freePop(col, surf) {
     const need = live(col).filter(b => works(b)).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
@@ -6029,16 +6267,75 @@ const Colony = (() => {
   }
   // РЕШЕНИЕ МЕТРОПОЛИИ: только из СВОЕГО излишка (сверх брони содержания), сколько влезет в трюм.
   function subGrant(base, sub, holdVol, days) { return grantAsk(base, subAsk(sub, days), holdVol); }
+  // ИЗЛИШЕК МЕТРОПОЛИИ — НА РАЗВИТИЕ АВТОНОМНОЙ КОЛОНИИ (слово пользователя 2026-12-19: «какую-то часть ресурса вне цикла снабжения нужно
+  // вывозить на развитие в колонии, если ресурсы не покупаются»; «чем должны заниматься колонии, делая запрос метрополии и выставляя
+  // задание, если они заимели купол»). Запрос — чего субколонии под куполом не хватает до следующей вехи (growthView: сырьё, компоненты
+  // — сырьём рецепта); метрополия даёт DEV_SHARE свободного сверх брони, своей цели стройки и набора новой дочерней.
+  const DEV_SHARE = 0.5;   // ДОПУЩЕНИЕ: половина излишка, другая — бирже и дому
+  function devAsk(sub) {
+    if (!selfStand(sub)) return {};
+    let G = null; try { G = growthView(sub); } catch (e) { G = null; }
+    const m = G && G.m, out = {}, put = (k, v) => { if (v > 0) out[k] = (out[k] || 0) + v; }; if (!m) return out;
+    for (const k in m.raw) put(k, m.raw[k]);
+    for (const k in m.comp) compToRaw(put, k, m.comp[k] - compFree(sub, k));
+    for (const k in out) { out[k] = Math.ceil(out[k] - rawFree(sub, k)); if (!(out[k] >= 1)) delete out[k]; }
+    return out;
+  }
+  function devGrant(base, ask, holdVol) {
+    const out = {};
+    let room = holdVol == null ? Infinity : holdVol;
+    for (const k of Object.keys(ask || {}).sort((a, b) => spareOf(base, b) - spareOf(base, a))) {
+      const q = Math.floor(Math.min(ask[k], Math.max(0, spareOf(base, k) - devHeld(base, k)) * DEV_SHARE, room / volOf(k)));
+      if (q >= 1) { out[k] = q; room -= q * volOf(k); }
+    }
+    return out;
+  }
   // По заявке вахты, которую привёз корабль (routes.js r.subReq), — тот же расчёт без чтения склада вахты.
-  function grantAsk(base, ask, holdVol) {
+  // СОДЕРЖАНИЕ СТОЯЩИХ ЗДАНИЙ ВАХТЫ — НЕ ИЗ ИЗЛИШКА (2026-12-19): у 2396 обе вахты потеряли по шахте за долг в 16 единиц воды при 3 000 воды на
+  // складе базы — та считала её своим запасом. Содержание вахт — третья очередь брони, выше запасов: live — недостача сырья на срок провизии
+  // по зданиям, которые уже стоят; её база отдаёт и из запаса, оставляя себе сутки содержания и питьё (reserveRaw core).
+  function subLive(sub, days) {
+    const U = dayUpkeep(sub).raw, own = sub.minedNow || {}, out = {};
+    for (const k in U) { const n = Math.ceil((U[k] - (own[k] || 0) * COL.DAY_TICKS) * (days || SUB.DAYS) - (sub.stock[k] || 0)); if (n >= 1) out[k] = n; }
+    return out;
+  }
+  // ЗАЯВКА СТАРЕЕТ (2026-12-19): корабль везёт заявку субколонии, снятую при отлёте, и стоит дома, пока просить нечего. У дочерней сразу
+  // после закладки склад полон — заявка выходила пустой, новую брать некому, и корабль стоял «склад полон», пока дочь вымирала. Вместе с
+  // заявкой корабль записывает расход сырья в сутки сверх своей добычи (ledger — тот же баланс колонии) и склад; дома считает, что
+  // там останется к сегодняшнему дню. По самой субколонии, как и прежде, с дома не смотрим.
+  function subRequest(sub, surf, days) {
+    const spend = {}, have = {}, raw = ledger(sub, surf).raw, U = dayUpkeep(sub).raw, own = sub.minedNow || {}, keep = {};
+    for (const k in raw) if (raw[k].net < 0) spend[k] = -raw[k].net;
+    for (const k in U) { const n = U[k] - (own[k] || 0) * COL.DAY_TICKS; if (n > 0) keep[k] = n; }
+    for (const k in Object.assign({}, spend, keep)) have[k] = sub.stock[k] || 0;
+    return { ask: subAsk(sub, days), live: subLive(sub), crew: subCrew(sub), hands: subHands(sub), dev: devAsk(sub), crewT: sub.crewT, vt: sub.t, days, spend, keep, have };
+  }
+  function subAged(q, t) {
+    const d = Math.max(0, (t - q.vt) / COL.DAY_TICKS); if (!(d > 0) || !q.spend) return q;
+    const ask = Object.assign({}, q.ask), live = Object.assign({}, q.live);
+    for (const k in q.spend) { const n = Math.ceil(Math.max((ask[k] || 0) > 0 ? ask[k] + q.spend[k] * d : 0, q.spend[k] * (q.days + d) - q.have[k])); if (n >= 1) ask[k] = n; }
+    for (const k in q.keep) { const n = Math.ceil(q.keep[k] * (SUB.DAYS + d) - q.have[k]); if (n >= 1) { live[k] = Math.max(live[k] || 0, n); ask[k] = Math.max(ask[k] || 0, n); } }
+    return Object.assign({}, q, { ask, live });
+  }
+  // Груз в пути — уже не просьба: заявка за вычетом увезённого (счёт склада субколонии — вместе с ним).
+  function subSent(q, gave, t) {
+    const a = subAged(q, t), ask = Object.assign({}, a.ask), dev = Object.assign({}, a.dev), live = Object.assign({}, a.live), have = Object.assign({}, q.have), d = Math.max(0, (t - q.vt) / COL.DAY_TICKS);
+    const G = Object.assign({}, gave); if (G.food2) { G.food1 = (G.food1 || 0) + G.food2; delete G.food2; }   // житель вахты ест пищу любого уровня
+    for (const k in G) for (const o of [ask, live, dev]) if (o[k] > 0) { o[k] -= G[k]; if (!(o[k] >= 1)) delete o[k]; }
+    for (const k in have) have[k] = have[k] - ((q.spend || {})[k] || (q.keep || {})[k] || 0) * d + (G[k] || 0);
+    return Object.assign({}, q, { ask, live, dev, have, vt: t });
+  }
+  function grantAsk(base, ask, holdVol, live) {
     const out = {};
     let room = holdVol == null ? Infinity : holdVol;
     for (const k of Object.keys(ask)) {
       // Пища — 1 уровня, не хватает — 2-го (3-й — целый набор купола, им вахту не кормим).
       const keys = k === 'food1' ? ['food1', 'food2'] : [k];
       let left = ask[k];
+      const must = live && live[k] > 0 ? Math.min(left, live[k], rawFree(base, k, { core: true }), room / volOf(k)) : 0;
+      if (must > 0) { out[k] = (out[k] || 0) + must; room -= must * volOf(k); left -= must; }
       for (const k2 of keys) {
-        const q = Math.min(left, spareOf(base, k2), room / volOf(k2));
+        const q = Math.min(left, spareOf(base, k2, { subs: false }) - (out[k2] || 0), room / volOf(k2));   // бронь для вахт — им и отдаётся
         if (q > 0) { out[k2] = (out[k2] || 0) + q; room -= q * volOf(k2); left -= q; }
       }
     }
@@ -6166,6 +6463,10 @@ const Colony = (() => {
   //   3) денег нет — отмена стройки, в которую вложено это сырьё (возврат целиком);
   //   4) нет и её — снос одного здания в час: ранга 2–3, потом ранга 1, который это сырьё НЕ добывает и не последний своего
   //      вида; самое дешёвое из закрывающих недостачу. Ранг 0 не сносится никогда.
+  // МАЙНИНГ КОРМИТ ФЛОТ (слово пользователя 2026-12-20): расход крипты больше дохода — майнинг-фермы, которые этот доход дают, не сносим
+  // (360: 19 ферм → 7, доход упал вдвое, флот остался). Простаивающие сверх дохода — можно.
+  const mfarmNeeded = (col, L) => (col.income || 0) - (col.wage || 0) < fleetCost(col)
+    && L.filter(b => !b.dead && b.kind === 'mfarm').length <= Math.ceil((col.income || 0) / (COL.MFARM[1].crypto || 1));
   function upkeepRescue(col, L, force) {
     const per = COL.DAY_TICKS / COL.UPKEEP_EVERY, need = { raw: {}, comp: {} };
     for (const b of L) if (upkeepRank(b.kind) <= 1) { const U = upkeepOf(COL_BUILDING[b.kind], b);
@@ -6198,7 +6499,8 @@ const Colony = (() => {
       const mines = b => kind === 'raw' && /^mine/.test(b.kind) && ((col.minedNow || {})[k] || 0) > 0;   // шахты не трогаем, пока k добывается
       // ЦЕПОЧКА НУЖД: вехи и производство держат закрытые нужды — снос ради содержания их не трогает (Анзеол d, Цеми-662 d
       // теряли космодром и потом стояли на цели «космодром»)
-      const ok = b => !b.dead && gain(b) > 0 && !sites(col).some(x => x.b === b) && !((col.needsChain !== false) && NEED_HOLD.includes(b.kind))
+      const mfKeep = mfarmNeeded(col, L);
+      const ok = b => !b.dead && gain(b) > 0 && !(mfKeep && b.kind === 'mfarm') && !sites(col).some(x => x.b === b) && !((col.needsChain !== false) && NEED_HOLD.includes(b.kind))
         && (upkeepRank(b.kind) >= 2 || (upkeepRank(b.kind) === 1 && !sole(b) && !mines(b)));
       const cand = L.filter(ok).sort((a, c) => (upkeepRank(a.kind) === 1) - (upkeepRank(c.kind) === 1)
         || (gain(c) >= gap) - (gain(a) >= gap) || ((gain(a) >= gap) ? worth(a) - worth(c) : gain(c) - gain(a)) || upkeepRank(c.kind) - upkeepRank(a.kind))[0];
@@ -6715,7 +7017,6 @@ const Colony = (() => {
   // свободные корабли базы (рейс снабжения, Routes.supplyJob: из излишка базы, subGrant). Дочь у чужой
   // звезды попадает в сеть (netStars) — между ними ходит груз, это и даёт смысл порталу.
   const DAUGHTER = {
-    MIN_FREE: 5,      // ДОПУЩЕНИЕ: столько безработных — колония «перенаселена», есть кого отправить
     PAX: 10,          // жителей на дочь — один купол (COL.DOME_CAP)
     STARS: 6,         // ДОПУЩЕНИЕ: ближайших звёзд, где ищем место, если в своей системе нет
     Q: 0.5,           // порог «купол здесь растёт» — тот же, что у вахты (growStep)
@@ -6741,17 +7042,44 @@ const Colony = (() => {
     const own = scan(col.star); if (own) return own;
     const near = g.stars.filter(st => st.id !== col.star).map(st => ({ id: st.id, d: starLy(col.star, st.id) }))
       .sort((a, b) => a.d - b.d).slice(0, DAUGHTER.STARS);
-    for (const x of near) { const b = scan(x.id); if (b) return b; }
+    // ДОВЕЗЁТ СВОЙ КОРАБЛЬ — ЗВЕЗДА ГОДИТСЯ; не довезёт ни один, но довезёт поселенческая баржа (ROLE_DESIGN.colonial) — её и строим (needShip)
+    const R = typeof Routes !== 'undefined' && Routes.planReach ? Routes.planReach : null, ghost = { id: -1, design: ROLE_DESIGN.colonial, star: col.star, planet: col.planet, landed: true, cargo: {}, pax: 0, fuel: 1 };
+    for (const x of near) { const b = scan(x.id); if (!b) continue;
+      const P = { daughter: true, star: b.star, index: b.planet, kit: b.kit, hands: kitHands(b.kit) };
+      if (!R || R(col, P, fleetOf(col))) return b;
+      if (R(col, P, [ghost])) return Object.assign(b, { needShip: true }); }
     return null;
+  }
+  // НАБОР ДОЧЕРНЕЙ — СВЕРХ ЯДРА БРОНИ (2026-12-19): содержание, питьё и пища куполов, топливо флота остаются; полную бронь (запас сжигания
+  // генератора, топливо маршрутов, запас пищи вахтам) колония не набирает никогда, и набор ждал 87 батарей при 1 200 на складе. Той же
+  // мерой живёт майнинг (plans: false); содержание вахт берётся отдельно — subLive. Мера одна на заказ и на погрузку (routes.js).
+  const spareKit = (col, k) => spareOf(col, k, { subs: false, plans: false });
+  // Людей — на рабочие места набора (остальных вырастит свой купол); больше PAX не везём.
+  const kitHands = kit => kit.reduce((a, it) => a + (COL_BUILDING[it.kind].work ? 1 : 0), 0);
+  // СЫРЬЁ НАБОРА ДОЧЕРНЕЙ — И МАРШРУТАМИ (2026-12-19): недостача (col.devRaw) ждала только излишка дома, а в посёлках той же колонии лежали
+  // десятки тысяч реголита: корабль берёт у вахты лишь то, что просит дом (lineNeed/lineDay), набора там не было.
+  const devHeld = (col, k) => col.devRaw && col.t - (col.devRaw.t || 0) <= COL.DAY_TICKS ? col.devRaw[k] || 0 : 0;
+  function devLack(col) { const D = col.devRaw; return D && col.t - (D.t || 0) <= COL.DAY_TICKS ? Object.keys(D).filter(k => k !== 't' && spareKit(col, k) < D[k]) : []; }
+  function devLines(col) {
+    if (col.station || col.role === 'supply' || (!col.devRaw && !col.devLine)) return;
+    const prev = col.devLine || [], keys = devLack(col), other = k => (col.compNeed || []).includes(k) || (col.growthNeed || []).includes(k);
+    col.devLine = keys;
+    col.lineNeed = (col.lineNeed || []).filter(k => keys.includes(k) || !prev.includes(k) || other(k));
+    for (const k of keys) { if (!col.lineNeed.includes(k)) col.lineNeed.push(k); (col.lineDay = col.lineDay || {})[k] = Math.max(col.lineDay[k] || 0, (col.devRaw[k] - spareKit(col, k)) / SHIP_CLOSE_DAYS); }
   }
   function daughterTake(plan) {
     const kinds = plan.kit.map(x => x.kind), M = COL.DOME_MEAL[1];
     const raw = kitCost(plan.kit.map(it => ({ kind: it.kind })));
-    for (const kind of kinds) { const U = upkeepOf(COL_BUILDING[kind], { lvl: 1 }).raw; for (const k in U) raw[k] = (raw[k] || 0) + U[k] * GROW_DAYS; }
+    for (const kind of kinds) { const U = upkeepOf(COL_BUILDING[kind], { lvl: 1 }).raw; for (const k in U) raw[k] = (raw[k] || 0) + U[k] * (GROW_DAYS - SUB.DAYS); }   // ещё SUB.DAYS суток — в subNeed ниже (было посчитано дважды)
     raw.water = (raw.water || 0) + M.water * COL.DAY_TICKS * GROW_DAYS;
     const prov = subNeed(kinds, SUB.DAYS);
     prov.food1 = (prov.food1 || 0) + M.food * COL.DAY_TICKS;      // сутки куполу: своя ферма в наборе, дальше кормит сама
     return [raw, prov];
+  }
+  // Отложить набор: сырьё — devRaw (devHeld), компоненты — заказ devWant.
+  function devHold(col, need) {
+    col.devRaw = { t: col.t };
+    for (const k in need) if (isRawKey(k)) col.devRaw[k] = Math.ceil(need[k]); else if (spareKit(col, k) < need[k]) col.devWant = Object.assign(col.devWant || {}, { [k]: Math.ceil(need[k]), t: col.t });
   }
   function daughterStep(col, surf) {
     if (!WREF || col.role === 'supply' || col.station || col.t % COL.DAY_TICKS !== 0) return;
@@ -6759,6 +7087,7 @@ const Colony = (() => {
     const P = (col.stationPlans || []).find(p => p.daughter);
     if (P) {                                    // заказ висит: никто не взял — снять, место в пропуск
       col.daughterFood = !P.loaded ? P.pax * COL.DAY_TICKS + COL.DOME_MEAL[1].food * COL.DAY_TICKS : 0;
+      if (!P.loaded) devHold(col, daughterTake(P).reduce((a, x) => addSet(a, x), {}));   // набор держим до погрузки: иначе его тратили, пока корабль заканчивал круг
       if (!P.loaded && col.t - P.t >= DAUGHTER.WAIT_DAYS * COL.DAY_TICKS) {
         (col.daughterSkip = col.daughterSkip || {})[P.star + ':' + P.index] = col.t;
         col.stationPlans = col.stationPlans.filter(p => p !== P);
@@ -6769,34 +7098,38 @@ const Colony = (() => {
     // Одна дочь растёт за раз: прежняя ещё не стала колонией — ждём.
     if ((col.subs || []).some(x => x.daughter && (() => { const c = WREF.colonyAt && WREF.colonyAt(x.star, x.planet); return c && !c.grown; })())) return;
     const free = freePop(col, surf);
-    if (free < DAUGHTER.MIN_FREE) { col.daughterWhy = 'безработных ' + free + ' из ' + DAUGHTER.MIN_FREE; return; }
-    const spot = daughterSpot(col);
-    if (!spot) { col.daughterWhy = 'нет пригодной планеты в своей системе и у ' + DAUGHTER.STARS + ' ближних звёзд'; return; }
+    if (!(free >= 1)) { col.daughterWhy = 'безработных нет'; return; }
+    const spot = daughterSpot(col); if (spot && spot.star !== col.star) col.settleT = col.t;   // место у чужой звезды есть — поселенческую баржу не разбираем (shipRenew)
+    col.colonialWant = null;   // баржу заказываем, когда набор собран (ниже): прежде её строили первой, она занимала стройку и стояла без груза
+    if (!spot) { col.daughterWhy = 'нет пригодной планеты в своей системе и у ' + DAUGHTER.STARS + ' ближних звёзд, куда долетит свой корабль'; return; }
+    if (free < kitHands(spot.kit)) { col.daughterWhy = 'безработных ' + free + ', набору нужно ' + kitHands(spot.kit); return; }
     const plan = { daughter: true, star: spot.star, index: spot.planet, name: spot.name, kit: spot.kit, keys: [],
-      pax: Math.min(free, DAUGHTER.PAX), t: col.t, Q: spot.Q };
+      pax: Math.min(free, DAUGHTER.PAX), hands: kitHands(spot.kit), t: col.t, Q: spot.Q };
     const need = daughterTake(plan).reduce((a, x) => addSet(a, x), {});
     // Пищи на закладку ферма держит мало (0,2 суток) — заказ ей: делать пищу 1 ур. впрок (farmFood, keep1).
-    col.daughterFood = spareOf(col, 'food1') < (need.food1 || 0) ? need.food1 : 0;
+    col.daughterFood = spareKit(col, 'food1') < (need.food1 || 0) ? need.food1 : 0;
     // ЦЕЛЬ СТРОЙКИ НЕ ЗАПИРАЕТ ДОЧЕРНЮЮ (2026-12-12): у растущей колонии цель есть всегда, и дочерняя не начиналась
     // никогда. Ждём, только если излишка не хватит на обе — цель стройки и набор дочерней.
     // Цель стройки уже вычтена из излишка (spareOf — сверх брони колонии и цели, 2026-12-14): второй раз не прибавляем.
     const G = goalSpec(col), both = need;
-    if (!affords(col, both)) {
-      const lack = Object.keys(need).filter(k => spareOf(col, k) < (both[k] || 0));
-      for (const k of lack) if (!isRawKey(k)) col.devWant = Object.assign(col.devWant || {}, { [k]: Math.ceil(both[k]), t: col.t });
+    const lack = Object.keys(need).filter(k => spareKit(col, k) < (both[k] || 0));
+    if (lack.length) {
       // сырьё набора — купить на свободные деньги (prices: 'speed'; слово пользователя 2026-12-13 «да, на развитие»)
-      col.devRaw = { t: col.t }; for (const k of lack) if (isRawKey(k)) col.devRaw[k] = Math.ceil(both[k]);
+      // весь набор, а не только недостача: иначе уже собранное тратилось, пока копилось остальное
+      devHold(col, both);
       if (G && !lack.length) { col.daughterWhy = 'есть цель стройки: ' + col.buildGoal; return; }
-      col.daughterWhy = 'излишка не хватает' + (G ? ' (с целью стройки)' : '') + ': ' + lack.map(k => k + ' ' + Math.floor(spareOf(col, k)) + ' из ' + Math.ceil(both[k])).join(', ');
+      col.daughterWhy = 'излишка не хватает' + (G ? ' (с целью стройки)' : '') + ': ' + lack.map(k => k + ' ' + Math.floor(spareKit(col, k)) + ' из ' + Math.ceil(both[k])).join(', ');
       return;
     }
-    col.daughterWhy = null; col.daughterFood = 0;
+    if (spot.needShip) { devHold(col, need); col.colonialWant = { t: col.t, name: spot.name }; col.daughterWhy = 'набор собран, ждёт поселенческую баржу'; return; }
+    col.daughterWhy = null; col.daughterFood = 0; devHold(col, need);
     col.stationPlans = (col.stationPlans || []).concat([plan]);
     note(col, 'Заказана дочерняя колония на ' + spot.name + (spot.star === col.star ? '' : ' (' + Math.round(starLy(col.star, spot.star)) + ' св. лет)')
       + ': ' + plan.pax + ' жителей, условия ' + spot.Q.toFixed(2));
   }
   function daughterFound(col, plan, surf2, now, goods) {
     const sub = blank(now, plan.star, plan.index);
+    col.devRaw = null;
     sub.role = 'supply'; sub.auto = true; sub.daughter = true; sub.growing = true;   // набор оплачен — сразу растёт
     sub.parent = { star: col.star, planet: col.planet };
     sub.want = [];
@@ -6843,9 +7176,9 @@ const Colony = (() => {
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
-    shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
+    shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, upkeepOf, buildCost,
-    galaxyOf, subPlan, foundSub, subGive, spareOf, subAsk, subGrant, subBuild, SUB, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
+    galaxyOf, subPlan, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
     wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, usePurse, riskDays, RISK, keepDays };
 })();
 

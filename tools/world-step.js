@@ -72,9 +72,49 @@ P('| Выброшено сырья с начала мира | ' + (before ? fmt(
 P('| Выброшено за шаг | — | ' + fmt(tot(wA) - tot(wF)) + ' |');
 P('| Шахт выше 1 уровня | ' + (before ? mineUps(before) : '—') + ' | ' + mineUps(after) + ' |');
 P('| Реакторов | ' + (before ? reactors(before) : '—') + ' | ' + reactors(after) + ' |');
-P('| Оборот торговцев с начала мира | — | ' + fmt(tr.turnover) + ' |');
+// СУБКОЛОНИИ (слово пользователя 2026-12-19: «раньше вахты развивались в автономные субколонии — сейчас этот показатель не видим») —
+// из сохранений, одинаково для «было» и «стало». Автономная — выросла и под своим куполом (Colony.selfStand).
+const subs = sv => { const o = { all: 0, out: 0, settle: 0, dau: 0, dome: 0, port: 0, fleet: 0, zd: 0, pop: 0, hands: 0, task: 0, kids: 0, from: 0, to: 0 };
+  for (const s of sv.slots) { const a = s.alive && s.alive.state; if (!a) continue; const c = a.col;
+    for (const k in c.fromSubs || {}) o.from += c.fromSubs[k]; for (const k in c.toSubs || {}) o.to += c.toSubs[k];
+    for (const x of Object.values(a.subs || {})) { if (x.station) continue; const L = (x.buildings || []).filter(b => !b.dead), dome = L.some(b => b.kind === 'dome'); o.all++; o.zd += L.length; o.pop += x.pop || 0;
+      if (x.daughter) o.dau++; if (x.grown != null && x.settle != null) o.settle++; if (x.grown == null && !x.daughter) o.out++; if (x.grown != null && dome) o.dome++; if (!(x.pop > 0)) o.hands++;
+      if (L.some(b => b.kind === 'port')) o.port++; o.fleet += (x.fleet || []).filter(y => !y.dead).length; if (x.bankTask || x.bankN) o.task += x.bankN || 1; o.kids += (x.subs || []).length; } }
+  return o; };
+{ const A = subs(after), B = before ? subs(before) : null, row = (n, f) => P('| ' + n + ' | ' + (B ? f(B) : '—') + ' | ' + f(A) + ' |');
+  row('Субколоний живых: всего (вахты / посёлки / дочерние)', o => o.all + ' (' + o.out + ' / ' + o.settle + ' / ' + o.dau + ')');
+  row('Субколоний автономных (выросли, есть купол)', o => o.dome);
+  row('Субколоний без жителей', o => o.hands);
+  row('Зданий в субколониях: всего / на одну', o => o.zd + ' / ' + (o.all ? (o.zd / o.all).toFixed(1) : 0));
+  row('Жителей в субколониях', o => o.pop);
+  row('Субколоний с космодромом / своих кораблей / своих вахт', o => o.port + ' / ' + o.fleet + ' / ' + o.kids);
+  row('Заданий банка открыто автономными субколониями', o => o.task);
+  row('Метрополии отправили субколониям / получили от них, ед.', o => o.to || o.from ? fmt(o.to) + ' / ' + fmt(o.from) : 'не считалось'); }
 P('| Торговцы продали колониям / купили у них | — | ' + fmt(tr.sold) + ' / ' + fmt(tr.bought) + ' |');
-P('| Эпизодов SOS за шаг | — | ' + (sos || '0') + ' |');
-for (const k of ['ВАХТЫ:', 'НАСЕЛЕНИЕ И ПИЩА', 'УЛУЧШЕНИЯ АВТОСТРОЙКОЙ']) { const m = text.split('\n').find(l => l.startsWith(k)); if (m) P('\n' + m); }
+// ТОРГОВЛЯ, ЗАДАНИЯ, СПАСЕНИЕ — из текста прогона; «было» — из отчёта базы (--basereport=…; у эталона он назван в docs/Замеры/база/отчёт.txt)
+const refFile = path.join(baseDir, 'отчёт.txt');
+const lab = base && (path.basename(base).match(/^\.world-save-(.+)\.json$/) || [])[1];
+const baseRep = opt('basereport', base === etalon && fs.existsSync(refFile) ? path.join(ROOT, 'docs/Замеры', fs.readFileSync(refFile, 'utf8').trim())
+  : lab ? (fs.readdirSync(path.join(ROOT, 'docs/Замеры')).filter(f => f.endsWith('-' + lab + '.txt')).map(f => path.join(ROOT, 'docs/Замеры', f))[0] || null) : null);
+const tB = baseRep && fs.existsSync(baseRep) ? fs.readFileSync(baseRep, 'utf8') : '';
+const pick = (t, re) => { const m = t.match(re); return m ? m.slice(1).map(x => x.trim()).join(' / ') : '—'; };
+const N = '([\\d \\u00a0\\u202f-]+)', R = (...x) => new RegExp(x.join(N));
+for (const [name, re] of [
+  ['Оборот торговцев', R('ИТОГО: оборот ', ' крипты')],
+  ['Прибыль от перепродажи', R('ИТОГО: оборот .*?перепродажа ', ',')],
+  ['Накопано торговцами', R('ИТОГО: оборот .*?накопано ', ',')],
+  ['Задания банка: открыто / выполнено / доставок', R('ЗАДАНИЯ БАНКА ИГРЫ за прогон: открыто ', ', выполнено ', ', доставок ', ',')],
+  ['Выплачено банком', R('доставок [^,]*, выплачено ', '(?: ·|\\n)')],
+  ['Прибыль торговцев и колоний с заданий', /\n    ВСЕГО \|(?:[^|]*\|){6}([^|]*)\|/],
+  ['Колонии купили у торговцев: сделок / на сумму', R('ПОКУПКИ КОЛОНИЙ У ТОРГОВЦЕВ: сделок ', ' на ', ' у ')],
+  ['Биржа: выставлено лотов / выкуплено сделок', R('ОБЩАЯ БИРЖА: выставлено лотов ', ' \\([^)]*\\), выкуплено сделок ', ' ')],
+  ['Основано вахт / выросли в колонию / в посёлок', R('ВАХТЫ: основано ', ' .*?выросли в колонию ', ' · вахтовых посёлков ', ' ·')],
+  ['Субколоний живут сами / с космодромом / 3-го порядка', R('живут сами \\(автономия\\) ', ' · с космодромом ', ' ·.*?3-го порядка \\(основаны вахтой\\) ', '(?:\\D|$)')],
+  ['Свободная мощность ферм, наборов за такт', /свободная мощность ферм ([\d.]+)/],
+  ['Спасено: пищей / тросом', R('СПАСАТЕЛИ: .*?ЖО своим ', ' · трос ', ' ·')],
+  ['Угнано спасателями / опоздали', R('СПАСАТЕЛИ: .*?угнано новым экипажем ', ', .*?опоздали ', '(?:\\D|$)')],
+  ['Эпизодов SOS', R('ЭПИЗОДЫ SOS: ', '(?:\\D|$)')],
+]) P('| ' + name + ' | ' + pick(tB, re) + ' | ' + pick(text, re) + ' |');
+for (const k of ['ВАХТЫ:', 'НЕЗАВИСИМОСТЬ ВАХТ', 'НАСЕЛЕНИЕ И ПИЩА', 'УЛУЧШЕНИЯ АВТОСТРОЙКОЙ']) { const m = text.split('\n').find(l => l.startsWith(k)); if (m) P('\n' + m); }
 fs.appendFileSync(report, lines.join('\n') + '\n');
 console.log('готово: ' + path.relative(ROOT, report));

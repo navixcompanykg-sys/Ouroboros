@@ -1168,7 +1168,9 @@ const Npc = (() => {
   // X.carry['звезда:планета|товар'] = { star, planet, k, n, pay }. Раздел надбавки поровну — ДОПУЩЕНИЕ.
   const STAGE1 = 11 / 12, STAGE2 = 1 / 12;   // от bankPrice колонии = средняя × 1,2: 1,1 и 0,1 средней
   const carryAll = () => { const X = exch(); return X.carry = X.carry || {}; };
-  const taskCol = (star, planet) => (World.npcList().find(e => e.star === star && e.planet === planet) || {}).col || null;
+  // ЗАКАЗЧИКИ БАНКА: колонии NPC и их автономные субколонии — выросли и под куполом (Colony.selfStand)
+  const askers = () => World.npcList().reduce((a, e) => a.concat([e], Object.values(subsOf(e) || {}).filter(c => c && Colony.selfStand(c) && !dead(c)).map(c => ({ star: c.star, planet: c.planet, col: c }))), []);
+  const taskCol = (star, planet) => (askers().find(e => e.star === star && e.planet === planet) || {}).col || null;
   const boxShips = () => World.traderList().reduce((a, t) => a.concat([t.ship, t.ship2]), []).concat(typeof World.fleet === 'function' ? World.fleet() || [] : []).filter(s => s && !s.dead && s.bankBox);
   const inBoxes = (star, planet, k) => boxShips().reduce((a, s) => a + (s.bankBox.star === star && s.bankBox.planet === planet && s.bankBox.k === k ? s.bankBox.n : 0), 0);
   const wayOf = (c, k) => ((carryAll()[c.star + ':' + c.planet + '|' + k] || {}).n || 0) + inBoxes(c.star, c.planet, k);
@@ -1196,7 +1198,7 @@ const Npc = (() => {
   const stAt = (s, p) => World.traderList().some(t => t.station && t.station.star === s && t.station.planet === p);
   function stageOpen(R, who) {
     const out = [];
-    for (const e of World.npcList()) { const c = e.col, T = c && c.bankTask; if (!T || (R && R.has(e.star)) || !(Colony.bankPrice(c, T.k) > 0) || !slotOk(who, e.star + ':' + e.planet, 's' + T.id)) continue;
+    for (const e of askers()) { const c = e.col, T = c && c.bankTask; if (!T || (R && R.has(e.star)) || !(Colony.bankPrice(c, T.k) > 0) || !slotOk(who, e.star + ':' + e.planet, 's' + T.id)) continue;
       const left = Math.floor(Math.min(T.left - wayOf(c, T.k), Colony.roomLeft(c) / Math.max(1e-9, Colony.volOf(T.k))));
       if (left >= 1) out.push({ c, k: T.k, left, price: Colony.bankPrice(c, T.k) * STAGE1 }); }
     // ЗАКАЗЫ СТАНЦИЙ — ЧЕРЕЗ ЛЮБУЮ ТОРГОВУЮ СТАНЦИЮ: станции у разных звёзд, чужой торговец туда не долетает. Второй этап не нужен —
@@ -1259,7 +1261,7 @@ const Npc = (() => {
   function taskAudit(now, surfaceOf) {
     const X = exch(), A = X.audit = X.audit || {}, t0 = World.traderList()[0]; if (!t0 || !t0.ship) return;
     const hold = cargoCapacity(shipDesign(t0.ship)), food = Ship.crew(t0.ship) * COL.FOOD_PER_POP * 12 * valueOfComp('food', 1), M = marketAll(now, surfaceOf);
-    for (const e of World.npcList().concat(S2())) { const T = e.col && e.col.bankTask; if (!T || !(T.left >= 1)) continue;
+    for (const e of askers().concat(S2())) { const T = e.col && e.col.bankTask; if (!T || !(T.left >= 1)) continue;
       const id = (e.st ? 'st' : '') + e.star + ':' + T.k + ':' + T.t0 + ':' + T.id, a = A[id] = A[id] || { k: T.k, r: 0, g: 0, why: T.why, v: 0, st: e.st }, price = Colony.bankPrice(e.col, T.k) * (e.st ? 1 : STAGE1);
       a.got = 1 - T.left / T.qty; a.v = T.qty * Colony.bankPrice(e.col, T.k);
       const src = M.filter(m => !(m.star === e.star && m.planet === e.planet)).map(m => m.q.find(q => q.key === (T.k === 'food1' ? 'food' : T.k))).filter(q => q && q.sellQty >= 1 && q.ask > 0).map(q => [q.ask, q.sellQty]);
@@ -1270,7 +1272,7 @@ const Npc = (() => {
   // сдачи, задания биржи — любая торговая станция. Только читает.
   function taskList() {
     const out = [], S = World.traderList().filter(t => t.station);
-    for (const e of World.npcList().concat(S2())) { const c = e.col, T = c && c.bankTask; if (!T || !(T.left >= 1) || !(Colony.bankPrice(c, T.k) > 0)) continue;
+    for (const e of askers().concat(S2())) { const c = e.col, T = c && c.bankTask; if (!T || !(T.left >= 1) || !(Colony.bankPrice(c, T.k) > 0)) continue;
       out.push({ id: T.id, star: e.star, planet: e.planet, key: T.k, left: T.left, qty: T.qty, price: Colony.bankPrice(c, T.k), why: T.why, way: wayOf(c, T.k), leg1: S.length && !e.st ? Colony.bankPrice(c, T.k) * STAGE1 : 0, st: e.st }); }
     if (S.length) for (const [id, B] of Object.entries(carryAll())) if (B.n >= 1 && taskCol(B.star, B.planet)) out.push({ leg2: id, dep: stageDep(id), star: B.star, planet: B.planet, at: S.map(t => ({ star: t.station.star, planet: t.station.planet })), key: B.k, left: B.n, qty: B.n, price: B.pay, why: 'второй этап: груз уже на торговой станции, покупать не нужно' });
     if (S.length) for (const T of exTasks()) if (T.left >= 1) out.push({ ex: true, t0: T.t0, at: S.map(t => ({ star: t.station.star, planet: t.station.planet })), key: T.k, left: T.left, qty: T.qty, price: Colony.bankExPrice(S[0].station, T.k), why: T.why });
@@ -1369,10 +1371,10 @@ const Npc = (() => {
   // размещать задания… если нет свободных кораблей»; ответ «Корабли колоний»): свободный корабль колонии NPC (routes.js exchJob) летит
   // к ближайшей торговой станции, выставляет её излишек (котировка act 'sell') лотами от её имени и выкупает то, что колония берёт
   // (buyQty), по лотам не дороже её цены покупки. Рейс — только при выгоде не меньше TR.ARB_MIN (мерка рейса перепродажи).
-  // НА БИРЖУ — ТОЛЬКО ЛИШНЕЕ: сырьё, которое колония сейчас выбрасывает (Colony.dumping), и компоненты на продажу. Котировка 'sell'
+  // НА БИРЖУ — ТОЛЬКО ЛИШНЕЕ: сырьё, которое колония выбрасывает при полном складе (Colony.dumpSell), и компоненты на продажу. Котировка 'sell'
   // для проходящего торговца шире: прогон 0→10 2026-12-16 — Працеце c в первые часы отдала на биржу 5 894 осмирида стартового трюма,
   // через 9 суток погибла без осмирида; выставлено 3,8 млн, выкуплено 0,3 млн, космодромов 4 против 8 без биржи.
-  const exSpare = (col, k) => RAW_ALL.some(r => r.key === k) ? !!(Colony.dumping && Colony.dumping(col, k)) : true;
+  const exSpare = (col, k) => RAW_ALL.some(r => r.key === k) ? !!(Colony.dumpSell && Colony.dumpSell(col, k)) : true;
   function exPlan(col, surf, ship, sysOnly) {
     if (!col || col.role === 'supply' || col.station || !/^npc:/.test(String(col.owner || ''))) return null;
     const gs = World.galaxy().stars, me = gs[col.star]; let best = null;
