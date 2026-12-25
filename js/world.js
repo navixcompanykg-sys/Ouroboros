@@ -28,9 +28,12 @@ const World = (() => {
   // на безжизненной планете десять колонистов съедают вчетверо больше энергии, чем колония
   // способна добыть: население вымирает к десятым суткам, что бы игрок ни делал. Поэтому из
   // дальних жёлтых звёзд окраины берётся первая, у которой есть обитаемая планета с жизнью.
+  // СТАРТ — ТОЛЬКО НА ОКРАИНЕ (слово пользователя 2026-12-23: «стартовое расселение у нас только на окраинных кругах»): одно правило для игрока, посева
+  // и пересева колоний NPC (npc.js pickSpot) и прогона мира (tools/colony.js).
+  const startZone = st => st.zone === 1;
   function startStarId() {
     const far = galaxy().stars
-      .filter(st => st.type.key === 'yellow' && st.zone === 1)
+      .filter(st => st.type.key === 'yellow' && startZone(st))
       .sort((x, y) => (y.x * y.x + y.y * y.y) - (x.x * x.x + x.y * x.y));
     // Условие звезды — ТО ЖЕ, что у выбора планеты (startPlanetIndex со strict): годится звезда, у
     // которой есть планета, где колония ЖИВЁТ, а не только садится. Раньше здесь стоял свой список
@@ -301,7 +304,10 @@ const World = (() => {
         if (built(e.col)) ownMap[e.star + ':' + e.planet] = who;
         for (const k in (e.col && e.col.npcSubs) || {}) if (built(e.col.npcSubs[k])) ownMap[k] = who;
       }
-      for (const t of traders()) if (t.station && built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = 'trader:' + t.id;
+      for (const t of traders()) if (t.station) {
+        if (built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = 'trader:' + t.id;
+        for (const k in t.station.npcSubs || {}) if (built(t.station.npcSubs[k])) ownMap[k] = 'trader:' + t.id;   // вахты станции торговца
+      }
     }
     return ownMap[star + ':' + planet] || null;
   }
@@ -331,7 +337,7 @@ const World = (() => {
     currentStarId,
     currentStar: () => galaxy().stars[currentStarId()],
     fleet, active, addShip, setActive, activeId: () => active().id,
-    startStarId, startPlanetIndex,   // где игрок начал: там его стартовая колония
+    startStarId, startZone, startPlanetIndex,   // где игрок начал: там его стартовая колония
     colony, putColony, colonyList, npcList, putNpc, dropNpc, save, traderList, putTrader, dropTrader, exchange,
     galaxyUrl: () => `index.html?g=${seed}`,
     systemUrl: id => `system.html?g=${seed}&star=${id}`,

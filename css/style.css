@@ -383,6 +383,29 @@ body.planet #hexpop .rail-x, body.planet #sect .rail-x {
   display: block; position: absolute; right: 8px; top: 8px; width: 28px; min-height: 28px; padding: 0;
 }
 
+/* быстрая добыча: счётчик над планетой и всплывающие цифры съёма (js/planet-ui.js quickBar, gainPop) */
+body.planet #quick { position: absolute; z-index: 4; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  padding: 5px 12px; border-radius: 9px; border: 1px solid var(--line); background: rgba(13, 19, 30, .88);
+  font-size: 13px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+body.planet #quick[hidden] { display: none; }
+body.planet #quick b { font-size: 16px; color: #7ee2a0; }
+body.planet #quick.wait b { color: #ffb454; }
+body.planet #quick.off { color: #ffb454; }
+body.planet #quick i { font-style: normal; margin-left: 8px; font-size: 11.5px; color: var(--muted); }
+body.planet #gain { position: fixed; z-index: 30; inset: calc(58px + env(safe-area-inset-top)) 0 auto; display: flex; justify-content: center; pointer-events: none; }
+body.planet #gain .gc { padding: 10px 16px; border-radius: 12px; background: rgba(8, 13, 22, .92); border: 1px solid var(--line);
+  animation: gain-card 3.6s ease-out forwards; }
+body.planet #gain small { display: block; margin-bottom: 4px; font-size: 11.5px; color: var(--muted); }
+body.planet #gain .gr { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: baseline; font-variant-numeric: tabular-nums;
+  animation: gain-row .35s ease-out backwards; }
+body.planet #gain .gr span { min-width: 84px; font-size: 13px; }
+body.planet #gain .gr em { font-style: normal; font-size: 15px; color: var(--muted); text-align: right; }
+body.planet #gain .gr b { font-size: 27px; line-height: 1.2; color: #7ee2a0; }
+@media (max-width: 860px) { body.planet #quick i { display: block; margin: 0; text-align: center; } }   /* между панелями тесно — вторая строка */
+@keyframes gain-card { 0% { opacity: 0; } 6%, 78% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-40px); } }
+@keyframes gain-row { from { opacity: 0; transform: translateY(14px); } }
+@media (prefers-reduced-motion: reduce) { body.planet #gain .gc, body.planet #gain .gr { animation: none; } }
+
 body.planet #ptabs { display: none; }   /* только телефон, см. ниже */
 
 /* планшет: панели уже и ниже, чтобы шар оставался виден */
@@ -418,6 +441,7 @@ body.planet #ptabs { display: none; }   /* только телефон, см. н
   body.planet .pnl, body.planet #p-lt, body.planet #p-lb, body.planet #p-rt, body.planet #p-rm, body.planet #p-rb {
     left: auto; right: env(safe-area-inset-right); width: var(--sheet); top: var(--tabs) !important; height: auto !important; border-width: 0 0 0 1px; }
   body.planet #ptabs { top: 0; bottom: auto; left: auto; width: 46vw; right: env(safe-area-inset-right); }
+  body.planet #gain { right: var(--sheet, 0px); }
 }
 
 /* Здания на гексе — окно гекса на экране планеты (ТЗ §8.21). */
@@ -502,6 +526,21 @@ body.planet .whtabs .vt { width: 100%; min-height: 26px; padding: 3px 4px; font-
 .task-row span { display: block; font-size: 12px; opacity: 0.75; margin-top: 2px; }
 .task-row button { flex: none; white-space: nowrap; }
 .task-box a { color: inherit; }
+/* Общая биржа торговых станций (js/exchange-ui.js): товар с раскрытием лотов, количество, кнопка, под ними сумма */
+.ex-h { margin: 12px 0 4px; font-weight: 600; }
+.ex-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px 92px; gap: 4px 8px; align-items: center; padding: 6px 0;
+  border-bottom: 1px solid rgba(120, 140, 190, 0.15); }
+.ex-row .ex-more { min-width: 0; text-align: left; }
+.ex-row button.ex-more { width: auto; padding: 2px 0; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.ex-more b { display: block; }
+.ex-more span { display: block; font-size: 12px; opacity: 0.75; white-space: normal; }
+.ex-row input { width: 100%; min-width: 0; box-sizing: border-box; }
+.ex-row > button:not(.ex-more) { width: 100%; padding: 4px 6px; white-space: nowrap; }
+.ex-row small { grid-column: 1 / -1; font-size: 12px; opacity: 0.75; }
+.ex-row small:empty { display: none; }
+.ex-lots { padding: 4px 0 8px 10px; font-size: 12px; }
+.ex-lots div { display: grid; grid-template-columns: minmax(0, 1fr) auto 80px; gap: 10px; padding: 2px 0; }
+.ex-lots span:last-child { text-align: right; }
 /* Биржа чужой колонии на экране планеты (tradeView в js/planet-ui.js): товар, в трюме, количество, продать, купить */
 .trade-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 72px auto auto; gap: 6px; align-items: center;
   padding: 5px 0; border-bottom: 1px solid rgba(120, 140, 190, 0.15); }
@@ -531,6 +570,14 @@ body.map #tools { align-self: flex-end; }
 body.map #tools > * { white-space: nowrap; }
 body.map #thr button { white-space: nowrap; }
 body.map #hint { bottom: calc(100% + 8px); width: min(560px, 60vw); }
+/* Ползунок «Цена скорости» в карточках (mountEcoPay, ships.js): каждая часть — своей строкой */
+.paybar { margin-top: 10px; font-size: 12px; display: grid; gap: 6px; }
+.paybar[hidden] { display: none; }
+.paycost { display: flex; justify-content: space-between; gap: 10px; color: #9fb0cc; }
+.paybar label { display: flex; align-items: center; gap: 8px; }
+.paybar label input { flex: 1; min-width: 0; }
+.paybar label b { white-space: nowrap; }
+.paybar i { font-style: normal; color: #7f8fab; }
 body.map :is(#card, #pt-card) { top: calc(var(--under, 90px) + 8px); }
 body.map #card { max-height: calc(100vh - var(--under, 90px) - 18px); }
 body.map:has(:is(#card, #pt-card):not([hidden])) #hint { visibility: hidden; }

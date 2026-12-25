@@ -20,7 +20,7 @@
      Слева вверху — планета и переходы, слева внизу — корабли на ней, справа вверху — колония,
      справа внизу — склад. Внизу по центру — кнопки разделов. Щелчок по гексу открывает окно гекса. -->
 <div id="scr">
-  <main id="maparea"><canvas id="view"></canvas></main>
+  <main id="maparea"><canvas id="view"></canvas><div id="quick" hidden></div></main>
 
   <aside id="p-lt" class="pnl"></aside>
   <aside id="p-lb" class="pnl"></aside>
@@ -54,6 +54,9 @@
   </div>
 </div>
 
+<!-- Всплывающие цифры добычи: было в трюме + добыто. Поверх окна гекса, щелчки не ловит. -->
+<div id="gain" aria-live="polite"></div>
+
 <div id="con-wrap" hidden>
   <div id="con-modal" class="glass"></div>
 </div>
@@ -79,6 +82,7 @@
 <script src="js/notify.js"></script>
 <script src="js/npc.js"></script>
 <script src="js/tasks-ui.js"></script>
+<script src="js/exchange-ui.js"></script>
 <script src="js/planet-ui.js"></script>
 <script src="js/planet.js"></script>
 </body>

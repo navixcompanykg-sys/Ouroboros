@@ -314,11 +314,12 @@
     let html = `<div class="sub">${nc.station ? 'Биржа ' + esc(nc.name || 'станции торговца') : 'Биржа колонии ' + esc(gs ? gs.name : 'NPC')} · деньги ${nc.station ? 'станции' : 'колонии'} ${n0(nc.crypto || 0)} · ваши ${n0(wallet)}</div>` +
       '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи.</div>';
     html += '<div class="sub">Задания</div>' + TasksUI.html(ship, ship.star, ship.planet);   // один блок с экраном планеты (js/tasks-ui.js)
-    html += '<div class="list">' + Q.map(q => {
+    html += ExchangeUI.html(tbl, ship, ship.star, ship.planet);   // общая биржа станций (js/exchange-ui.js) — на торговой станции
+    html += (nc.station ? '<div class="sub">Склад этой станции</div>' : '') + '<div class="list">' + Q.map(q => {
       const have = (ship.cargo || {})[q.key] || 0;
       const nSell = Math.min(have, q.buyQty), nBuy = Math.min(q.sellQty, Math.floor(free), Math.floor(wallet / Math.max(1e-9, q.ask)));
       const what = (q.buyQty > 0 ? 'берёт ' + n0(q.buyQty) + ' по ' + n0(Math.round(q.bid)) : 'не берёт') + ' · ' +
-        (q.sellQty > 0 ? 'даёт ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : 'не даёт');
+        (q.make ? 'банк сделает ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : q.sellQty > 0 ? 'даёт ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : 'не даёт');
       return `<div class="tr${q.buyQty > 0 || q.sellQty > 0 ? '' : ' zero'}"><span>${esc(resName(q.key))}<i> ${what}</i></span>` +
         `<b>${n0(have)}</b><input type="number" min="0" step="1" value="${Math.max(0, Math.floor(nSell || nBuy))}" data-q="trade:${esc(q.key)}">` +
         `<button data-tsell="${esc(q.key)}" ${nSell > 0 ? '' : 'disabled'}>Продать</button>` +
@@ -419,9 +420,11 @@
   }
 
   // ---------- действия ----------
+  ExchangeUI.bind(() => ({ tbl, ship }));
   document.addEventListener('click', e => {
-    const b = e.target.closest('button[data-act],button[data-put],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job],button[data-task]');
+    const b = e.target.closest('button[data-act],button[data-put],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job],button[data-task],button[data-ex]');
     if (!b) return;
+    if (b.dataset.ex) { const m = ExchangeUI.click(b, tbl, ship); if (m) note(m); return save(); }
     if (b.dataset.task) { note(TasksUI.click(b, tbl, ship, surfOf())); return save(); }
     if (b.dataset.rtake || b.dataset.rput || b.dataset.job) {     // аренда склада и заказ производству у колонии NPC
       const nc = npcHere(); if (!nc) return;

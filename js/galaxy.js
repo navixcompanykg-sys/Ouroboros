@@ -18,14 +18,14 @@
   // перезагрузку). Скорость и путь — в мировых ед. (как в системе), на карту — через UNITS_PER_KPC.
   // Масштаб настоящий: разгон до c — ~50 тыс. а. е., это доли процента пути до соседней звезды, поэтому
   // до скачка корабль на карте почти не сдвигается — видно по панели скорости и линии маршрута.
-  let travel = World.travel(), travelSave = 0, fuelBurn = 0;
+  let travel = World.travel(), travelSave = 0, fuelBurn = 0, foodSec = 0, warpReady = false, warpWait = 0;
   // С ГРУЗОМ (flightStats, colony.js): гружёный корабль разгоняется до c и тормозит дольше.
   let myShip = flightStats(shipDesign(World.active()), World.active());
   addEventListener('ouro:hull', () => { myShip = flightStats(shipDesign(World.active()), World.active()); });
   const travelPos = () => { const f = gal.stars[travel.from], k = travel.along / UNITS_PER_KPC; return { x: f.x + travel.dx * k, y: f.y + travel.dy * k }; };
   // Хватит ли жизнеобеспечения активного корабля на скачок в kpc (Ship.jumpCheck) — для карточки звезды.
-  const jumpFoodCheck = kpc => typeof Ship !== 'undefined' && World.active() && kpc > 0
-    ? Ship.jumpCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), kpc) : null;
+  const jumpFoodCheck = (kpc, e) => typeof Ship !== 'undefined' && World.active() && kpc > 0
+    ? Ship.jumpCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), e.noJump ? 0 : kpc, e.accel + e.cruise + e.brake) : null;
   const tpCheck = kpc => typeof Ship !== 'undefined' && World.active() && kpc > 0
     ? Ship.teleportCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), kpc, Date.now()) : null;
   function stepTravel(dt) {
@@ -35,7 +35,6 @@
     const T = travel, a = myShip.accel * (T.p || 1), c = SHIP_LIGHT;
     const ve = edgeSpeed(a), edge = T.D - SYSTEM_RADIUS;
     const stopAt = v => edge - Math.max(0, deepStop(v, a, AP_BRAKE) - deepStop(Math.min(v, ve), a, AP_BRAKE));
-    if (T.jumpAnim != null && (T.jumpAnim += dt) > 1.2) T.jumpAnim = null;
     let dv, burn = false;
     if (T.phase === 'accel') {
       dv = Math.min(deepAccelAt(a, T.v) * dt, c - T.v); T.v += dv; T.along += T.v * dt; burn = true;
@@ -66,15 +65,50 @@
     }
     // Топливо — по тяге (доля бака); сохраняем не каждый кадр. Расход за секунду тот же, что в системе.
     if (burn && isFinite(myShip.dv) && myShip.dv > 0) fuelBurn += myShip.accel * (T.p || 1) * (T.fuelK ?? 1) * (T.phase === 'accel' ? 1 : AP_BRAKE) * dt / myShip.dv; // по времени тяги
-    if ((travelSave += dt) > 0.5) {
-      travelSave = 0;
-      if (fuelBurn) { World.setFuel(World.fuel() - fuelBurn); fuelBurn = 0; }
+    // За кадр проходят десятки секунд пути: бак проверяем через каждые 2 %, иначе расход сверх остатка пропал бы мимо подпитки.
+    if (travelSave > 0.5 || fuelBurn > 0.02) {
+      travelSave = 0; payTravel();
       // Бак опустел — подпитка батареями из трюма (Ship.topUp), межзвёздно — сначала дорогие.
       if (World.fuel() <= 0.05) {
         const r = Ship.topUp(World.active(), 'deep');
         if (r) { World.save(); if (r === 'switched') myShip = flightStats(shipDesign(World.active()), World.active()); }
       }
       World.setTravel(T);
+    }
+  }
+  // Списать накопленное: топливо за тягу и пищу за сокращённое время.
+  function payTravel() {
+    if (fuelBurn) { World.setFuel(World.fuel() - fuelBurn); fuelBurn = 0; }
+    if (foodSec > 0) { Ship.flightEat(typeof partsTable === 'function' ? partsTable() : null, World.active(), foodSec); foodSec = 0; }
+  }
+  // Сколько настоящего времени осталось до системы назначения.
+  function realLeft(T, a) {
+    if (T.phase === 'brake') return brakeLeft(T, a);
+    const v = T.phase === 'cruise' ? T.v : (T.jumpU || WARP_JUMP_U) * SHIP_LIGHT, ve = Math.min(v, edgeSpeed(a));
+    const tb = Math.max(0, deepTimeTo(AP_BRAKE * a, v) - deepTimeTo(AP_BRAKE * a, ve));
+    if (T.phase === 'cruise') return cruiseLeft(T, a) + tb;
+    const ta = Math.max(0, deepTimeTo(a, v) - deepTimeTo(a, T.v)), path = Math.max(0, deepStop(v, a, 1) - deepStop(T.v, a, 1));
+    const cr = (T.jumpU || WARP_JUMP_U) < WARP_JUMP_U ? cruiseLeft(Object.assign({}, T, { v, along: T.along + path }), a) : 0;
+    return ta + cr + tb;
+  }
+  // ПЕРЕХОД ЗА PLAYER_WARP_S СЕКУНД (слово пользователя 2026-12-23): тот же полёт тем же шагом stepTravel, только прокручен быстрее;
+  // топливо и пища — за настоящее время. T.left — остаток отсчёта, хранится с перелётом (перезагрузка его не сбрасывает).
+  function stepWarp(dt) {
+    const T = travel; if (T.left == null) T.left = PLAYER_WARP_S;
+    // Ждём таблицу модулей: до неё тяга и расход — запасным расчётом, а разгон укладывается в первые кадры и списался бы не по тем числам.
+    if (!warpReady) {
+      if (!(typeof partsTable === 'function' && partsTable()) && (warpWait += dt) < 5) return;
+      warpReady = true; myShip = flightStats(shipDesign(World.active()), World.active());
+    }
+    if (T.jumpAnim != null && (T.jumpAnim += dt) > 1.2) T.jumpAnim = null;
+    travelSave += dt;
+    if (!(myShip.accel > 0)) return;
+    const a = () => myShip.accel * (T.p || 1);
+    let go = T.left > dt ? realLeft(T, a()) * dt / T.left : Infinity; T.left = Math.max(0, T.left - dt);
+    foodSec -= dt;   // это время экипаж проживает и по часам (heartbeat)
+    for (let i = 0; i < 400000 && go > 0 && travel; i++) {
+      const h = Math.min(go, T.phase === 'cruise' ? Math.max(0.05, cruiseLeft(T, a())) : 0.05);
+      foodSec += h; go -= h; stepTravel(h);
     }
   }
   // Сколько до начала торможения (по инерции) и до границы системы (торможение + по инерции).
@@ -90,7 +124,7 @@
   }
   function arriveTravel() {
     const T = travel;
-    if (fuelBurn) { World.setFuel(World.fuel() - fuelBurn); fuelBurn = 0; }
+    payTravel();
     World.setArrival({ dx: T.dx, dy: T.dy, dest: T.dest, v: T.v, dist: Math.max(1, T.D - T.along), from: T.from });
     World.setCurrent(T.to);
     World.setTravel(null);
@@ -100,15 +134,12 @@
   }
   // «Экономно» без скачка идёт сутками — длинные сроки пишем часами и сутками.
   const fmtLong = s => s < 2 * 86400 ? Math.floor(s / 3600) + ' ч ' + Math.round(s % 3600 / 60) + ' мин' : (s / 86400).toFixed(1).replace('.', ',') + ' сут';
-  const fmtTT = s => s < 120 ? Math.round(s) + ' с' : s < 3600 ? Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0') : fmtLong(s);
   function travelText() {
-    const T = travel, a = myShip.accel * (T.p || 1), c = SHIP_LIGHT, ly = (T.D - T.along) / AU / AU_PER_LY;
+    const T = travel, ly = (T.D - T.along) / AU / AU_PER_LY;
     const left = ly > 1 ? Math.round(ly).toLocaleString('ru-RU') + ' св. лет' : Math.round((T.D - T.along) / AU).toLocaleString('ru-RU') + ' а. е.';
     const mode = (T.jumpU || WARP_JUMP_U) < WARP_JUMP_U ? 'экономно' : 'быстро';
-    return T.phase === 'accel'
-      ? `Перелёт к ${T.name} (${mode}): разгон · ${mode === 'экономно' ? 'до крейсерской' : 'скачок через'} ${fmtTT(Math.max(0, deepTimeTo(a, (T.jumpU || WARP_JUMP_U) * c) - deepTimeTo(a, T.v)))} · до цели ${left}`
-      : T.phase === 'cruise' ? `Перелёт к ${T.name} (${mode}): по инерции на ${Math.round(T.v / c * 100)} % c · торможение через ${fmtTT(cruiseLeft(T, a))} · до цели ${left}`
-      : `Перелёт к ${T.name} (${mode}): торможение · до системы ${fmtTT(brakeLeft(T, a))} · до цели ${left}`;
+    const what = T.phase === 'accel' ? 'разгон' : T.phase === 'cruise' ? 'по инерции' : 'торможение';
+    return `Перелёт к ${T.name} (${mode}): ${what} · переход через ${Math.ceil(T.left ?? PLAYER_WARP_S)} с · до цели ${left}`;
   }
   // Панель скорости и топлива — всегда видна (как в системе).
   function renderGauges() {
@@ -119,14 +150,8 @@
     const gj = document.getElementById('g-jump');
     gj.hidden = !travel;
     if (travel) {
-      const a = myShip.accel * (travel.p || 1);
-      const acc = travel.phase === 'accel';
-      const cru = travel.phase === 'cruise', eco = (travel.jumpU || WARP_JUMP_U) < WARP_JUMP_U;
-      const left = acc ? Math.max(0, deepTimeTo(a, (travel.jumpU || WARP_JUMP_U) * SHIP_LIGHT) - deepTimeTo(a, travel.v))
-        : cru ? cruiseLeft(travel, a) : brakeLeft(travel, a);
-      gj.firstElementChild.textContent = acc ? (eco ? 'Крейсерская через' : 'Скачок через') : cru ? 'Торможение через' : 'До системы';
-      const sec = Math.ceil(left);
-      gj.lastElementChild.textContent = sec >= 3600 ? fmtLong(sec) : Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+      gj.firstElementChild.textContent = 'Переход через';
+      gj.lastElementChild.textContent = '0:' + String(Math.ceil(travel.left ?? PLAYER_WARP_S)).padStart(2, '0');
     }
     const f = World.fuel() - fuelBurn;
     document.getElementById('g-fuel').innerHTML = `<span>Топливо</span><b>${isFinite(myShip.dv) ? (f * 100).toFixed(f < 0.1 ? 2 : 1).replace('.', ',') + '%' : 'реактор'}</b>`;
@@ -765,7 +790,7 @@
   function renderTasks() {
     const cur = World.currentStar(), nf = v => Math.round(v).toLocaleString('ru');
     const name = k => { const r = RAW_ALL.find(x => x.key === k); return r ? r.name : FUEL[k] ? FUEL[k].name : Colony.compName(k.slice(0, -1), +k.slice(-1)); };
-    const dist = id => distKpc(gal.stars[id], cur), L = tasksNow().map(T => { const at = T.ex ? T.at.slice().sort((a, b) => dist(a.star) - dist(b.star))[0] : T; return Object.assign({ go: at, d: dist(at.star) }, T); }).sort((a, b) => a.d - b.d);
+    const dist = id => distKpc(gal.stars[id], cur), L = tasksNow().map(T => { const at = T.haul ? T.at[0] : T.ex ? T.at.slice().sort((a, b) => dist(a.star) - dist(b.star))[0] : T; return Object.assign({ go: at, d: dist(at.star) }, T); }).sort((a, b) => a.d - b.d);
     $('c-swatch').style.background = 'radial-gradient(circle, transparent 45%, #ffc846 50%, #ffc846 62%, transparent 66%)';
     $('c-name').textContent = 'Задания'; $('c-type').textContent = 'Платит банк игры, везти можно частями';
     $('c-facts').innerHTML = `<div><span>Открыто</span>${L.length}</div>`;
@@ -774,7 +799,7 @@
     const list = $('c-list'); list.hidden = !L.length;
     list.innerHTML = L.map(T => { const st = gal.stars[T.go.star], b = sysBody(generateSystem(st), T.go.planet);
       return `<button class="li task" data-id="${st.id}"><b>${nf(T.left * T.price)} крипты</b>${name(T.key)} — ${nf(T.left)} по ${nf(T.price)}` +
-        `<span>${T.ex ? 'любая торговая станция, ближайшая: ' : T.st ? 'примет любая торговая станция, заказчик: ' : T.leg2 ? 'второй этап: взять груз на торговой станции (залог ' + nf(T.left * T.dep) + ') и довезти в ' : ''}${b ? b.name : st.name}${T.d > 0 ? ' · ' + fmt(T.d) + ' кпк' : ' · здесь'}</span><span>${T.why}${T.leg1 ? ' · или первый этап: на любую торговую станцию по ' + nf(T.leg1) : ''}</span></button>`; }).join('');
+        `<span>${T.ex ? 'любая торговая станция, ближайшая: ' : T.st ? 'примет любая торговая станция, заказчик: ' : T.haul ? T.why + ': взять груз под залог ' + nf(T.left * T.dep) + ' и довезти до ' + (sysBody(generateSystem(gal.stars[T.star]), T.planet) || {}).name + ', взять: ' : T.leg2 ? 'второй этап: взять груз на торговой станции (залог ' + nf(T.left * T.dep) + ') и довезти в ' : ''}${b ? b.name : st.name}${T.d > 0 ? ' · ' + fmt(T.d) + ' кпк' : ' · здесь'}</span><span>${T.why}${T.leg1 ? ' · или первый этап: на любую торговую станцию по ' + nf(T.leg1) : ''}</span></button>`; }).join('');
   }
   setInterval(() => { if (showTasks && !selected && !selSector) { const y = $('c-list').scrollTop; renderTasks(); $('c-list').scrollTop = y; } }, 5000);
   function renderCard() {
@@ -816,20 +841,21 @@
           // Двигатели, которые целиком кормит реактор, в экономном режиме только теряют время:
           // топлива не тратится ни там, ни там. Такому кораблю показываем ОДНУ строку (warpEstimate.free).
           const e1 = warpEstimate(st, 'fast');
-          if (e1.free) return `<div class="wide"><span>Перелёт</span>разгон ${m(e1.accel)} · скачок · торможение ${m(e1.brake)} · топливо не тратится: двигатели кормит реактор, поэтому полная тяга и в экономном режиме</div>`;
+          const dd = d => d < 1 ? Math.round(d * 24) + ' ч' : d.toFixed(1).replace('.', ',') + ' сут';
+          const foodOf = e => { const j = jumpFoodCheck(distKpc(s, cur), e); return j ? ` · пища: путь ${dd(j.needDays)}, в запасе ${dd(j.haveDays)}${j.ok ? '' : ' — <b>не хватит</b>'}` : ''; };
+          if (e1.free) return `<div class="wide"><span>Перелёт</span>переход ${PLAYER_WARP_S} с${foodOf(e1)} · топливо не тратится: двигатели кормит реактор, поэтому полная тяга и в экономном режиме</div>`;
           // Не хватает бака на быстрый скачок — так и задумано (пользователь: «маленький шаттл без
           // доп. обвеса не тянет такой перелёт на максимальной скорости — хорошо, так и должно быть»):
           // строка говорит об этом прямо и предлагает «Экономно».
           const have = World.fuel();
           const kpc = distKpc(s, cur);
           const rows = ['fast', 'eco'].map(k => { const e = warpEstimate(st, k, kpc), short = isFinite(st.dv) && e.fuel > have + 1e-9;
-            const jump = e.noJump ? `без скачка, ${Math.round(e.jumpU * 100)} % c по инерции ${m(e.cruise)}` : 'скачок';
-            return `<div class="wide"><span>${WARP_MODES[k].name}</span>разгон ${m(e.accel)} · ${jump} · торможение ${m(e.brake)} · топливо ${f(e.fuel)}${short ? ' — <b>не хватит</b>' : ''}</div>`; }).join('');
+            return `<div class="wide"><span>${WARP_MODES[k].name}</span>переход ${PLAYER_WARP_S} с${e.noJump ? ' (без скачка, полёт ' + m(e.accel + e.cruise + e.brake) + ')' : ''} · топливо ${f(e.fuel)}${short ? ' — <b>не хватит</b>' : ''}${foodOf(e)}</div>`; }).join('');
           const fastShort = isFinite(st.dv) && warpEstimate(st, 'fast').fuel > have + 1e-9;
           const ecoShort = isFinite(st.dv) && warpEstimate(st, 'eco').fuel > have + 1e-9;
           // ПИЩА ЗА СКАЧОК (ТЗ §7.0): экипаж тратит жизнеобеспечение, как за путь со скоростью света игры; «Экономно» — без скачка.
-          const jc = jumpFoodCheck(kpc), dd = d => d < 1 ? Math.round(d * 24) + ' ч' : d.toFixed(1).replace('.', ',') + ' сут';
-          const foodRow = jc ? `<div class="wide"><span>Скачок</span>жизнеобеспечение: путь ${dd(jc.needDays)}, в запасе ${dd(jc.haveDays)}${jc.ok ? '' : ' — <b>не хватит</b>: экипаж погибнет. Летите прыжками через ближние звёзды — при посадке ЖО пополнится из трюма'}</div>` : '';
+          const jc = jumpFoodCheck(kpc, e1);
+          const foodRow = jc && !jc.ok ? '<div class="wide"><span>Пища</span>На скачок жизнеобеспечения не хватит. Летите прыжками через ближние звёзды — при посадке ЖО пополнится из трюма</div>' : '';
           const tc = tpCheck(kpc), n0 = x => Math.round(x).toLocaleString('ru-RU');
           const tpRow = tc && tc.has ? `<div class="wide"><span>Телепорт</span>энергия ${n0(tc.E)} · накоплено ${n0(tc.have)} из ${n0(tc.cap)} · достаёт до ${tc.maxKpc.toFixed(2).replace('.', ',')} кпк · пищу не тратит${tc.ok ? '' : ' — <b>' + tc.why + '</b>'}</div>` : '';
           return rows + foodRow + tpRow + (fastShort && !ecoShort
@@ -850,16 +876,17 @@
       const stW = flightStats(shipDesign(World.active()), World.active());
       const shortFast = !here && !freeThrust && stW.accel > 0 && isFinite(stW.dv) && warpEstimate(stW, 'fast').fuel > World.fuel() + 1e-9;
       const shortEco = !here && !freeThrust && stW.accel > 0 && isFinite(stW.dv) && warpEstimate(stW, 'eco').fuel > World.fuel() + 1e-9;
-      const foodShortAny = !here && (jc => jc && !jc.ok)(jumpFoodCheck(distKpc(s, cur)));
+      const foodShortAny = !here && (jc => jc && !jc.ok)(jumpFoodCheck(distKpc(s, cur), warpEstimate(stW, 'fast', distKpc(s, cur))));
+      const foodShortEco = !here && (jc => jc && !jc.ok)(jumpFoodCheck(distKpc(s, cur), warpEstimate(stW, 'eco', distKpc(s, cur))));
       $('b-jump').disabled = shortFast || foodShortAny;
       { const tc = here || travel ? null : tpCheck(distKpc(s, cur));
         $('b-tp').hidden = !(tc && tc.has); $('b-tp').disabled = !(tc && tc.ok); if (tc) $('b-tp').title = tc.ok ? 'Корабль долетит до края системы, остановится и прыгнет' : tc.why; }
       $('b-jump').title = foodShortAny ? 'Жизнеобеспечения не хватит на скачок — экипаж погибнет' : shortFast ? 'Не хватит топлива на перелёт на максимальной скорости — летите экономно' : '';
-      $('b-warp-eco').disabled = shortEco;
-      $('b-warp-eco').classList.toggle('primary', shortFast && !shortEco);
+      $('b-warp-eco').disabled = shortEco || foodShortEco;
+      $('b-warp-eco').classList.toggle('primary', shortFast && !shortEco && !foodShortEco);
       mountEcoPay($('c-pay'), () => renderCard());
       $('c-pay').hidden = $('b-warp-eco').hidden;
-      if (!$('c-pay').hidden) updateEcoPay($('c-pay'), { eco: isFinite(stW.dv) ? warpEstimate(stW, 'eco').fuel : 0,
+      if (!$('c-pay').hidden) updateEcoPay($('c-pay'), { warp: true, eco: isFinite(stW.dv) ? warpEstimate(stW, 'eco').fuel : 0,
         fast: isFinite(stW.dv) ? warpEstimate(stW, 'fast').fuel : 0, have: isFinite(stW.dv) ? World.fuel() : Infinity });
       $('b-jump').classList.toggle('primary', !shortFast);
       // Цель внутри системы назначения: планета из списка — после скачка автопилот сразу ведёт к ней;
@@ -932,9 +959,9 @@
   let last = performance.now();
   let hudT = 1;
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
+    const raw = Math.max(0, Math.min(1, (now - last) / 1000)), dt = Math.min(0.05, raw); last = now; t += dt;
     if (travel) {
-      stepTravel(dt);
+      stepWarp(raw);
       if (travel) {
         // Камера держит корабль в кадре (без постоянного сдвига — слой карты не перерисовывается зря).
         const q = travelPos(), sp = cam.toScreen(q.x * K, q.y * K);
@@ -951,7 +978,8 @@
   // __dbg().run(с) — прокрутить межзвёздный перелёт (проверка без ожидания).
   window.__dbg = () => ({ gal, cam, selected, selSector, travel, screenOf: id => starPos(gal.stars[id]),
     select: id => { selected = gal.stars[id]; selSector = null; renderCard(); },
-    run: sec => { for (let x = 0; x < sec && travel; x += 0.05) stepTravel(0.05); return travel && { phase: travel.phase, v: travel.v / SHIP_LIGHT }; } });
+    slow: sec => { for (let x = 0; x < sec && travel; x += 0.05) { foodSec += 0.05; stepTravel(0.05); } return travel && travel.phase; },   // без сокращения — для сверки расхода
+    run: sec => { for (let x = 0; x < sec && travel; x += 0.05) stepWarp(0.05); return travel && { phase: travel.phase, v: travel.v / SHIP_LIGHT }; } });
 
   history.replaceState(null, '', World.galaxyUrl());
   // В перелёте — камера на корабле, крупно.

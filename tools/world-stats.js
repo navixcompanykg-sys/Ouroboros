@@ -89,6 +89,11 @@ const data = runs.map(r => {
     'Паёк на складе станции (отдельный счёт)': { s: stat((r.f.traders || []).filter(t => t.station).map(t => t.station.food || 0)) },
     'Пища на станции (в штуках 1 ур.)': { s: stat((r.f.traders || []).filter(t => t.station).map(t => { const C = t.station.comp || {}; return (C.food1 || 0) + (C.food2 || 0) * 8 / 3 + (C.food3 || 0) * 8; })) },
     'Склад станции, сырья': { s: stat((r.f.traders || []).filter(t => t.station).map(t => sumObj(t.station.stock))) },
+    // СЧЁТЧИК ПОКУПОК КОРАБЛЕЙ (просьба пользователя 2026-12-22)
+    ...(() => { const M = ((r.f.exchange || {}).stats || {}).ships || { n: 0, sum: 0, who: {}, by: {} }, n0 = v => Math.round(v).toLocaleString('ru'), w = k => { const x = M.who[k] || { n: 0, sum: 0 }; return x.n + ' на ' + n0(x.sum); };
+      return { 'Кораблей куплено у банка': { v: M.n }, 'Сумма покупок кораблей у банка': { v: n0(M.sum) }, '… колонии / торговцы / станции': { v: w('col') + ' / ' + w('trader') + ' / ' + w('station') },
+        '… по сборкам': { v: Object.entries(M.by).map(([k, x]) => k + ' ' + x.n + ' на ' + n0(x.sum)).join(', ') || 'нет' },
+        'Заказов торговцев на верфях колоний, сумма': { v: (r.f.traders || []).reduce((a, t) => a + ((t.stats || {}).orders || 0), 0) + ' на ' + n0((r.f.traders || []).reduce((a, t) => a + ((t.stats || {}).shipsPaid || 0), 0)) } }; })(),
     'Лотов на общей бирже': { v: ((r.f.exchange || {}).lots || []).length },
   } };
 });

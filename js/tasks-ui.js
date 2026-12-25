@@ -19,13 +19,13 @@ const TasksUI = (() => {
     const btn = (act, id, text, ok) => `<button data-task="${act}" data-id="${esc(id)}" ${ok && here ? '' : 'disabled'}>${text}</button>`;
     const wait = (obj, id) => { const ms = Npc.slotLeft('player', obj, id); return ms > 0 ? Math.ceil(ms / 60000) : 0; }, W = m => 'Через ' + m + ' мин';   // одно задание одной колонии за 30 минут
     if (b) out.push(row(`На борту груз банка: ${esc(resName(b.k))}, ${n0(b.n)} шт.`, `Везти: ${esc(bodyName(b.star, b.planet))} · ${kpc(star, b.star)}. Оплата ${n0(b.n * b.pay)}, залог вернётся: ${n0(b.n * (b.dep || 0))}`,
-      b.star === star && b.planet === planet ? btn('drop', 'box', 'Сдать груз', true) : S ? btn('back', 'box', 'Вернуть груз', true) : ''));
+      b.star === star && b.planet === planet ? btn('drop', 'box', 'Сдать груз', true) : (b.haul ? b.haul.from.star === star && b.haul.from.planet === planet : S) ? btn('back', 'box', 'Вернуть груз', true) : ''));
     for (const T of Npc.taskList()) {
       const have = haveOf(ship, T.key);
       const give = (left, price, why, w) => { if (left >= 1) out.push(row(`${esc(resName(T.key))}: привезти ${n0(left)}`, `По ${n0(price)} за штуку, всего ${n0(left * price)}. В трюме ${n0(have)}. ${esc(why)}`,
         btn('give', T.key, w ? W(w) : have >= 1 ? 'Сдать ' + n0(Math.min(have, left)) : 'Сдать', have >= 1 && !w))); };
-      if (T.leg2) { if (S) { const w = wait(T.star + ':' + T.planet), can = Math.min(T.left, T.dep > 0 ? purse.get() / T.dep : T.left);
-        out.push(row(`${esc(resName(T.key))}: довезти ${n0(T.left)} в ${esc(bodyName(T.star, T.planet))}`, `${kpc(star, T.star)}. Оплата ${n0(T.left * T.price)}, залог ${n0(T.left * T.dep)} — вернётся при сдаче`,
+      if (T.leg2) { if (T.haul ? T.at[0].star === star && T.at[0].planet === planet : S) { const w = T.haul ? 0 : wait(T.star + ':' + T.planet), can = Math.min(T.left, T.dep > 0 ? purse.get() / T.dep : T.left);
+        out.push(row(`${esc(resName(T.key))}: довезти ${n0(T.left)} в ${esc(bodyName(T.star, T.planet))}`, `${kpc(star, T.star)}. Оплата ${n0(T.left * T.price)}, залог ${n0(T.left * T.dep)} — вернётся при сдаче${T.haul ? '. ' + esc(T.why) : ''}`,
           btn('pick', T.leg2, w ? W(w) : 'Взять под залог', can >= 1 && !b && !w))); } }
       else if (T.ex) { if (S) give(T.left, T.price, 'Задание биржи: ' + T.why, wait('ex', 'e' + T.t0)); }
       else if (T.star === star && T.planet === planet) give(T.left - T.way, T.price, 'Зачем: ' + T.why + (T.way >= 1 ? '. Ещё ' + n0(T.way) + ' уже в пути' : ''), wait(star + ':' + planet, 'd' + T.id));
@@ -42,9 +42,9 @@ const TasksUI = (() => {
   function click(b, tbl, ship, surf) {
     const act = b.dataset.task, id = b.dataset.id; if (!ship.landed) return 'Корабль не на планете';
     const free = Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship));
-    if (act === 'pick') { const w = purse.get(), n = station(ship.star, ship.planet) ? Npc.stagePick(ship, id, free, purse, 0, 'player') : 0; return n ? 'Взято ' + n0(n) + ' шт., залог ' + n0(w - purse.get()) : 'Не вышло: нет места, денег на залог или колония сейчас не примет'; }
-    if (act === 'back') { const d = (ship.bankBox || {}).n * ((ship.bankBox || {}).dep || 0); if (!station(ship.star, ship.planet)) return 'Вернуть можно на торговой станции'; Npc.stageBack(ship, purse); return 'Груз возвращён, залог ' + n0(d || 0) + ' на счёте'; }
-    if (act === 'drop') { const r = Npc.stageDrop(ship, purse); return r.qty ? 'Сдано ' + n0(r.qty) + ' · оплата ' + n0(r.sum) + ', залог ' + n0(r.dep) : 'Колония сейчас не принимает — груз вернулся банку, залог на счёте'; }
+    if (act === 'pick') { const w = purse.get(), n = station(ship.star, ship.planet) || id.startsWith('h|') ? Npc.stagePick(ship, id, free, purse, 0, 'player') : 0; return n ? 'Взято ' + n0(n) + ' шт., залог ' + n0(w - purse.get()) : 'Не вышло: нет места, денег на залог или колония сейчас не примет'; }
+    if (act === 'back') { const d = (ship.bankBox || {}).n * ((ship.bankBox || {}).dep || 0); const H = (ship.bankBox || {}).haul; if (H ? !(H.from.star === ship.star && H.from.planet === ship.planet) : !station(ship.star, ship.planet)) return H ? 'Вернуть можно там, где взяли' : 'Вернуть можно на торговой станции'; Npc.stageBack(ship, purse); return 'Груз возвращён, залог ' + n0(d || 0) + ' на счёте'; }
+    if (act === 'drop') { const r = Npc.stageDrop(ship, purse); return r.qty ? 'Сдано ' + n0(r.qty) + ' · оплата ' + n0(r.sum) + ', залог ' + n0(r.dep) : ship.bankBox ? 'На складе нет места — груз остался на борту' : 'Колония сейчас не принимает — груз вернулся банку, залог на счёте'; }
     const col = npcCol(ship.star, ship.planet) || station(ship.star, ship.planet), k = hold(id); if (!col) return 'Здесь это не принимают';
     const r = Colony.trade(col, surf, ship, k, haveOf(ship, k), 'sell', free);
     return r.err ? 'Не вышло: ' + r.err : 'Сдано ' + n0(r.qty) + ' · ' + n0(r.sum) + ' крипты';

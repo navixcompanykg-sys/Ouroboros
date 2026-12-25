@@ -74,8 +74,17 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: var(--muted); font-weight: 600;
 .menu { max-width: 420px; margin: 8vh auto 0; text-align: center; }
 .menu h1 { font-size: 34px; letter-spacing: 6px; margin: 0 0 4px; font-weight: 700; }
 .menu .sub { color: var(--muted); margin-bottom: 26px; }
-.menu .btn, .menu button { display: flex; justify-content: center; width: 100%; margin: 8px 0; font-size: 16px; min-height: 48px; }
+.menu .btn, .menu button { display: flex; justify-content: center; align-items: center; width: 100%; margin: 8px 0; font-size: 16px; min-height: 48px; }
 .menu .ship { margin-top: 22px; padding: 12px; text-align: left; }
+.menu[hidden] { display: none; }
+.menu h2 { font-size: 24px; margin: 0 0 4px; }
+#m-set { margin-top: 4vh; padding-bottom: 24px; }
+#m-set .sub { margin-bottom: 14px; }
+.keys { padding: 6px 14px 12px; text-align: left; }
+.keys h3 { margin: 12px 0 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.k-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.menu .k-row button { width: auto; min-width: 96px; min-height: 40px; margin: 3px 0; font-size: 15px; }
+#k-msg { min-height: 18px; font-size: 14px; }
 
 /* Сводка «По таблице компонентов» — те же числа, что на экране производства. */
 .st-row { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 3px 0;

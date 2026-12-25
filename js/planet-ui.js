@@ -101,6 +101,7 @@ const PlanetUI = (() => {
     const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
     const sel = ctxRef.selected();
     // Четыре угла (эскиз пользователя 2026-12-09) и кнопки разделов внизу по центру.
+    quickBar(ship); gainPop(ship);
     $('p-lt').innerHTML = panelPlanet();
     $('p-lb').innerHTML = panelShips();
     $('p-rt').innerHTML = panelColony();
@@ -612,11 +613,12 @@ const PlanetUI = (() => {
       (tradeMsg ? '<div class="note">' + tradeMsg + '</div>' : '') +
       '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи.' +
       (here ? '' : ' Чтобы торговать, посадите сюда активный корабль.') + '</div>';
+    h += ExchangeUI.html(tbl, ship, F.col.star, F.col.planet) + (F.col.station ? '<div class="ex-h">Склад этой станции</div>' : '');   // общая биржа станций
     h += Q.map(q => {
       const have = (ship.cargo || {})[q.key] || 0;
       const nSell = Math.min(have, q.buyQty), nBuy = Math.min(q.sellQty, Math.floor(free), Math.floor(wallet / Math.max(1e-9, q.ask)));
       const what = (q.buyQty > 0 ? 'берёт ' + n0(q.buyQty) + ' по ' + n0(Math.round(q.bid)) : 'не берёт') + ' · ' +
-        (q.sellQty > 0 ? 'даёт ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : 'не даёт');
+        (q.make ? 'банк сделает ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : q.sellQty > 0 ? 'даёт ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : 'не даёт');
       return '<div class="trade-row' + (q.buyQty > 0 || q.sellQty > 0 ? '' : ' zero') + '"><span>' + resName(q.key) + ' <i style="opacity:.7">' + what + '</i></span>' +
         '<b>' + n0(have) + '</b><input type="number" min="0" step="1" style="width:70px" value="' + (tradeQ[q.key] != null ? tradeQ[q.key] : Math.max(0, Math.floor(nSell || nBuy))) + '" data-q="trade:' + q.key + '">' +
         '<button data-tsell="' + q.key + '" ' + (here && nSell > 0 ? '' : 'disabled') + '>Продать</button>' +
@@ -956,12 +958,13 @@ const PlanetUI = (() => {
 
   // ---------- действия ----------
   function bind() {
+    ExchangeUI.bind(() => ({ tbl, ship: World.active() }));
     document.addEventListener('click', e => {
       // Вкладки живут в НИЖНЕЙ ЛЕНТЕ (#vtabs), а не в панели: после переноса их перестало
       // ловить, и разделы не переключались.
       // Панели по углам, окно гекса и окно раздела слушаются здесь же.
       const b = e.target.closest('#vtabs [data-view],[data-go],[data-shipto],[data-raze],' +
-        '#sect-body [data-task],#sect-body [data-tsell],#sect-body [data-tbuy],#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
+        '#sect-body [data-task],#sect-body [data-ex],#sect-body [data-tsell],#sect-body [data-tbuy],#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
         '#sect-body [data-order],#sect-body [data-take],#sect-body [data-put],#sect-body [data-rgo],' +
         '#sect-body [data-rtarget],#sect-body [data-upg],#sect-body [data-shut],' +
         '#hex-body [data-open],#hex-body [data-shut],#hex-body [data-build],#hex-body [data-cancel],#hex-body [data-act],' +
@@ -971,6 +974,7 @@ const PlanetUI = (() => {
         '#colony [data-put],#colony [data-rgo],#colony [data-rtarget],#colony [data-upg],#colony [data-shut],#con-modal [data-act]');
       if (!b || b.disabled) return;
       const ship = World.active(), sel = ctxRef.selected();
+      if (b.dataset.ex) { const m = ExchangeUI.click(b, tbl, ship); if (m) tradeMsg = m; World.save(); render(); return; }   // общая биржа станций
       if (b.dataset.task) { taskMsg = TasksUI.click(b, tbl, ship, ctxRef.surf); World.save(); render(); return; }   // сдать или взять задание банка
       if (b.dataset.tsell || b.dataset.tbuy) {  // сделка с чужой колонией (Colony.trade — та же, что на экране корабля)
         const F = foreign(); if (!F) return;
@@ -1177,6 +1181,33 @@ const PlanetUI = (() => {
       if (ship.mine) out.push({ q: ship.mine.q, r: ship.mine.r, text: '⏻', kind: 'site' });
     }
     return out;
+  }
+
+  // БЫСТРАЯ ДОБЫЧА НАД ПЛАНЕТОЙ (слово пользователя 2026-12-23): корабль здесь — сколько съёмов осталось из скольких в этом такте; чужая
+  // планета — «добыча недоступна». Числа — Ship.quickLeft, своих расчётов нет.
+  function quickBar(ship) {
+    const el = document.getElementById('quick'); if (!el) return;
+    const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit);
+    const Q = here && !ctxRef.surf.station ? Ship.quickLeft(ship, Date.now()) : null;
+    el.hidden = !Q; if (!Q) return;
+    const fo = Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index);
+    const off = fo || !Q.of;
+    el.className = off ? 'off' : Q.left ? '' : 'wait';
+    el.innerHTML = fo ? 'Чужая колония — добыча недоступна' : !Q.of ? 'Нет шахтёра — добыча недоступна'
+      : 'Быстрая добыча: осталось <b>' + Q.left + '</b> из ' + Q.of + (Q.left < Q.of ? '<i>полностью через ' + Math.floor(Q.sec / 60) + ':' + String(Q.sec % 60).padStart(2, '0') + '</i>' : '');
+  }
+  // ВСПЛЫВАЮЩИЕ ЦИФРЫ ДОБЫЧИ: было в трюме + добыто. Источник — счёт съёмов корабля (ship.hvStat): ловит и кнопку, и добычу «до полного трюма».
+  let gainSeen = null, gainT = 0;
+  function gainPop(ship) {
+    const H = ship.hvStat || { n: 0, got: {} }, was = gainSeen;
+    gainSeen = { id: ship.id, n: H.n, got: Object.assign({}, H.got) };
+    const el = document.getElementById('gain');
+    if (!el || !was || was.id !== ship.id || H.n <= was.n) return;
+    if (ship.star !== ctxRef.gstar.id || ship.planet !== ctxRef.planet.index) return;   // авторейс снял на другом теле
+    const rows = RESOURCES.map(r => ({ r, d: (H.got[r.key] || 0) - (was.got[r.key] || 0) })).filter(x => x.d >= 0.5);
+    el.innerHTML = '<div class="gc"><small>' + (rows.length ? 'В трюме + добыто' : 'Улов пуст') + '</small>' + rows.map((x, i) =>
+      '<div class="gr" style="animation-delay:' + i * 90 + 'ms"><span>' + x.r.name + '</span><em>' + n0(Math.max(0, ((ship.cargo || {})[x.r.key] || 0) - x.d)) + '</em><b>+' + n0(x.d) + '</b></div>').join('') + '</div>';
+    clearTimeout(gainT); gainT = setTimeout(() => { el.innerHTML = ''; }, 3600);
   }
 
   // Окно гекса открывает экран планеты (щелчок по карте или шару).

@@ -116,5 +116,15 @@ for (const [name, re] of [
   ['Эпизодов SOS', R('ЭПИЗОДЫ SOS: ', '(?:\\D|$)')],
 ]) P('| ' + name + ' | ' + pick(tB, re) + ' | ' + pick(text, re) + ' |');
 for (const k of ['ВАХТЫ:', 'НЕЗАВИСИМОСТЬ ВАХТ', 'НАСЕЛЕНИЕ И ПИЩА', 'УЛУЧШЕНИЯ АВТОСТРОЙКОЙ']) { const m = text.split('\n').find(l => l.startsWith(k)); if (m) P('\n' + m); }
+// ПУТЬ К НАУЧНОМУ ЦЕНТРУ И К ПОРТАЛУ — след вех (trace в сохранении, tools/colony.js traceVeha): когда сменился шаг и чего не хватает.
+if ((after.trace || []).length) {
+  const T = after.trace, ids = [...new Set(T.map(x => x.id))], last = {}; for (const x of T) last[x.id] = x;
+  for (const [title, pre] of [['ПУТЬ КОЛОНИЙ К НАУЧНОМУ ЦЕНТРУ', 'к'], ['ПУТЬ СТАНЦИЙ К ПОРТАЛУ', 'ст']]) {
+    P('\n## ' + title + '\n'); P('| Кто | шаги (сутки начала) | сейчас нужно: есть / свободно / надо · приход / расход в сутки | мешает |'); P('|---|---|---|---|');
+    for (const id of ids.filter(i => i.startsWith(pre))) { const R = T.filter(x => x.id === id), st = []; let p = null;
+      for (const x of R) if (x.step !== p) { st.push((x.step || '—') + (x.next && x.next !== x.step ? '→' + x.next : '') + ' (' + x.day + ')'); p = x.step; }
+      const x = last[id], nd = Object.entries(x.need || {}).filter(([, v]) => (v.free != null ? v.free : v.have) < v.need).map(([k, v]) => k + ' ' + v.have + (v.free != null ? ' / ' + v.free : '') + ' / ' + v.need + (v.in != null ? ' · ' + v.in + ' / ' + v.out : ''));
+      P('| ' + id + ' | ' + st.join(' → ') + ' | ' + (nd.join('; ') || 'всё есть') + ' | ' + (x.err || x.stop || '—') + ' |'); } }
+}
 fs.appendFileSync(report, lines.join('\n') + '\n');
 console.log('готово: ' + path.relative(ROOT, report));

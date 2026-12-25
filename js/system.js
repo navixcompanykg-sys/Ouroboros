@@ -26,10 +26,10 @@
   let v3 = !!S3; camReady = true;
   if (S3) S3.resize(cam.W, cam.H, cam.DPR);
   const VIEW3 = { pitch: 0.42, dist: 85, min: 0.06, max: 1.5 };   // наклон по умолчанию, рад; расстояние, мировые ед.; пределы наклона (ДОПУЩЕНИЯ)
-  // off — поворот камеры игроком относительно кормы, base — курс, за которым камера идёт плавно.
+  // off — поворот камеры игроком относительно кормы, base — курс (course3), за которым камера идёт плавно.
   const view3 = { off: 0, pitch: VIEW3.pitch, base: 0, dx: 0, dy: 0, was: false };
   const zoom3 = () => cam.H / 2 / Math.tan(Math.PI * 25 / 180) / (VIEW3.dist * Math.max(1, 0.9 * cam.H / cam.W));
-  function saveView3() { try { localStorage.setItem('ouro.v3.cam3', JSON.stringify({ off: view3.off, pitch: view3.pitch, zoom: cam.zoom })); } catch (_) { /* приватный режим */ } }
+  function saveView3() { try { localStorage.setItem('ouro.v3.cam3', JSON.stringify({ pitch: view3.pitch, zoom: cam.zoom })); } catch (_) { /* приватный режим */ } }
   // Камера вращается с зажатым Ctrl (слово пользователя: «контрл, так как кнопки альт нет на макбуках») или правой кнопкой мыши:
   // на Mac Ctrl + щелчок и есть правая кнопка, а с Ctrl + W в ручном полёте браузер закрывает вкладку.
   const turning = e => !!e && (e.ctrlKey || e.button === 2 || (e.buttons & 2) !== 0);
@@ -47,16 +47,53 @@
   function setView3(on) { v3 = on && !!S3; $('view3d').style.display = v3 ? 'block' : 'none'; lastScale = ''; }
   function homeView3() { view3.off = 0; view3.pitch = VIEW3.pitch; cam.zoomGoal = zoom3(); saveView3(); }   // вид по умолчанию — «Корабль»
   const ME_PX = 44;   // корабль игрока на экране не мельче
+  const CAM_WAR = { turn: 0.6, gain: 0.9 };   // доворот камеры в бою: предел, рад/с, и доля угла в секунду (ДОПУЩЕНИЕ)
+  const CAM_KEY = { turn: 0.8, tilt: 0.5, soft: 4 };   // рад/с: вращение и наклон камеры клавишами (ДОПУЩЕНИЕ)
+  const CAM_TURN = 1.4;   // рад/с (80° в секунду): быстрее камера не поворачивается — сход с орбиты без рывка (ДОПУЩЕНИЕ)
+  // КУРС КАМЕРЫ (слово пользователя 2026-12-22: «камера повёрнута по курсу; когда корабль разворачивается на торможение, камера всё равно по курсу»; «при
+  // вращении вокруг планеты, при выходе на орбиту камеру не вращать, пока корабль не сойдёт с орбиты»): куда корабль ЛЕТИТ, а не куда смотрит нос.
+  // null — камера стоит, как стояла: орбита, посадка, взлёт, стоянка и последний участок подлёта (там курс круто загибается на орбиту).
+  const CAM_AIM = 5;   // ДОПУЩЕНИЕ: скорость кружения на орбите около 2 ед./с, полёта — десятки
+  // Рейс — то, что меняется с каждым новым приказом лететь; null — стоянка, дрейф и ручной режим.
+  const trip3 = () => { const s = ship; return !['flying', 'coast', 'warpout'].includes(s.state) ? null : s.eco || s.warp || (s.target && s.target.follow) || s.target || s.planet || s.state; };
+  function course3() {
+    const s = ship, st = s.state;
+    // Бой (слово пользователя 2026-12-22: «в режиме боя камера повёрнута туда, куда у корабля больше ускорения»): по сумме тяги газа, бокового
+    // хода и тормоза (manAcc, manualStep); тяги нет — камера стоит, как стояла.
+    if (st === 'manual') return manAcc;
+    if (!['flying', 'coast', 'adrift', 'warpout', 'mstop'].includes(st)) return null;
+    const G = st === 'flying' ? (s.planet ? planetPos(s.planet, simT) : s.target) : null;
+    if (!G) return Math.hypot(s.vx, s.vy) > 1 ? Math.atan2(s.vy, s.vx) : null;
+    const dx = G.x - s.x, dy = G.y - s.y, d = Math.hypot(dx, dy); if (d < (s.planet ? s.planet.orbitR * 4 : 20)) return null;
+    const pv = s.planet ? planetVel(s.planet, simT) : { x: 0, y: 0 }, vx = s.vx - pv.x, vy = s.vy - pv.y, v = Math.hypot(vx, vy);   // скорость относительно цели
+    // Курс — куда корабль ДВИЖЕТСЯ. Цель подмешана весом CAM_AIM ед./с: она решает, только пока скорость мала (сход с орбиты, разворот через ноль).
+    // Прежде корабль, летящий мимо новой цели, показывался боком и задом: камера смотрела на цель, пока он не гасил старую скорость (проверка: 138° 13 секунд).
+    return Math.atan2(vy + dy / d * CAM_AIM, vx + dx / d * CAM_AIM);
+  }
   function stepView3(dt) {
+    // Клавиши камеры (js/keys.js, режим полёта): против часовой — если смотреть сверху, как на плоской карте (ось y вниз).
+    const kr = (camKeys.camR ? 1 : 0) - (camKeys.camL ? 1 : 0), kp = (camKeys.camUp ? 1 : 0) - (camKeys.camDown ? 1 : 0);
+    // Плавно (слово пользователя 2026-12-23: «слишком сильный заворот, сделай плавнее»): скорость набирается и гаснет, а не включается рывком.
+    const ks = 1 - Math.exp(-CAM_KEY.soft * dt), ease = (v, to) => { const n = v + (to - v) * ks; return !to && Math.abs(n) < 0.004 ? 0 : n; };
+    view3.vr = ease(view3.vr || 0, kr * CAM_KEY.turn); view3.vp = ease(view3.vp || 0, kp * CAM_KEY.tilt);
+    if (view3.vr) view3.off += view3.vr * dt;
+    if (view3.vp) view3.pitch = Math.max(VIEW3.min, Math.min(VIEW3.max, view3.pitch + view3.vp * dt));
     // Подъём над планетой на стоянке — плавно, чтобы приход на орбиту и уход с неё были без скачка.
     const D = shipDesign(World.active()), pk = ship.planet && ['orbit', 'landing', 'landed', 'takeoff'].includes(ship.state) && !ship.planet.sector;
     const need = pk ? Math.max(0, parkH(ship.planet, ship.planet.orbitR, lenAt(D, ME_PX, cam.zoom)) - Scene3D.shipHeight(D)) : 0;
     view3.lift = view3.lift == null ? need : view3.lift + (need - view3.lift) * (1 - Math.exp(-3 * dt));
     // За кораблём камера держится жёстко (на скорости света отставание — тысячи единиц); при возврате к нему сдвиг гаснет плавно.
+    // НОВЫЙ РЕЙС — СНОВА ПО КУРСУ (слово пользователя 2026-12-23: «камера смотрит не по курсу»): поворот игрока, сделанный раньше, переходит в курс камеры
+    // без рывка, и она доворачивается сама. В пути повернуть можно — поворот держится до следующего приказа.
+    const trip = trip3(); if (trip && trip !== view3.trip) { view3.base += view3.off; view3.off = 0; } view3.trip = trip;
     if (cam.follow) {
       if (!view3.was) { view3.dx = cam.x - ship.x; view3.dy = cam.y - ship.y; }
       const k = Math.exp(-5 * dt); view3.dx *= k; view3.dy *= k; cam.x = ship.x + view3.dx; cam.y = ship.y + view3.dy;
-      const d = Math.atan2(Math.sin(ship.heading - view3.base), Math.cos(ship.heading - view3.base)); view3.base += d * Math.min(1, dt * 1.8);
+      const go = course3(), d = go == null ? 0 : Math.atan2(Math.sin(go - view3.base), Math.cos(go - view3.base));
+      // В бою камера идёт за тягой мягче: W и D вместе или порознь меняют направление тяги сразу на 45…90°, и прежний доворот был рывком.
+      const war = ship.state === 'manual', want = war ? Math.max(-CAM_WAR.turn, Math.min(CAM_WAR.turn, d * CAM_WAR.gain)) : 0;
+      view3.wr = war ? (view3.wr || 0) + (want - (view3.wr || 0)) * (1 - Math.exp(-CAM_KEY.soft * dt)) : 0;
+      view3.base += war ? view3.wr * dt : Math.max(-CAM_TURN * dt, Math.min(CAM_TURN * dt, d * Math.min(1, dt * 1.8)));
     }
     view3.was = cam.follow;
   }
@@ -168,9 +205,9 @@
     selected = home;
 
     if (S3) S3.load(sys, belt, nebula);
-    if (v3) {                                    // 3D: сразу за кораблём, вид — какой оставил игрок
+    if (v3) {                                    // 3D: сразу за кораблём; наклон и расстояние — какие оставил игрок, поворот не хранится
       cam.follow = true; cam.x = ship.x; cam.y = ship.y; cam.zoomGoal = 0; view3.base = ship.heading; cam.zoom = zoom3();
-      try { const c = JSON.parse(localStorage.getItem('ouro.v3.cam3') || 'null'); if (c && isFinite(c.off) && isFinite(c.pitch) && c.zoom > 0) { view3.off = c.off; view3.pitch = c.pitch; cam.zoom = c.zoom; } } catch (_) { /* приватный режим */ }
+      try { const c = JSON.parse(localStorage.getItem('ouro.v3.cam3') || 'null'); if (c && isFinite(c.pitch) && c.zoom > 0) { view3.pitch = c.pitch; cam.zoom = c.zoom; } } catch (_) { /* приватный режим */ }
       placeCam3();
     } else {
       fitCamera();
@@ -266,8 +303,8 @@
     if (!opts.keepAfter) ship.after = null;   // «после прилёта — добывать» держится только через взлёт и ожидание курса
     if (!opts.tp) ship.tp = null;   // новый приказ отменяет ожидание телепорта
     // target: {planet} или {x, y}
-    if (ship.state === 'landed') { ship.pending = { target, mode }; startTakeoff(); return; }
-    if (ship.state === 'landing' || ship.state === 'takeoff') { ship.pending = { target, mode }; return; }
+    if (ship.state === 'landed') { ship.pending = { target, mode, slow: opts.slow }; startTakeoff(); return; }
+    if (ship.state === 'landing' || ship.state === 'takeoff') { ship.pending = { target, mode, slow: opts.slow }; return; }
     if (target.planet && ship.state === 'orbit' && ship.planet === target.planet) return;
     if (mode === 'eco') {
       ship.depart = null;
@@ -287,7 +324,9 @@
       // СХОД С ОРБИТЫ НА КУРСЕ (слово пользователя 2026-12-19: «у корабля, который вращается по орбите планеты, стартовая скорость не
       // нулевая — он может дождаться поворота в нужную сторону и сойти с орбиты с унаследованной скоростью вращения»): с орбиты корабль
       // ждёт точки, где скорость кружения смотрит на цель (DEPART_TOL), и уходит оттуда (opts.now — уже дождался).
-      if (ship.state === 'orbit' && !opts.now && !ship.eco) { ship.depart = { target }; say('Ждём выхода на курс — корабль сойдёт с орбиты, когда скорость кружения повернётся к цели'); renderCard(true); return; }
+      // ТОЛЬКО НА СКОРОСТИ ДО ПОЛОВИНЫ (opts.slow; слово пользователя 2026-12-22: «при режиме быстро и более половины скорости стартовать сразу… в этих режимах
+      // не экономим топливо, а стремимся к более быстрому старту»).
+      if (ship.state === 'orbit' && opts.slow && !opts.now) { ship.depart = { target }; say('Ждём выхода на курс — корабль сойдёт с орбиты, когда скорость кружения повернётся к цели'); renderCard(true); return; }
       ship.depart = null;
       ship.state = 'flying';
       World.setShip(null);
@@ -652,7 +691,7 @@
   }
   function setThrottle(mode) {
     if (ship.state === 'manual') {                   // ручной режим (R): экранные «Газ»/«Тормоз» — те же W/S
-      manKeys.KeyW = mode > 0; manKeys.KeyS = mode < 0;
+      manKeys.gas = mode > 0; manKeys.brake = mode < 0;
       $('b-gas').classList.toggle('on', mode === 1); $('b-brake').classList.toggle('on', mode === -1);
       return;
     }
@@ -689,7 +728,8 @@
   // manualThrust, притяжение звезды — propagate, как в дрейфе. Тормоз S — против скорости до остановки, без разворота (маневровые).
   // Выход — состояние 'mstop': полная тяга против скорости до остановки, потом стоп ('idle').
   const MAN_SIDE = 0.5;   // ДОПУЩЕНИЕ: боковая тяга (A/D) — половина главной
-  const manKeys = {};
+  const manKeys = {}; let manAcc = null;             // manAcc — куда сейчас тянут двигатели в ручном режиме, рад (null — тяги нет)
+  const manText = () => { const K = Keys.of; return `Ручное управление · ${K('turnL')}/${K('turnR')} поворот, ${K('gas')} газ, ${K('brake')} тормоз, ${K('left')}/${K('right')} вбок · ${K('mode')} — выход`; };
   function manualToggle() {
     const s = ship, st = s.state;
     if (st === 'manual') { s.state = 'mstop'; say('Ручное управление выключено — корабль гасит скорость'); renderCard(true); return; }
@@ -698,25 +738,27 @@
     if (st === 'orbit') World.setShip(null);
     setThrottle(0); s.depart = null;
     s.eco = null; s.pending = null; s.cruise = null; s.capturing = false; s.planet = null; s.target = null; s.jumpIn = false;
-    s.state = 'manual';
+    s.state = 'manual'; manAcc = null;
+    view3.base += view3.off; view3.off = 0;          // поворот игрока — в курс камеры: без рывка, а дальше она смотрит точно по ускорению
     if (s.heading == null) s.heading = Math.hypot(s.vx, s.vy) > 1e-3 ? Math.atan2(s.vy, s.vx) : -Math.PI / 2;
     pt = null; renderPt(); setFollow(true);
-    say('Ручное управление: Q/E — поворот, W — газ, S — тормоз, A/D — вбок, R — выход'); renderCard(true);
+    say(manText()); renderCard(true);
   }
-  // Тяга за кадр в ручном режиме (k — нажатые клавиши); возвращает, была ли тяга.
+  // Тяга за кадр в ручном режиме (k — нажатые действия (js/keys.js)); возвращает, была ли тяга.
   function manualStep(s, dt) {
     const k = manKeys, can = s.fuel > 0 && s.accel > 0 && !Ship.sosOf(World.active());
-    if (k.KeyQ) s.heading -= TURN_RATE * dt;          // против часовой на экране (ось y экрана — вниз)
-    if (k.KeyE) s.heading += TURN_RATE * dt;
+    if (k.turnL) s.heading -= TURN_RATE * dt;          // против часовой на экране (ось y экрана — вниз)
+    if (k.turnR) s.heading += TURN_RATE * dt;
     const v0 = Math.hypot(s.vx, s.vy), a = can ? accelAt(s.accel, v0) * dt : 0;
     const hx = Math.cos(s.heading), hy = Math.sin(s.heading);
     let ax = 0, ay = 0, used = 0;
     if (a > 0) {
-      if (k.KeyW) { ax += hx * a; ay += hy * a; used += a; }
-      if (k.KeyA) { ax += hy * a * MAN_SIDE; ay -= hx * a * MAN_SIDE; used += a * MAN_SIDE; }   // влево от носа
-      if (k.KeyD) { ax -= hy * a * MAN_SIDE; ay += hx * a * MAN_SIDE; used += a * MAN_SIDE; }   // вправо от носа
-      if (k.KeyS && v0 > 1e-6) { const b = Math.min(a, v0); ax -= s.vx / v0 * b; ay -= s.vy / v0 * b; used += b; }
+      if (k.gas) { ax += hx * a; ay += hy * a; used += a; }
+      if (k.left) { ax += hy * a * MAN_SIDE; ay -= hx * a * MAN_SIDE; used += a * MAN_SIDE; }   // влево от носа
+      if (k.right) { ax -= hy * a * MAN_SIDE; ay += hx * a * MAN_SIDE; used += a * MAN_SIDE; }   // вправо от носа
+      if (k.brake && v0 > 1e-6) { const b = Math.min(a, v0); ax -= s.vx / v0 * b; ay -= s.vy / v0 * b; used += b; }
     }
+    manAcc = Math.hypot(ax, ay) > 1e-9 ? Math.atan2(ay, ax) : null;
     s.vx += ax; s.vy += ay;
     const v = Math.hypot(s.vx, s.vy);
     if (v > s.maxSpeed) { s.vx *= s.maxSpeed / v; s.vy *= s.maxSpeed / v; }
@@ -986,11 +1028,12 @@
     if (['landed', 'landing', 'takeoff'].includes(ship.state)) { say('Сначала взлетите с планеты'); return; }
     if (combatLocked('уход из системы')) return;
     if (!(ship.accel > 0)) { say('У корабля нет двигателей — лететь нечем'); return; }
-    const est = warpEstimate(ship.stats, WARP_MODES[mode] ? mode : 'fast');
+    const kpc = Math.hypot(to.x - from.x, to.y - from.y), est = warpEstimate(ship.stats, WARP_MODES[mode] ? mode : 'fast', kpc);
     // ПИЩА ЗА СКАЧОК — ИЗ ЖИЗНЕОБЕСПЕЧЕНИЯ (ТЗ §7.0, 2026-12-13): не хватит — экипаж погибнет, поэтому не пускаем.
-    if (!est.noJump && typeof Ship !== 'undefined') {
-      const jc = Ship.jumpCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), Math.hypot(to.x - from.x, to.y - from.y));
-      if (!jc.ok) { say(`Жизнеобеспечения не хватит на скачок: путь — ${fmtDays(jc.needDays)} пищи экипажа, в запасе ${fmtDays(jc.haveDays)}. Летите прыжками через ближние звёзды — при посадке ЖО пополнится из трюма`); return; }
+    // «Экономно» — без скачка, но экипаж ест все часы и сутки пути, хотя переход у игрока занимает 10 секунд.
+    if (typeof Ship !== 'undefined') {
+      const jc = Ship.jumpCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), est.noJump ? 0 : kpc, est.accel + est.cruise + est.brake);
+      if (!jc.ok) { say(`Жизнеобеспечения не хватит на ${est.noJump ? 'перелёт «Экономно»' : 'скачок'}: путь — ${fmtDays(jc.needDays)} пищи экипажа, в запасе ${fmtDays(jc.haveDays)}. Летите прыжками через ближние звёзды — при посадке ЖО пополнится из трюма`); return; }
     }
     if (isFinite(ship.fuelMax) && ship.fuel < est.fuel * ship.fuelMax) {
       // Быстро не тянет, экономно хватает — предлагаем экономный режим (решение пользователя).
@@ -1220,7 +1263,7 @@
         else if (s.anim >= 1 && s.state === 'takeoff') {
           s.state = 'orbit'; renderCard();
           World.setShip(s.planet.index, false);
-          if (s.pending) { const p = s.pending; s.pending = null; orderFlyTo(p.target, p.mode, { keepAfter: true }); if (p.cruise && s.state === 'flying') s.cruise = p.cruise; else if (p.cruise && s.depart) s.depart.cruise = p.cruise; }
+          if (s.pending) { const p = s.pending; s.pending = null; orderFlyTo(p.target, p.mode, { keepAfter: true, slow: p.slow }); if (p.cruise && s.state === 'flying') s.cruise = p.cruise; else if (p.cruise && s.depart) s.depart.cruise = p.cruise; }
         }
       }
     }
@@ -1274,7 +1317,7 @@
     if (cam.follow && !v3) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.14) / p.orbitR;
     renderCard();
     // ПРИЛЕТЕЛ К СТАНЦИИ — сразу её окно со «Стыковкой» (иначе пришлось бы снова искать станцию двойным щелчком)
-    if (p.station) openPoint({ planet: p }, p.name, 'станция');
+    if (p.station) { selected = null; pick = null; renderCard(true); openPoint({ planet: p }, p.name, 'станция'); }   // открыто одно окно
     // «ЛЕТЕТЬ И ДОБЫВАТЬ» (слово пользователя 2026-12-19: «при выделении поля астероидов нет кнопок встать на орбиту или добывать»):
     // прилетел к сектору — сразу на добычу (та же посадка, startLanding)
     if (ship.after && ship.after.land === p.index) { ship.after = null; startLanding(); }
@@ -2440,8 +2483,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     return true;
   }
 
-  // ЩЕЛЧОК — ВЫДЕЛИТЬ, ДВОЙНОЙ — ОТКРЫТЬ (слово пользователя 2026-12-18: «одиночный щелчок выделяет объект, двойной открывает окно
-  // взаимодействия с ним, иначе сейчас корабль может полететь куда-то из-за мисклика»). tapTarget — что под курсором:
+  // ЩЕЛЧОК ПО ОБЪЕКТУ — ВЫДЕЛИТЬ И ОТКРЫТЬ ЕГО ОКНО, прежнее выделение и окно снимаются (слово пользователя 2026-12-22: «при разовом выделении
+  // объекта по первому клику должно появляться окно объекта, со старого выделение снимается»). Корабль от щелчка никуда не летит — только кнопкой окна.
+  // Двойной нужен там, где он — действие: пустое место (лететь в точку) и сгусток антиматерии (подобрать). tapTarget — что под курсором:
   // { key — тот же объект при повторе, name, at() — где он в мире сейчас (для рамки выделения), open() — окно или действие }.
   // Двойной — второй щелчок по тому же объекту не позже DBL_MS и не дальше DBL_PX от первого.
   const DBL_MS = 450, DBL_PX = 16;
@@ -2484,16 +2528,15 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const T = tapTarget(sx, sy), now = performance.now();
     if (ship.state === 'manual') { pick = T; fireAt(T); return; }   // боевой режим (R): щелчок — огонь по объекту
     const dbl = lastTap && lastTap.key === T.key && now - lastTap.t < DBL_MS && Math.hypot(sx - lastTap.x, sy - lastTap.y) < DBL_PX;
+    const act = T.key === 'pt' || T.key.slice(0, 2) === 'am';   // двойной щелчок — действие, а не окно
+    if (!act && pick && pick.key === T.key && (selected || pt)) return;   // окно этого объекта уже открыто — выбранную в нём скорость не сбрасывать
     if (T.key.slice(0, 2) !== 'am') amSel = null;
-    if (dbl) {
-      lastTap = null;
-      selected = null; pt = null; renderPt(); renderCard(true);   // открыть окно ЭТОГО объекта, прежнее — закрыть
-      T.open();
-      return;
-    }
-    lastTap = { key: T.key, t: now, x: sx, y: sy };
+    selected = null; pt = null; renderPt();
+    lastTap = act && !dbl ? { key: T.key, t: now, x: sx, y: sy } : null;
     pick = T;
-    if (T.first) { T.first(); renderCard(true); }
+    if (act && !dbl && T.first) T.first();
+    renderCard(true);
+    if (!act || dbl) T.open();
   }
   // Рамка выделения (одиночный щелчок): уголки вокруг объекта и имя — объект движется, рамка за ним.
   function drawPick() {
@@ -2509,7 +2552,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     }
     ctx.stroke();
     ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = war ? 'rgba(255,200,190,0.95)' : 'rgba(200,225,255,0.95)';
-    ctx.fillText(pick.name + (war ? ' · цель' : ' · двойной щелчок — открыть'), s.x, s.y - R - 6);
+    if (war || !/^(p\d|st)/.test(pick.key)) ctx.fillText(pick.name + (war ? ' · цель' : pick.key === 'pt' ? ' · двойной щелчок — лететь' : pick.key.slice(0, 2) === 'am' ? ' · двойной щелчок — подобрать' : ''), s.x, s.y - R - 6);
     ctx.restore();
   }
 
@@ -2551,13 +2594,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     $('pt-eco').hidden = !isFinite(ship.fuelMax);
   }
   $('pt-k').addEventListener('input', () => { if (pt) { pt.k = +$('pt-k').value; renderPt(); } });
-  $('pt-close').onclick = () => { pt = null; renderPt(); };
+  $('pt-close').onclick = () => { pt = null; pick = null; renderPt(); };
   // Последняя выбранная скорость окна (%, localStorage) — ею же летит двойной щелчок по пустому месту (слово пользователя 2026-12-19:
   // «двойной щелчок по пустому космосу — лететь в выбранную точку без расчёта скорости, с последней выбранной»).
   const ptKGet = () => { try { const v = +localStorage.getItem('ouro.v3.ptk'); return v >= 5 && v <= 100 ? v : 100; } catch (_) { return 100; } };
   const ptKSet = v => { try { localStorage.setItem('ouro.v3.ptk', String(v)); } catch (_) { /* приватный режим */ } };
-  function flyCapped(target, cap) {
-    orderFlyTo(target, 'fast');
+  const SLOW_K = 50;   // %: выше — старт с орбиты сразу, до неё включительно — ждём выхода на курс (слово пользователя: «более половины скорости»)
+  function flyCapped(target, cap, k) {
+    orderFlyTo(target, 'fast', { slow: k <= SLOW_K });
     if (cap && ship.state === 'flying') ship.cruise = cap;   // orderFlyTo сбрасывает cruise — потолок ставим после
     else if (cap && ship.pending) ship.pending.cruise = cap;
     else if (cap && ship.depart) ship.depart.cruise = cap;   // ждёт выхода на курс
@@ -2565,15 +2609,15 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   function flyPoint(target) {                          // без окна, с последней скоростью
     if (!(ship.accel > 0)) { say('У корабля нет двигателей — лететь нечем'); return; }
     const k = ptKGet();
-    flyCapped(target, k < 100 ? Math.max(1, estimateFast(target).peak * k / 100) : null);
+    flyCapped(target, k < 100 ? Math.max(1, estimateFast(target).peak * k / 100) : null, k);
     if (k < 100) say('Полёт в точку: скорость ' + k + ' % от наибольшей');
   }
   $('pt-fly').onclick = () => {
     if (!pt || !pt.full) return;
-    const cap = pt.k < 100 ? Math.max(1, pt.full.peak * pt.k / 100) : null, target = pt.target;
+    const k = pt.k, cap = k < 100 ? Math.max(1, pt.full.peak * k / 100) : null, target = pt.target;
     ptKSet(pt.k);
     pt = null; renderPt();
-    flyCapped(target, cap);
+    flyCapped(target, cap, k);
   };
   // Кнопка стыковки следует за состоянием корабля (посадка и взлёт идут анимацией) — раз в 0,2 с, без пересчёта полёта.
   function ptDockSync() {
@@ -2595,7 +2639,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // «Корабль» — всегда вид по умолчанию: 3D, камера сзади корабля, исходные наклон и расстояние (без WebGL — слежение на карте).
   $('b-follow').onclick = () => {
     if (!S3) { setFollow(!cam.follow); return; }
-    if (!v3) { setView3(true); view3.base = ship.heading; view3.was = true; view3.dx = view3.dy = 0; cam.zoom = zoom3(); }
+    if (!v3) { setView3(true); view3.base = course3() ?? ship.heading; view3.was = true; view3.dx = view3.dy = 0; cam.zoom = zoom3(); }
     setFollow(true); homeView3();
   };
   // «Газ»: удержание пальцем/мышью и клавиша W (по коду клавиши — работает и в русской раскладке).
@@ -2604,15 +2648,31 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     $(id).addEventListener('pointerdown', e => { e.preventDefault(); $(id).setPointerCapture(e.pointerId); setThrottle(mode); });
     for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) $(id).addEventListener(ev, () => { if (throttle === mode) setThrottle(0); });
   }
-  const KEYS = { KeyW: 1, KeyS: -1 }, MAN = ['KeyQ', 'KeyE', 'KeyW', 'KeyS', 'KeyA', 'KeyD'];   // по коду клавиши — и в русской раскладке
+  // КЛАВИШИ — по привязке игрока (js/keys.js, «Настройки» в меню). В полёте A/D вращают камеру, Q/E меняют её наклон; в бою те же клавиши — корабль.
+  const camKeys = {}, THR = { gas: 1, brake: -1 };
+  let thrKey = null;                                 // клавиша, которой держат «Газ»/«Тормоз»
+  const keysUp = () => { thrKey = null; setThrottle(0); for (const k in manKeys) manKeys[k] = false; for (const k in camKeys) delete camKeys[k]; };
+  const typing = t => t && t.matches && t.matches('input:not([type=range]), textarea, select');
   addEventListener('keydown', e => {
-    if (e.target instanceof HTMLInputElement) return;
-    if (e.code === 'KeyR' && !e.repeat) { manualToggle(); return; }
-    if (ship.state === 'manual') { if (MAN.includes(e.code)) manKeys[e.code] = true; return; }
-    if (KEYS[e.code] && !e.repeat) setThrottle(KEYS[e.code]);
+    if (typing(e.target) || e.metaKey || e.altKey) return;
+    const war = ship.state === 'manual', a = Keys.actionOf(e.code, war ? 'war' : 'fly'); if (!a) return;
+    if (/^(Arrow|Space|Page|Home|End|Slash|Quote)/.test(e.code)) e.preventDefault();   // не прокручивать страницу и не нажимать кнопку в фокусе
+    if (a === 'mode') { if (!e.repeat) { for (const k in camKeys) delete camKeys[k]; manualToggle(); } return; }
+    if (war) { manKeys[a] = e.code; return; }
+    if (THR[a]) { if (!e.repeat) { thrKey = e.code; setThrottle(THR[a]); } return; }
+    camKeys[a] = e.code;
   });
-  addEventListener('keyup', e => { manKeys[e.code] = false; if (KEYS[e.code] === throttle) setThrottle(0); });
-  addEventListener('blur', () => { setThrottle(0); for (const k in manKeys) manKeys[k] = false; });
+  addEventListener('keyup', e => {
+    if (e.key === 'Meta') { keysUp(); return; }      // пока зажат Cmd, macOS не сообщает об отпущенных клавишах
+    for (const M of [manKeys, camKeys]) for (const k in M) if (M[k] === e.code) { delete M[k]; if (M === camKeys) saveView3(); }
+    if (thrKey === e.code) { thrKey = null; setThrottle(0); }
+  });
+  addEventListener('blur', keysUp);
+  { const K = Keys.of; $('b-gas').textContent = `Газ (${K('gas')})`; $('b-brake').textContent = `Тормоз (${K('brake')})`;
+    $('b-gas').title = `Газ: пока зажато — двигатель тянет по носу корабля (клавиша ${K('gas')})`;
+    $('b-brake').title = `Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша ${K('brake')})`;
+    $('g-mode').title = `Режим: полёт или бой (клавиша ${K('mode')}). Бой — ручное управление ${K('turnL')}/${K('turnR')}, ${K('gas')}/${K('brake')}, ${K('left')}/${K('right')}, щелчок по объекту — огонь`;
+    $('hint-keys').textContent = `${K('camL')}/${K('camR')} — вращать камеру, ${K('camUp')}/${K('camDown')} — выше и ниже · ${K('mode')} — ручное управление · ${K('gas')}/${K('brake')} — газ и тормоз`; }
   $('g-mode').onclick = () => manualToggle();
   // Орудие вверху: левый щелчок — вкл/выкл, правый (и долгое нажатие на телефоне — contextmenu) — меню орудия.
   const gunToggle = (map, id) => { const P = gunPrefs(); if (P[map][id]) delete P[map][id]; else P[map][id] = true; gunPrefsSave(); };
@@ -2639,7 +2699,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   $('b-fit').onclick = () => { setView3(false); setFollow(false); fitCamera(); };
   $('b-galaxy').onclick = () => { location.href = World.galaxyUrl(); };
   $('minigal').onclick = () => { location.href = World.galaxyUrl(); };
-  $('c-close').onclick = () => { selected = null; renderCard(true); };
+  $('c-close').onclick = () => { selected = null; pick = null; renderCard(true); };
   $('b-fly').onclick = () => selected && orderFlyTo({ planet: selected }, 'fast');
   $('b-eco').onclick = () => selected && orderFlyTo({ planet: selected }, 'eco');
   $('b-mine').onclick = () => { if (!selected) return; const p = selected; orderFlyTo({ planet: p }, 'fast'); ship.after = { land: p.index }; renderCard(true); };
@@ -2695,7 +2755,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       case 'coast': return `По дуге к ${en}${fly} · прибытие через ${Math.max(0, Math.ceil(e.legs[e.legs.length - 1].tb - simT))} с`;
       case 'adrift': return s.fuel > 0 ? (throttle > 0 ? 'Ручной полёт · газ' : throttle < 0 ? 'Ручной полёт · тормоз' : 'Ручной полёт · по инерции')
         : s.halted ? 'Нет энергии — корабль встал' : 'Нет энергии — корабль гасит скорость';
-      case 'manual': return 'Ручное управление · Q/E поворот, W газ, S тормоз, A/D вбок · R — выход';
+      case 'manual': return manText();
       case 'mstop': return 'Гасим скорость…';
       case 'orbit': return s.depart ? `Ждём выхода на курс: ${Math.ceil(s.departLeft || 0)} с · на орбите ${pn}` : `На орбите ${pn}`;
       case 'landing': return `Посадка на ${pn}…`;
@@ -2972,6 +3032,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
 
   // Отладка из консоли: __dbg().ship, __dbg().screenOf(2) — экранные координаты планеты.
   window.__dbg = () => ({ sys, ship, cam, simT, selected, belt, shots,   // shots — летящие выстрелы боевого режима
+    cam3: dt => { stepView3(dt); return { base: view3.base, course: course3() }; },   // шаг камеры и её курс (проверка)
     fire: () => pick && fireAt(pick),   // огонь по выделенной цели (проверка выстрелов)
     est: (x, y, cap) => estimateFast({ x, y }, cap),   // прикидка полёта в точку (проверка облёта звезды)
     screenOf: i => { const p = planetPos(sysBody(sys, i), simT); return toScreen(p.x, p.y); },

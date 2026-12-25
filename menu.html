@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="css/shipyard.css">
 </head>
 <body class="page">
-<div class="menu">
+<div class="menu" id="m-main">
   <h1>УРОБОРОС</h1>
   <div class="sub">галактика · системы · планеты</div>
   <a class="btn primary" href="index.html">Играть</a>
@@ -17,8 +17,17 @@
   <a class="btn" href="reference.html">Справочник</a>
   <a class="btn" href="prices.html">Расценки</a>
   <a class="btn" href="components.html">Компоненты и производство</a>
+  <button id="b-set">Настройки</button>
   <button id="b-newgal">Новый мир</button>
   <div class="glass ship" id="ship"></div>
+</div>
+<div class="menu" id="m-set" hidden>
+  <h2>Настройки</h2>
+  <div class="sub">Нажмите на клавишу справа, затем новую на клавиатуре</div>
+  <div class="glass keys" id="keys"></div>
+  <div class="warn" id="k-msg" role="status"></div>
+  <button id="k-reset">Вернуть исходные клавиши</button>
+  <button id="k-back" class="primary">Назад в меню</button>
 </div>
 <script src="js/serve-guard.js"></script>
 <script src="js/data.js"></script>
@@ -28,6 +37,7 @@
 <script src="js/surface.js"></script>
 <script src="js/world.js"></script>
 <script src="js/ships.js"></script>
+<script src="js/keys.js"></script>
 <script>
 // Меню: вход в игру, конструктор, новый мир; внизу — корабль игрока коротко.
 (() => {
@@ -37,6 +47,28 @@
   document.getElementById('ship').innerHTML =
     `<b>Ваш корабль: ${d.name}</b><div class="muted small-text">${st.cls.name} · ${st.mass} т · систему проходит за ` +
     `${t < 120 ? Math.round(t) + ' с' : (t / 60).toFixed(1).replace('.', ',') + ' мин'} · ${fuel}</div>`;
+  // Настройки: привязка клавиш (js/keys.js). wait — действие, которое ждёт новую клавишу; Esc — отмена, второй Esc — назад.
+  const $ = id => document.getElementById(id), GROUPS = [['fly', 'Полёт'], ['war', 'Бой'], ['all', 'Полёт и бой']];
+  let wait = null;
+  const draw = () => {
+    $('keys').innerHTML = GROUPS.map(([m, t]) => `<h3>${t}</h3>` + Keys.ACTIONS.filter(a => a.mode === m).map(a =>
+      `<div class="k-row"><span>${a.name}</span><button data-k="${a.id}" class="${wait === a.id ? 'on' : ''}" aria-label="${a.name}: ${Keys.of(a.id)}, изменить">${wait === a.id ? 'нажмите…' : Keys.of(a.id)}</button></div>`).join('')).join('');
+  };
+  const show = on => { wait = null; $('k-msg').textContent = ''; $('m-main').hidden = on; $('m-set').hidden = !on; draw(); scrollTo(0, 0); };
+  const focus = id => { const b = $('keys').querySelector(`[data-k="${id}"]`); if (b) b.focus(); };
+  $('b-set').onclick = () => show(true);
+  $('k-back').onclick = () => show(false);
+  $('k-reset').onclick = () => { Keys.reset(); wait = null; $('k-msg').textContent = 'Клавиши возвращены к исходным'; draw(); };
+  $('keys').onclick = e => { const b = e.target.closest('[data-k]'); if (!b) return; wait = wait === b.dataset.k ? null : b.dataset.k; $('k-msg').textContent = ''; draw(); focus(b.dataset.k); };
+  addEventListener('keydown', e => {
+    if ($('m-set').hidden) return;
+    if (!wait) { if (e.key === 'Escape') show(false); return; }
+    if (/^(Control|Shift|Alt|Meta)/.test(e.key) || e.ctrlKey || e.metaKey) return;
+    e.preventDefault(); const id = wait;
+    if (e.key !== 'Escape') { const err = Keys.set(id, e.code); $('k-msg').textContent = err || ''; if (err) return; }
+    wait = null; draw(); focus(id);
+  });
+  addEventListener('keyup', e => { if (e.code === 'Space' && !$('m-set').hidden && e.target.dataset && e.target.dataset.k) e.preventDefault(); });   // пробел назначен — не нажимать кнопку снова
   document.getElementById('b-newgal').onclick = () => {
     if (!confirm('Сгенерировать новую галактику? Корабль окажется у стартовой звезды нового мира.')) return;
     location.href = `index.html?g=${(Math.random() * 2 ** 31) >>> 0}`;

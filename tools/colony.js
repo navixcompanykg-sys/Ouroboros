@@ -594,10 +594,11 @@ function* worldSlotGen(slot, shared) {
   // --near=R (кпк): соседние колонии — первая на случайной звезде, остальные на случайных звёздах не дальше R от неё
   // (просьба пользователя 2026-12-15: «прогон 3 случайных соседствующих колоний»)
   const NEAR = +arg('near', 0);
-  const near = NEAR > 0 && NEAR_ANCHOR ? gal.stars.filter(g => Math.hypot(g.x - NEAR_ANCHOR.x, g.y - NEAR_ANCHOR.y) <= NEAR).map(g => g.id) : null;
+  const near = NEAR > 0 && NEAR_ANCHOR ? gal.stars.filter(g => Math.hypot(g.x - NEAR_ANCHOR.x, g.y - NEAR_ANCHOR.y) <= NEAR && W.startZone(g)).map(g => g.id) : null;
+  const edge = gal.stars.filter(W.startZone).map(g => g.id);   // посев только на окраине — правило игры (World.startZone)
   const spot = () => {
     for (let n = 0; n < 5000; n++) {
-      const id = near && near.length ? near[Math.floor(rnd() * near.length)] : Math.floor(rnd() * gal.stars.length);
+      const id = near && near.length ? near[Math.floor(rnd() * near.length)] : edge[Math.floor(rnd() * edge.length)];
       if (takenSet.has(id)) continue;
       takenSet.add(id); taken.add(id);
       const i = W.startPlanetIndex(id, true);
@@ -720,6 +721,28 @@ function colonyDetail(r, surf, w) {
 // прежние 12 отдельных процессов (колонии друг друга не видят).
 const SHARED = argv.includes('--shared');
 let SHARED_OUT = null;
+// СЛЕД ВЕХ — раз в сутки по каждой колонии и станции торговца: какая веха следующая, чего на неё не хватает, куда уходит это сырьё
+// (слово пользователя 2026-12-23: «посмотрим, почему не приходят к научному центру и движутся ли станции к порталу»). Считается на
+// КОПИИ (JSON), поэтому ход мира не трогает; расчёты — игры (milestoneNow, growthView, canUpgrade, ledger). Лежит в сохранении: trace.
+const VEHA_TRACE = [];
+function traceVeha(day, id, col, star) {
+  if (!col) return;
+  const c = JSON.parse(JSON.stringify(col)), L = (c.buildings || []).filter(b => !b.dead), top = k => Math.max(0, ...L.filter(b => b.kind === k).map(b => b.lvl || 1));
+  const x = { day, id, star, crypto: Math.round(c.crypto || 0), pop: c.pop || 0, n: L.length, prods: L.filter(b => b.kind === 'prod').length, load: +(c.prodLoad || 0).toFixed(2), goal: c.buildGoal || null,
+    lvl: { prod: top('prod'), port: top('port'), reactor: top('reactor'), science: top('science'), dome: top('dome'), portal: top('portal') } };
+  try {
+    const M = Colony.milestoneNow(c), V = Colony.growthView(c), m = (V && V.m) || M;
+    x.next = M && M.kind + M.lvl; x.step = m && m.kind + m.lvl;
+    if (m) {
+      const G = Colony.ledger(c, null).raw; x.need = {};
+      for (const k in m.raw) { const r = G[k] || {}; x.need[k] = { need: m.raw[k], have: Math.round((c.stock || {})[k] || 0), free: Math.round(Colony.rawFree(c, k)), in: Math.round(r.in || 0), out: Math.round(r.out || 0) }; }
+      for (const k in m.comp) x.need[k] = { need: m.comp[k], have: Math.round((c.comp || {})[k] || 0) };
+      const pr = L.filter(b => b.kind === m.kind).sort((a, b) => b.lvl - a.lvl)[0];
+      x.stop = (m.lvl > 1 && pr ? Colony.canUpgrade(c, pr) : null) || c.growWhy || c.msWhy || null; x.limit = (V && V.limit) || [];
+    }
+  } catch (e) { x.err = String(e.message || e); }
+  VEHA_TRACE.push(x);
+}
 async function runShared(N) {
   const gal = galaxy(), W = G.World, saved = WLOAD ? JSON.parse(fs.readFileSync(WLOAD, 'utf8')) : null;
   const traders = saved && saved.traders ? saved.traders : [];
@@ -740,12 +763,15 @@ async function runShared(N) {
         ownTick = TICK; ownMap = {};
         const built = c => c && c.buildings && c.buildings.some(b => !b.dead);
         for (const c of cols()) if (built(c)) ownMap[c.star + ':' + c.planet] = c.owner;
-        for (const t of traders) if (t.station && built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = 'trader:' + t.id;
+        for (const t of traders) if (t.station) {
+          if (built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = 'trader:' + t.id;
+          for (const k in t.station.npcSubs || {}) if (built(t.station.npcSubs[k])) ownMap[k] = 'trader:' + t.id;
+        }
       }
       return ownMap[star + ':' + planet] || null;
     },
   });
-  const world = { galaxy: () => gal, colonies: cols, colonyAt: (s, i) => cols().find(c => c.star === s && c.planet === i) || null };
+  const world = { galaxy: () => gal, colonies: cols, colonyAt: (s, i) => cols().find(c => c.star === s && c.planet === i) || traders.reduce((a, t) => a || ((t.station || {}).npcSubs || {})[s + ':' + i], null) || null };
   const TR_HOLD = { v: 0 }, SHARED_TAKEN = new Set();
   const CHAIN = new Set(((argv.find(x => x.startsWith('--nochain=')) || '').slice(10)).split(',').filter(Boolean).map(Number));
   let TICK = saved ? saved.slots[0].t : 0;
@@ -780,6 +806,10 @@ async function runShared(N) {
       G.Npc.traderBeat(tbl, surfAll, now, 0);
       sosSeen();
     }
+    if (TICK % COL.DAY_TICKS === 0 && TICK <= END && !argv.includes('--notrace')) {
+      for (const S of slots) if (S.cur) { Colony.usePurse(S.purse); traceVeha(TICK / COL.DAY_TICKS, 'к' + S.cur.star, S.cur.col, S.cur.star); }
+      Colony.usePurse(TR_HOLD); for (const t of traders) if (t.station) traceVeha(TICK / COL.DAY_TICKS, 'ст' + (t.id % 100), Object.assign({}, t.station, { crypto: t.crypto }), t.station.star);
+    }
     if (TICK % COL.DAY_TICKS === 0) process.stderr.write('  общий мир: ' + (TICK / COL.DAY_TICKS) + ' сут\n');
   }
   return { slots: slots.map(S => S.res), traders, exchange, colonies: slots.map(S => S.last).filter(Boolean) };
@@ -806,7 +836,7 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
     const lives = all.flatMap(x => x.lives);
     if (WSAVE) {
       fs.writeFileSync(WSAVE, JSON.stringify({ made: new Date().toISOString().slice(0, 16), gseed: GSEED, seed: arg('seed', 20261209), slots: all.map(x => x.save),
-        shared: SHARED || undefined, traders: SHARED ? SHARED_OUT.traders : undefined, exchange: SHARED ? SHARED_OUT.exchange : undefined }));
+        shared: SHARED || undefined, traders: SHARED ? SHARED_OUT.traders : undefined, exchange: SHARED ? SHARED_OUT.exchange : undefined, trace: VEHA_TRACE.length ? VEHA_TRACE : undefined }));
       console.log('СОХРАНЕНО: мир на ' + day(all[0].save.t) + ' сут → ' + path.relative(ROOT, WSAVE) + ' · продолжить: --world --wload --ticks=N');
     }
     const STAGES = [['base', 'база'], ['mfarm', 'майн.ферма'], ['prod2', 'произв.2'], ['comps', 'компоненты'], ['port', 'КОСМОДРОМ'], ['science', 'НАУЧ.ЦЕНТР']];
@@ -944,6 +974,7 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
         { const B = G.Colony.bankStat(); console.log('  ЗАДАНИЯ БАНКА ИГРЫ за прогон: открыто ' + B.made + ', выполнено ' + B.done + ', доставок ' + B.n + ', выплачено ' + f(B.sum)
             + ' · из них общей биржи: ' + (B.exN || 0) + ' доставок на ' + f(B.exSum || 0) + ' · заработали торговцы ' + f((SHARED_OUT.traders || []).reduce((a, t) => a + ((t.stats || {}).bank || 0), 0)) + ', рейсов под задания ' + (SHARED_OUT.traders || []).reduce((a, t) => a + ((t.stats || {}).taskRuns || 0), 0)
             + ' (' + Object.entries(B.by).sort((a, b) => b[1].sum - a[1].sum).slice(0, 8).map(([k, v]) => k + ' ' + f(v.n)).join(', ') + ')'); }
+        { const W = G.Colony.bankStat().crew || {}; console.log('  ЗАДАНИЯ «ВАХТА И ПИЩА» (банк): взято ' + (W.take || 0) + ', довезено ' + (W.done || 0) + ', сорвано ' + (W.fail || 0) + ', людей ' + (W.people || 0) + ', пищи ' + f(W.food || 0) + ' · банк потратил ' + f(W.sum || 0) + ', из них перевозчикам за рейс ' + f(W.pay || 0)); }
         { const X = SHARED_OUT.exchange || {}, K = X.tk || {}, A0 = Object.values(X.audit || {}); let A = A0; const pc = n => A.length ? Math.round(100 * n / A.length) + ' %' : '—';
           console.log('  ЗАДАНИЯ У ТОРГОВЦЕВ (с начала счёта): вид | взято | сдано | сорвано | выручка | закупка | пища в рейсе | прибыль | убыточных (на сумму)');
           const S0 = { take: 0, done: 0, fail: 0, n: 0, rev: 0, buy: 0, exp: 0, loss: 0, lossSum: 0 };
@@ -963,6 +994,12 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
               + ', комиссия ' + f(XS.fee || 0) + '), снято своих ' + f(XS.take || 0) + ' · заказов колоний «на биржу» ' + (XS.consign || 0) + ' (перевозка обещана ' + f(XS.consignFee || 0) + ', оплачено из выручки ' + f(XS.carryPaid || 0) + ')'
               + ' · рейсов колоний на биржу ' + (XS.colTrips || 0) + ' (выставлено ' + f(XS.colListed || 0) + ' ед., куплено на ' + f(XS.colBought || 0) + ')' + ' · в лотах сейчас ' + L.length + ': ' + Object.entries(byK).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, n]) => k + ' ' + f(n)).join(', '));
             console.log('  ТОРГОВЦЫ НА БИРЖЕ: куплено станциями ' + f(g('exBought')) + ', выставлено ' + f(g('exListed')) + ' ед., перепродажа с биржи ' + f(g('exArb'))); }
+          { const M = (((SHARED_OUT.exchange || {}).stats || {}).make) || { n: 0, sum: 0, lots: 0, out: 0, by: {} };
+            console.log('  БУРЫ И ПИЩА ОТ БАНКА: ' + f(M.n) + ' ед. на ' + f(M.sum) + ' (сырьё из лотов на ' + f(M.lots) + ') ' + JSON.stringify(M.by) + ' · буров колонии забрали из своих лотов ' + f(((SHARED_OUT.exchange || {}).stats || {}).colDrills || 0)); }
+          { const X = SHARED_OUT.exchange || {}, r = o => Object.values(o || {}).map(T => T.k + ' ' + f(T.left) + ' из ' + f(T.qty)).join(', ') || 'нет'; console.log('  ЗАДАНИЯ БИРЖИ сейчас: ' + r(X.tasks) + ' · заявок банка ' + Object.keys(X.wants || {}).length); }
+          { const M = (((SHARED_OUT.exchange || {}).stats || {}).ships) || { n: 0, sum: 0, lots: 0, out: 0, who: {}, by: {} }, w = k => { const x = M.who[k] || { n: 0, sum: 0 }; return x.n + ' на ' + f(x.sum); };
+            console.log('  КОРАБЛИ У БАНКА: ' + M.n + ' на ' + f(M.sum) + ' — колонии ' + w('col') + ', торговцы ' + w('trader') + ', станции ' + w('station') + ' · по сборкам: ' + (Object.entries(M.by).map(([k, x]) => k + ' ' + x.n + ' на ' + f(x.sum)).join(', ') || 'нет')
+              + ' · сырьё и компоненты из лотов на ' + f(M.lots) + ' · с верфей: заказов ' + g('orders') + ' на ' + f(g('shipsPaid'))); }
           console.log('  ПОКУПКИ СУБКОЛОНИЙ У ТОРГОВЦЕВ: сделок ' + ST.n + ' на ' + f(ST.sum) + ', по заданиям ' + ST.bountyN);
           console.log('  ТОРГОВЦЫ: рейсов перепродажи ' + g('arbRuns') + ', выходов копать на продажу (баржа) ' + g('mineSale') + ', накопано ' + f(g('mined')) + ' ед., продано на ' + f(g('sold')) + ', куплено на ' + f(g('bought')) + ' (на развитие ' + f(g('devSpent')) + ')'
             + ' · вахт в субколонии ' + g('crewN') + ' (' + g('crewPeople') + ' чел., наград ' + f(g('crewPaid')) + ')');
@@ -1004,6 +1041,12 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
       }
       // СПАСЕНИЕ И УГОН (2026-12-13): спасатели торговцев, эпизоды SOS и чем кончились
       const nm = o => /^trader:/.test(o) ? 'торговец #' + (+o.slice(7) - 2000000) : /^npc:/.test(o) ? 'колония ' + (gs[+o.slice(4)] ? gs[+o.slice(4)].name : '?') : o;
+      { const by = o => Object.keys(o).sort((a, b) => o[b] - o[a]).map(k => k + ' ' + o[k]).join(', ') || 'нет';   // 2026-12-23
+    if (SHARED) { const V = G.World.traderList().filter(t => t.station).map(t => ({ n: t.id % 100, S: t.station, subs: Object.values(t.station.npcSubs || {}) }));   // вахты станций торговцев (stationDig)
+      console.log('\nВАХТЫ СТАНЦИЙ ТОРГОВЦЕВ: ' + V.reduce((a, x) => a + x.subs.length, 0) + ' у ' + V.filter(x => x.subs.length).length + ' станций из ' + V.length);
+      for (const x of V) console.log('  #' + x.n + ' ' + (x.subs.map(c => c.name || c.star + ':' + c.planet).map((nm, i) => { const c = x.subs[i]; return nm + ' за ' + (c.want || []).join(', ') + ': шахт ' + Colony.live(c).length + ', рабочих ' + c.pop + ', добыча ' + JSON.stringify(c.minedNow || {}) + ', склад ' + Math.round(Colony.volSum(c.stock)); }).join('; ') || 'нет')
+        + (x.S.digNeed ? ' · копит набор: ' + x.S.digNeed.key + (x.S.digNeed.add ? ' (ещё шахта)' : '') + ' — ' + (x.S.digWhy || '') : '') + ' · от вахт получено ' + JSON.stringify(Object.fromEntries(Object.entries(x.S.fromSubs || {}).map(([k, v]) => [k, Math.round(v)])))); }
+        console.log('\nСТРОЙКИ ИЗ ЗАПАСА (приход после них не в минусе): ' + by(G.Colony.RES_N) + '\nПАРАЛЛЕЛЬНЫЕ СТРОЙКИ: ' + by(G.Colony.PAR_N)); }
       console.log('\nСПАСАТЕЛИ: ' + T.filter(t => t.rescue).length + ' из ' + T.length + ' · ЖО своим ' + T.reduce((a, t) => a + ((t.stats || {}).rescueLife || 0), 0)
         + ' · трос ' + T.reduce((a, t) => a + ((t.stats || {}).rescueTow || 0), 0) + ' · угнано новым экипажем ' + T.reduce((a, t) => a + ((t.stats || {}).captureCrew || 0), 0)
         + ', тросом ' + T.reduce((a, t) => a + ((t.stats || {}).captureTow || 0), 0) + ' · ЖО со склада станции ' + f(T.reduce((a, t) => a + ((t.stats || {}).dockFood || 0), 0)) + ' пищи, новый экипаж на станции ' + T.reduce((a, t) => a + ((t.stats || {}).dockRevive || 0), 0) + ' · опоздали ' + T.reduce((a, t) => a + ((t.stats || {}).rescueLate || 0), 0));
