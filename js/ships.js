@@ -913,12 +913,16 @@ function findDesign(name) {
 const shipDesignCache = new WeakMap();
 function shipDesign(ship) {
   const d = findDesign(ship && ship.design);
-  if (!ship || !ship.mods || !d || !Array.isArray(d.decks)) return d;
-  const sig = d.name + '|' + JSON.stringify(ship.mods);
+  // РАЗРУШЕННАЯ ПАЛУБА НЕ РАБОТАЕТ (слово пользователя 2026-12-25: «уничтожение модулей влияет на поведение корабля»):
+  // её модули выпадают из сборки — тяга, трюм, ЖО, энергия считаются без них, пока корабль не отремонтирован (Colony.repairDo).
+  const dead = ship && ship.deckDead && ship.deckDead.length ? ship.deckDead : null;
+  if (!ship || (!ship.mods && !dead) || !d || !Array.isArray(d.decks)) return d;
+  const sig = d.name + '|' + JSON.stringify(ship.mods || null) + '|' + (dead ? dead.join(' ') : '');
   const c = shipDesignCache.get(ship);
   if (c && c.sig === sig && c.src === d) return c.out;
   const decks = d.decks.map(dk => {
-    const own = ship.mods[dk[0] + ',' + dk[1]];
+    const own = ship.mods && ship.mods[dk[0] + ',' + dk[1]];
+    if (dead && dead.includes(dk[0] + ':' + dk[1])) return [dk[0], dk[1], []];
     return [dk[0], dk[1], Array.isArray(own) ? own.slice() : (dk[2] || []).slice()];
   });
   const out = Object.assign({}, d, { decks });

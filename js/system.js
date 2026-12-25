@@ -747,7 +747,7 @@
   }
   // Тяга за кадр в ручном режиме (k — нажатые действия (js/keys.js)); возвращает, была ли тяга.
   function manualStep(s, dt) {
-    const k = manKeys, can = s.fuel > 0 && s.accel > 0 && !Ship.sosOf(World.active());
+    const k = manKeys, can = s.fuel > 0 && s.accel > 0 && !Ship.sosOf(World.active()) && !World.active().dead;
     if (k.turnL) s.heading -= TURN_RATE * dt;          // против часовой на экране (ось y экрана — вниз)
     if (k.turnR) s.heading += TURN_RATE * dt;
     const v0 = Math.hypot(s.vx, s.vy), a = can ? accelAt(s.accel, v0) * dt : 0;
@@ -1155,7 +1155,7 @@
     else if (s.state === 'mstop') manualStop(s, dt);
     else if (s.state === 'adrift') {
       // Ручной полёт без маршрута: по инерции под притяжением звезды; газ/тормоз — manualThrust.
-      if (throttle && !Ship.sosOf(World.active())) manualThrust(s, dt);
+      if (throttle && !Ship.sosOf(World.active()) && !World.active().dead) manualThrust(s, dt);
       propagate(s, dt, MU_SUN * sys.star.mass);
       haltNoPower(s, dt);
     }
@@ -1344,8 +1344,8 @@
     const P = shipPose(), hid = ship.hidden > 0 || shipVeiled() || onGround(ship.state === 'landed', ship.planet), list = npcMesh.slice(), beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
     const st = beta > 0.2 && ['flying', 'warpout', 'coast', 'adrift'].includes(ship.state) ? Math.min(1, ((beta - 0.2) / 0.78) ** 2) : 0;   // вытягивание от скорости — как на карте
     if (!hid) list.push({ id: 'me', minPx: ME_PX, scale: landScale(), design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust });
-    S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, stations: stMesh, dust: dust3 });
-    jumpFx.forEach(drawFx);
+    S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, stations: stMesh, dust: dust3, broken: brokenKeys });
+    jumpFx.forEach(drawFx); drawHazFx();
   }
   // Имена тел, кольцо выделения, номера секторов.
   function labels3() {
@@ -1500,6 +1500,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     }
     drawOverlay(c);
     if (!(ship.hidden > 0) && !shipVeiled()) drawShip();
+    drawHazFx();
     jumpFx.forEach(drawFx);
   }
   // Общее для обоих видов: станции, хозяева, корабли NPC, рамка, выстрелы, курс, вспышки.
@@ -3024,11 +3025,106 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       ctx.restore();
     }
   }
+  // ---------- СТОЛКНОВЕНИЯ: АСТЕРОИДЫ И КОМЕТЫ (слово пользователя 2026-12-25) ----------
+  // «Сделай столкновения, наносящие повреждения (пока только игроку) в виде урона сектору… 3–5 столкновений разрушат стартовый корабль»;
+  // «при столкновении астероид рассыпается (потом появится на старом месте, когда исчезнет из зоны видимости)»; «столкновение с кометой
+  // полностью уничтожает корабль, попадание в её хвост — урон в секунду, эквивалентный столкновению с астероидом, её поток, который
+  // сдувается солнцем, — вдвое меньше». Камни — ТОТ ЖЕ генератор, что рисует их в 3D (Scene3D.rocksAround), поэтому бьёт ровно то,
+  // что видно; урон — Colony.shipDamage (палуба, лишнее — на соседние). Ядро и хвосты комет — по всей высоте слоёв (на 3D-карте комета
+  // плоская, у плоскости тел), проверка в плоскости. Только активный корабль игрока и только в космосе.
+  const HZ_FREE = new Set(['orbit', 'landing', 'landed', 'takeoff']);
+  const broken = new Map();               // ключ камня → {p, r, a0}: рассыпанные, пока корабль рядом
+  const brokenKeys = new Set();
+  const hzFx = [];                        // всплывающие цифры урона и обломки
+  let hzAcc = 0, hzAccT = 0, hzN = 0;
+  const rockK = sz => 0.8 + 0.6 * Math.max(0, Math.min(1, (sz - 0.3) / 2.4));   // крупнее камень — больнее: ×0,8…1,4 → 3–5 ударов
+  function hzFeed(text, bad) {
+    let el = document.getElementById('hz-feed');
+    if (!el) { el = document.createElement('div'); el.id = 'hz-feed'; document.body.appendChild(el); }
+    const row = document.createElement('div'); row.className = 'hz-row' + (bad ? ' bad' : ''); row.textContent = text; el.prepend(row);
+    setTimeout(() => row.classList.add('out'), 7000); setTimeout(() => row.remove(), 7800);
+    while (el.children.length > 6) el.lastChild.remove();
+  }
+  function hzHit(dmg, seed, why, x, y, h) {
+    const a = World.active(); if (!a || a.dead) return;
+    const r = Colony.shipDamage(a, dmg, seed, why); if (!r) return;
+    hzFx.push({ t: simT, x, y, h, txt: '−' + Math.round(r.dmg), kind: 'num' });
+    for (const k of r.lost || []) { const [rr, cc] = k.split(':').map(Number);
+      hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); }
+    if (r.dead) {
+      hzFeed('Корабль разрушен: ' + why, true);
+      if (typeof Notify !== 'undefined') Notify.shipAlert(a, 'wreck', 'Корабль ' + (a.name || a.design) + ' разрушен: ' + why, 'bad');
+      ship.state = 'adrift'; ship.eco = null; ship.target = null; ship.planet = null; ship.tp = null; ship.thrust = 0;
+      say('Корабль разрушен: ' + why); renderCard(true);
+    } else if (!(r.lost || []).length) hzFeed('Удар: ' + why + ' −' + Math.round(r.dmg) + ' прочности (осталось ' + Math.round(r.left) + ' из ' + Math.round(r.total) + ')');
+    World.save();
+  }
+  function hazardStep(dt) {
+    const a = World.active();
+    // рассыпанный камень возвращается на своё место, когда ушёл из зоны видимости корабля
+    if (broken.size) { const far = Scene3D.NEAR.step * Scene3D.NEAR.cells;
+      for (const [k, b] of broken) { const an = b.a0 + b.p.omega * 0.9 * simT; if (Math.hypot(Math.cos(an) * b.r - ship.x, Math.sin(an) * b.r - ship.y) > far) { broken.delete(k); brokenKeys.delete(k); } } }
+    if (!a || a.dead || HZ_FREE.has(ship.state) || ship.hidden > 0 || !(dt > 0)) return;
+    const d = shipDesign(a), sh = Scene3D.shipHeight(d) + (view3.lift || 0), sr = S3.shipLen(d) / 2;
+    // астероиды: путь за кадр — пробами, чтобы быстрый корабль не проскакивал камни
+    const px = ship.x - ship.vx * dt, py = ship.y - ship.vy * dt, len = Math.hypot(ship.x - px, ship.y - py), step = Math.max(0.5, Math.min(Scene3D.NEAR.step / 2, sr + 0.5));
+    const n = Math.min(60, Math.max(1, Math.ceil(len / step)));
+    for (const p of sys.planets) {
+      if (p.type !== 'asteroid' || !p.sectors) continue;
+      if (Math.abs(Math.hypot(ship.x, ship.y) - p.a) > (p.beltHalfWidth || 1) + len + Scene3D.NEAR.step * 2) continue;
+      for (let i = 1; i <= n; i++) {
+        const tx = px + (ship.x - px) * i / n, ty = py + (ship.y - py) * i / n;
+        Scene3D.rocksAround(p, tx, ty, simT, 1, rk => {
+          if (brokenKeys.has(rk.key)) return;
+          if (Math.hypot(rk.x - tx, rk.y - ty, rk.h - sh) > rk.size * 0.7 + sr) return;
+          broken.set(rk.key, { p, r: rk.r, a0: rk.a0 }); brokenKeys.add(rk.key);
+          for (let j = 0; j < 7; j++) hzFx.push({ t: simT, x: rk.x, y: rk.y, h: rk.h, kind: 'bit', a: j / 7 * Math.PI * 2 + rk.q(9), v: 0.6 + rk.q(10 + j) });
+          hzHit(Colony.collideDmg() * rockK(rk.size), Math.floor(rk.q(8) * 1e6), 'столкновение с астероидом', rk.x, rk.y, rk.h);
+        });
+        if (a.dead) return;
+      }
+    }
+    // кометы: ядро — гибель, пылевой хвост — урон астероида в секунду, газовый (сдуваемый звездой) поток — вдвое меньше
+    let rate = 0, why = '';
+    for (const o of sys.comets || []) {
+      const T = cometTails(o, 1e9);
+      if (Math.hypot(T.p.x - ship.x, T.p.y - ship.y) < o.nucleus + sr) { hzHit(1e12, 0, 'столкновение с ядром (' + o.name + ')', ship.x, ship.y, sh); return; }
+      T.flows.forEach((f, fi) => {
+        let best = Infinity, bw = 0;
+        for (let i = 0; i <= 24; i++) { const t = i / 24, u = 1 - t, x = u * u * f.p.x + 2 * u * t * f.m.x + t * t * f.q.x, y = u * u * f.p.y + 2 * u * t * f.m.y + t * t * f.q.y, dd = Math.hypot(x - ship.x, y - ship.y);
+          if (dd < best) { best = dd; bw = f.W0 + (f.W1 - f.W0) * Math.sqrt(t); } }
+        if (best < bw * 0.5 + sr) { const k = fi === 0 ? 0.5 : 1; if (k > rate) { rate = k; why = (fi === 0 ? 'газовый поток' : 'хвост') + ' (' + o.name + ')'; } }
+      });
+    }
+    if (rate > 0) {
+      hzAcc += Colony.collideDmg() * rate * dt; hzAccT += dt;
+      if (hzAccT >= 1) { hzHit(hzAcc, ++hzN, why, ship.x, ship.y, sh); hzAcc = 0; hzAccT = 0; }
+    } else if (hzAcc > 0) { hzHit(hzAcc, ++hzN, 'хвост кометы', ship.x, ship.y, sh); hzAcc = 0; hzAccT = 0; }
+  }
+  // цифра урона всплывает над кораблём и гаснет за 1,5 с; обломки камня разлетаются и гаснут
+  function drawHazFx() {
+    for (let i = hzFx.length - 1; i >= 0; i--) if (simT - hzFx[i].t > 1.5) hzFx.splice(i, 1);
+    if (!hzFx.length) return;
+    ctx.save(); ctx.textAlign = 'center'; ctx.font = 'bold 15px sans-serif';
+    for (const f of hzFx) {
+      const age = (simT - f.t) / 1.5, al = 1 - age;
+      if (f.kind === 'num') {
+        const s = toScreen(ship.x, ship.y, Scene3D.shipHeight(shipDesign(World.active())));
+        ctx.fillStyle = 'rgba(255,90,70,' + al + ')'; ctx.strokeStyle = 'rgba(0,0,0,' + al * 0.8 + ')'; ctx.lineWidth = 3;
+        ctx.strokeText(f.txt, s.x, s.y - 22 - age * 30); ctx.fillText(f.txt, s.x, s.y - 22 - age * 30);
+      } else {
+        const s = toScreen(f.x, f.y, f.h), R = 4 + age * 26 * f.v;
+        ctx.fillStyle = 'rgba(190,170,150,' + al + ')'; ctx.fillRect(s.x + Math.cos(f.a) * R - 1.5, s.y + Math.sin(f.a) * R - 1.5, 3, 3);
+      }
+    }
+    ctx.restore();
+  }
   function frame(now) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     simT += dt;
     updateShip(dt);
+    hazardStep(dt);
     rescueStep(dt);
     amPickStep(dt);
     if (v3) stepView3(dt);
@@ -3064,7 +3160,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     fly: (i, mode) => orderFlyTo({ planet: sysBody(sys, i) }, mode),
     flyPt: (x, y) => orderFlyTo({ x, y }, 'fast'),   // полёт в точку (проверка облёта звезды живым шагом)
     // __dbg().run(с) — прокрутить время игры вперёд шагами по 0,05 с (проверка долгих полётов).
-    run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; },
+    hz: () => ({ broken: broken.size, dmg: World.active().deckDmg, dead: World.active().deckDead, fx: hzFx.length, per: Colony.collideDmg() }),
+    run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); hazardStep(0.05); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; },
     // __dbg().hit() — имитировать попадание по кораблю: боя в игре ещё нет, а запрет посадки и ухода
     // из системы (5 с, ТЗ §5.5) проверить надо.
     hit: () => { takeHit(); return { hitT: ship.hitT, left: Combat.lockLeft(ship, simT) }; },

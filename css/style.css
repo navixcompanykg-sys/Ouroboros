@@ -609,3 +609,9 @@ body.map:has(:is(#card, #pt-card):not([hidden])) #hint { visibility: hidden; }
   body.map #card { max-height: min(52vh, calc(100vh - var(--under, 160px) - var(--sheet, 92px) - 14px)); }
 }
 @media (max-width: 430px) { body.map #tools > * { padding: 6px 2px; font-size: 11px; } }
+
+/* Лента ударов у левого края карты системы (столкновения, разрушенные палубы) — гаснет сама за 7 с */
+#hz-feed { position: fixed; z-index: 9; left: 10px; top: 38%; display: flex; flex-direction: column; gap: 6px; max-width: min(320px, calc(100vw - 32px)); pointer-events: none; }
+#hz-feed .hz-row { background: rgba(20, 24, 34, .86); border-left: 3px solid #e0a23a; color: #f2e6d0; padding: 6px 10px; border-radius: 6px; font-size: 13px; transition: opacity .8s; }
+#hz-feed .hz-row.bad { border-left-color: #ff5a46; color: #ffd6cf; }
+#hz-feed .hz-row.out { opacity: 0; }

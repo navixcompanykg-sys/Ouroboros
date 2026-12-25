@@ -4609,6 +4609,61 @@ const Colony = (() => {
     if (ship.refit.design) ship.design = ship.refit.design;   // смена задачи — корабль встаёт на сборку новой роли
     ship.mods = ship.refit.mods; delete ship.refit; return true;
   }
+  // ── УРОН ПАЛУБАМ И РЕМОНТ (слово пользователя 2026-12-25: «сделай столкновения, наносящие повреждения (пока только игроку) в виде урона
+  // сектору; давай подберём такой урон, что 3–5 столкновений разрушат стартовый корабль»; «введём механику починки корабля кнопкой в
+  // меню космодрома и в меню самого корабля») ── Прочность палубы — сумма прочности её модулей (partDurability, как на экране корабля);
+  // урон — ship.deckDmg['ряд:столбец']. Удар ложится на палубу, лишнее — на следующие по кругу; набралась вся прочность — корабль
+  // разрушен (ship.dead). Удар астероида — прочность стартового корабля ÷ COLLIDE_HITS (4: с размером камня ±25 % — 3–5 ударов).
+  const COLLIDE_HITS = 4;
+  function deckDurs(ship) {
+    const d = findDesign(ship.design), own = ship.mods, out = [];   // целая сборка: разрушенные палубы shipDesign уже вычеркнул
+    for (const dk of (d && d.decks) || []) { let v = 0; const o = own && own[dk[0] + ',' + dk[1]], mods = Array.isArray(o) ? o : dk[2] || [];
+      for (const x of mods) if (SHIP_PART[modKey(x)]) v += partDurability(modKey(x), modTier(x));
+      out.push({ key: dk[0] + ':' + dk[1], dur: v, mods }); }
+    return out;
+  }
+  let HIT_DMG = null;
+  function collideDmg() {
+    if (HIT_DMG == null) { const d = typeof PLAYER_START_DESIGN !== 'undefined' ? findDesign(PLAYER_START_DESIGN) : null;
+      const tot = d ? deckDurs({ design: d.name }).reduce((a, x) => a + x.dur, 0) : 0; HIT_DMG = tot > 0 ? tot / COLLIDE_HITS : 40; }
+    return HIT_DMG;
+  }
+  function shipDamage(ship, amount, seed, why) {
+    const D = deckDurs(ship).filter(x => x.dur > 0); if (!D.length || ship.dead) return null;
+    const M = ship.deckDmg = ship.deckDmg || {}; let left = amount, i = Math.abs(seed | 0) % D.length; const first = D[i].key;
+    for (let n = 0; n < D.length && left > 1e-9; n++, i = (i + 1) % D.length) {
+      const x = D[i], t = Math.min(Math.max(0, x.dur - (M[x.key] || 0)), left); if (t > 0) { M[x.key] = (M[x.key] || 0) + t; left -= t; } }
+    const tot = D.reduce((a, x) => a + x.dur, 0), got = D.reduce((a, x) => a + Math.min(x.dur, M[x.key] || 0), 0), dead = got >= tot - 1e-6;
+    const was = ship.deckDead || [], lost = D.filter(x => (M[x.key] || 0) >= x.dur - 1e-6 && !was.includes(x.key)).map(x => x.key);
+    if (lost.length) ship.deckDead = was.concat(lost);
+    if (dead) Object.assign(ship, { dead: true, deadWhy: why || 'корабль разрушен', route: null, mine: null });
+    return { deck: first, dmg: amount - left, left: Math.max(0, tot - got), total: tot, dead, lost };
+  }
+  // Ремонт: компоненты модулей каждой повреждённой палубы в доле её урона; ставит космодром колонии, у которой корабль сел — своя
+  // колония — со склада сверх брони, работа даром; колония NPC — сверх её брони, цена × (1 + YARD_K), как перестройка.
+  function repairQuote(ship, col) {
+    const M = ship.deckDmg || {}, cost = {}; let dmg = 0, tot = 0;
+    for (const x of deckDurs(ship)) { tot += x.dur; const v = Math.min(x.dur, M[x.key] || 0); if (!(v > 0) || !(x.dur > 0)) continue; dmg += v;
+      for (const m of x.mods) { const c = partComp(modKey(m)), t = modTier(m); for (const k in c) if (c[k]) add(cost, k + t, c[k] * v / x.dur); } }
+    for (const k in cost) cost[k] = Math.ceil(cost[k] - 1e-9);
+    const out = { cost, dmg, total: tot, value: valueOfComps(cost), price: 0 };
+    if (!(dmg > 0)) return Object.assign(out, { err: 'повреждений нет' });
+    if (ship.dead) return Object.assign(out, { err: 'корабль разрушен' });
+    if (!col) return Object.assign(out, { err: 'нужно сесть у колонии с космодромом' });
+    if (!live(col).some(b => b.kind === 'port')) return Object.assign(out, { err: 'у этой колонии нет космодрома' });
+    const own = shipOwner(ship) === colOwner(col); out.own = own; out.price = own ? 0 : Math.ceil(out.value * (1 + YARD_K));
+    const short = Object.keys(cost).filter(k => (own ? compFree(col, k) : ((col.comp || {})[k] || 0) - compKeep(col, k)) < cost[k]);
+    if (short.length) return Object.assign(out, { err: 'на складе колонии не хватает: ' + short.map(k => compName(k.slice(0, -1), +k.slice(-1)) || k).join(', '), short });
+    return Object.assign(out, { ok: true });
+  }
+  function repairDo(ship, col, purse) {
+    const q = repairQuote(ship, col); if (!q.ok) return q;
+    if (q.price > 0) { const w = purse.get(); if (w < q.price) return Object.assign(q, { ok: false, err: 'не хватает денег: нужно ' + q.price }); purse.set(w - q.price); col.crypto = (col.crypto || 0) + q.price; }
+    for (const k in q.cost) col.comp[k] -= q.cost[k];
+    ship.deckDmg = {}; delete ship.deckDead;
+    note(col, 'Ремонт корабля ' + (ship.name || ship.design) + ': прочность ' + Math.round(q.dmg) + ' восстановлена');
+    return q;
+  }
   // ── ПЕРЕСТРОЙКА КОРАБЛЕЙ NPC (слово пользователя 2026-12-25: «научи NPC улучшать корабли и переделывать их, если смена задачи этого
   // требует и есть нужные ресурсы вне брони») ── Всё через refitQuote/refitStart (своя верфь: компоненты сверх брони — compFree,
   // работа даром), корабль стоит у своей колонии с космодромом. Окупаемость — та же мерка, что у замены корабля: цена (компоненты
@@ -8128,7 +8183,7 @@ const Colony = (() => {
     shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
     selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
-    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, usePurse, riskDays, RISK, keepDays };
+    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, deckDurs, collideDmg, shipDamage, repairQuote, repairDo, usePurse, riskDays, RISK, keepDays };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────

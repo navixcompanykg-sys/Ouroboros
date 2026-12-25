@@ -37,6 +37,24 @@ const Scene3D = (() => {
   }
   const rgb = hex => { const n = parseInt(hex.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
 
+  // КАМНИ ПОЛЯ ВОКРУГ ТОЧКИ — ОДИН ГЕНЕРАТОР НА РИСУНОК И СТОЛКНОВЕНИЯ (слово пользователя 2026-12-25: «астероидные поля в одной нижней
+  // плоскости — сделай их на всех высотах, распредели астероиды, и сделай столкновения»; «число астероидов можешь оставить»): решётка в
+  // осях поля (радиус × угол), вращается вместе с полем; место, высота, размер и форма камня — из хэша клетки, rng мира не трогается.
+  // Высота — по всем слоям, от слоя тел до верхнего слоя кораблей (ROCK_H). cb(rock) → false — хватит.
+  const ROCK_H = [-2, LAYER.small + 4];
+  function rocksAround(p, tx, ty, t, cells, cb) {
+    const hw = p.beltHalfWidth || 1, reach = NEAR.step * cells, r0 = Math.hypot(tx, ty);
+    if (Math.abs(r0 - p.a) > hw + reach) return;
+    const spin = p.omega * 0.9 * t, nA = Math.round(TAU * p.a / NEAR.step), I = Math.floor(r0 / NEAR.step), J = Math.floor((Math.atan2(ty, tx) - spin) / TAU * nA), id = p.index * 7919;
+    for (let i = I - cells; i <= I + cells; i++) for (let j = J - cells; j <= J + cells; j++) {
+      const jj = ((j % nA) + nA) % nA, q = k => h3(i, jj, k, id), r = (i + q(1)) * NEAR.step;
+      if (Math.abs(r - p.a) > hw) continue;
+      const a0 = (jj + q(2)) / nA * TAU, a = a0 + spin, x = Math.cos(a) * r, y = Math.sin(a) * r, d = Math.hypot(x - tx, y - ty) / reach;
+      if (d >= 1) continue;
+      if (cb({ key: p.index + ':' + i + ':' + jj, x, y, h: ROCK_H[0] + q(4) * (ROCK_H[1] - ROCK_H[0]), size: 0.3 + 2.4 * q(3) ** 4, q, d, r, a0 }) === false) return;
+    }
+  }
+
   // Развёртка шара w × h: paint(направление, номер пикселя) → [r, g, b]. Направления — как у THREE.SphereGeometry.
   function pixelTexture(w, h, paint) {
     const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -346,24 +364,21 @@ const Scene3D = (() => {
       if (w.rocks) {
         w.belt.forEach((b, i) => {
           const a = b.ang + b.f.omega * 0.9 * o.t, x = Math.cos(a) * b.r, y = Math.sin(a) * b.r, s = Math.max(b.size, 0.7 / scaleAt(x, y, 0));
-          M4.compose(P3.set(x, LAYER.body, y), Q4.setFromEuler(E3.set(b.rot, b.rot * 2 + b.spin * o.t, 0)), S3.set(s, s * 0.8, s)); w.rocks.setMatrixAt(i, M4);
+          const hh = ROCK_H[0] + h3(i, 11, 3, 7) * (ROCK_H[1] - ROCK_H[0]);   // крупные камни карты — тоже по всем высотам
+          M4.compose(P3.set(x, hh, y), Q4.setFromEuler(E3.set(b.rot, b.rot * 2 + b.spin * o.t, 0)), S3.set(s, s * 0.8, s)); w.rocks.setMatrixAt(i, M4);
         });
         w.rocks.instanceMatrix.needsUpdate = true;
       }
       let nn = 0;
       for (const f of w.fields) {
-        // Решётка в осях поля (радиус × угол), вращается вместе с ним; место, размер и форма камня — из хэша клетки.
-        const p = f.p, [tx, ty] = V.t, r0 = Math.hypot(tx, ty), hw = p.beltHalfWidth || 1, reach = NEAR.step * NEAR.cells;
-        if (Math.abs(r0 - p.a) > hw + reach || F / V.dist < 1.5) continue;
-        const spin = p.omega * 0.9 * o.t, nA = Math.round(TAU * p.a / NEAR.step), I = Math.floor(r0 / NEAR.step), J = Math.floor((Math.atan2(ty, tx) - spin) / TAU * nA), id = p.index * 7919;
-        for (let i = I - NEAR.cells; i <= I + NEAR.cells; i++) for (let j = J - NEAR.cells; j <= J + NEAR.cells && nn < NEAR.cap; j++) {
-          const jj = ((j % nA) + nA) % nA, q = k => h3(i, jj, k, id), r = (i + q(1)) * NEAR.step;
-          if (Math.abs(r - p.a) > hw) continue;
-          const a = (jj + q(2)) / nA * TAU + spin, x = Math.cos(a) * r, y = Math.sin(a) * r, d = Math.hypot(x - tx, y - ty) / reach;
-          if (d >= 1) continue;
-          const z = (0.3 + 2.4 * q(3) ** 4) * Math.min(1, (1 - d) * 4);
-          M4.compose(P3.set(x, LAYER.body + (q(4) - 0.5) * 8, y), Q4.setFromEuler(E3.set(q(5) * 6, q(6) * 6 + o.t * (q(7) - 0.5) * 0.6, 0)), S3.set(z * 1.3, z * 0.85, z)); w.near.setMatrixAt(nn++, M4);
-        }
+        // Камни вокруг точки обзора — общий генератор (rocksAround), высота — по всем слоям; рассыпанные столкновением (o.broken) не рисуются.
+        if (F / V.dist < 1.5) continue;
+        rocksAround(f.p, V.t[0], V.t[1], o.t, NEAR.cells, k => {
+          if (nn >= NEAR.cap) return false;
+          if (o.broken && o.broken.has(k.key)) return;
+          const z = k.size * Math.min(1, (1 - k.d) * 4), q = k.q;
+          M4.compose(P3.set(k.x, k.h, k.y), Q4.setFromEuler(E3.set(q(5) * 6, q(6) * 6 + o.t * (q(7) - 0.5) * 0.6, 0)), S3.set(z * 1.3, z * 0.85, z)); w.near.setMatrixAt(nn++, M4);
+        });
       }
       w.near.count = nn; w.near.visible = nn > 0; if (nn) w.near.instanceMatrix.needsUpdate = true;
       for (const f of w.fields) {
@@ -398,5 +413,5 @@ const Scene3D = (() => {
     return { resize, setView, project, scaleAt, ground, load, render, placeGrid, view: V, shipLen: d => hull(d).len, info: () => R.info.render };
   }
 
-  return { create, shipHeight, LAYER, SHIP_MIN_PX };
+  return { create, shipHeight, LAYER, SHIP_MIN_PX, rocksAround, NEAR };
 })();

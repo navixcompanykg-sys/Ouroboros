@@ -99,7 +99,7 @@
   // ПОЛОСКА — ОСТАТОК ПРОЧНОСТИ (замечание пользователя 2026-12-13: «почему прочность отображается не полная, если все
   // палубы целые»). Прежде полоска показывала крепость палубы относительно самой крепкой на корабле, и целые палубы
   // выглядели побитыми. Теперь: целая — полная. Урона в игре пока нет (боя нет, План §0г): повреждение палубы будет
-  // лежать в ship.deckDmg['ряд:столбец'], пока его никто не пишет. Сравнение с самой крепкой палубой — в подсказке.
+  // лежать в ship.deckDmg['ряд:столбец'] (его пишут столкновения, Colony.shipDamage; ТЗ §7.3а). Сравнение с самой крепкой палубой — в подсказке.
   const deckDur = mods => mods.reduce((s, x) =>
     s + (SHIP_PART[modKey(x)] ? partDurability(modKey(x), modTier(x)) : 0), 0);
   // Самый частый уровень модулей палубы — по нему и считаем попадания: палуба из модулей 2 уровня
@@ -428,6 +428,13 @@
     return surfCache;
   }
 
+  // РЕМОНТ (слово пользователя 2026-12-25: «механика починки корабля кнопкой в меню космодрома и в меню самого корабля, там же, где
+  // взлёт»): смета — Colony.repairQuote (компоненты модулей повреждённых палуб в доле урона), в подсказке кнопки — цена или почему нельзя.
+  function repairBtn() {
+    const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null);
+    const tip = !(q.dmg > 0) ? 'Повреждений нет' : (q.ok ? 'Компоненты: ' + compList(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err);
+    return '<button data-act="repair" ' + (q.ok ? 'class="primary"' : 'disabled') + ' title="' + esc(tip) + '">Ремонт' + (q.dmg > 0 ? ' · ' + Math.round(100 * (1 - q.dmg / q.total)) + ' %' : '') + '</button>';
+  }
   // ---------- ВЕРХНЯЯ ЛЕНТА ДЕЙСТВИЙ (решение пользователя 2026-12-09: кнопки наверх) ----------
   function renderActs() {
     const st = Ship.stats(tbl, ship), tank = Ship.tankOf(ship);
@@ -439,7 +446,7 @@
       '<button data-act="planet">← В меню планеты</button>' +
       '<button data-act="takeoff" class="primary" ' + (here ? '' : 'disabled') + '>Взлёт</button>' +
       '<button data-act="routes">Авторейс и задания</button>' +
-      '<button data-act="repair" disabled title="Повреждений нет: боя в игре пока нет (План §0г)">Ремонт</button>' +
+      repairBtn() +
       '<button data-act="refuel" ' + ((tank && fuel < 1 - 1e-6 && (col || (ship.cargo || {})[tank.key] > 0)) ? '' : 'disabled') + '>' +
         'Заправить' + (tank ? ' · бак ' + Math.round(fuel * 100) + ' %' : '') + '</button>' +
       '<button data-act="recharge" ' + ((col && lifeF < 1) ? '' : 'disabled') + '>Пополнить ЖО</button>' +
@@ -517,6 +524,11 @@
       if (!r.ok) { note('Перестройка не начата: ' + r.err); return render(); }
       ship.refitDraft = null;
       note('Перестройка начата' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + (r.ticks ? ' · готово через ' + fmtT(r.ticks * COL.TICK_MS / 1000) : ''));
+      saveShip(); return render();
+    }
+    if (act === 'repair') {
+      const W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } }, r = Colony.repairDo(ship, refitCol(), W);
+      note(r.ok ? 'Корабль отремонтирован' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
       saveShip(); return render();
     }
     if (act === 'refuel') { Ship.refuel(ship, col); return save(); }

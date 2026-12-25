@@ -184,6 +184,7 @@ const PlanetUI = (() => {
       '<button data-go="system">Система</button>' +
       '<button data-go="galaxy">Галактика</button>' +
       '<button data-go="takeoff" class="primary">' + (st ? 'Отстыковка' : 'Взлёт') + '</button>' +
+      repairBtn() +
       '</div>' +
       '<div class="acts" id="layers"></div>';
   }
@@ -1020,6 +1021,28 @@ const PlanetUI = (() => {
       '<button data-act="closemodal">Закрыть</button></div>';
   }
 
+  // РЕМОНТ КОРАБЛЯ (слово пользователя 2026-12-25: «кнопкой в меню космодрома и в меню самого корабля, там же, где взлёт»): активный
+  // корабль, севший здесь; верфь — своя колония или колония NPC с космодромом. Смета и списание — Colony.repairQuote/repairDo.
+  const compBag = bag => Object.keys(bag).map(k => esc(Colony.compName(k.slice(0, -1), +k.slice(-1)) || k) + ' ' + n0(bag[k])).join(', ') || '—';
+  function repairQ() {
+    const ship = World.active(); if (!ship || !(ship.landed && ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index)) return null;
+    const F = !col ? foreign() : null;
+    return { ship, at: col || (F && F.col.npc ? F.col : null) };
+  }
+  function repairBtn() {
+    const R = repairQ(); if (!R) return '';
+    const q = Colony.repairQuote(R.ship, R.at); if (!(q.dmg > 0)) return '';
+    const tip = q.ok ? 'Компоненты: ' + compBag(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err;
+    return '<button data-act="repair" ' + (q.ok ? '' : 'disabled') + ' title="' + esc(tip) + '">Ремонт · ' + Math.round(100 * (1 - q.dmg / q.total)) + ' %</button>';
+  }
+  function repairBlock() {
+    const R = repairQ(); if (!R) return '';
+    const q = Colony.repairQuote(R.ship, R.at);
+    if (!(q.dmg > 0)) return kv('Ремонт ' + esc(R.ship.name || R.ship.design), 'повреждений нет');
+    return '<div class="sub">Ремонт ' + esc(R.ship.name || R.ship.design) + ': прочность ' + n0(q.total - q.dmg) + ' из ' + n0(q.total) +
+      ' · ' + (q.ok ? 'нужно ' + compBag(q.cost) + (q.price ? ', ' + n0(q.price) + ' крипты' : '') : esc(q.err)) + '</div>' +
+      '<div class="acts"><button data-act="repair" class="primary" ' + (q.ok ? '' : 'disabled') + '>Отремонтировать</button></div>';
+  }
   // ---------- раздел «Верфь» ----------
   function yardView() {
     if (!col) return '<h4>Верфь</h4><div class="note">Колонии нет.</div>';
@@ -1033,7 +1056,7 @@ const PlanetUI = (() => {
       return '<button class="bl" data-ship="' + d.name + '" ' + (ok ? '' : 'disabled') + '><span>' + d.name +
         '<i>' + txt + '</i></span><b>' + n0(tot) + ' комп. · ' + hrs(shipBuildTicks(d)) + '</b></button>';
     }).join('');
-    return '<h4>Верфь</h4><div class="sub">Корабль собирается ИЗ КОМПОНЕНТОВ со склада — их делает ' +
+    return '<h4>Верфь</h4>' + repairBlock() + '<div class="sub">Корабль собирается ИЗ КОМПОНЕНТОВ со склада — их делает ' +
       'производство. Всё оборудование 1 уровня, базовые настройки.</div>' + busy + rows;
   }
 
@@ -1224,6 +1247,11 @@ const PlanetUI = (() => {
       if (err) alert(err); else modal = null;
     }
     if (a === 'closemodal') modal = null;
+    if (a === 'repair') {
+      const R = repairQ(), W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } }, r = R ? Colony.repairDo(R.ship, R.at, W) : { err: 'корабль не здесь' };
+      alert(r.ok ? 'Корабль отремонтирован · ушло: ' + Object.keys(r.cost).map(k => Colony.compName(k.slice(0, -1), +k.slice(-1)) + ' ' + n0(r.cost[k])).join(', ') + (r.price ? ' · ' + n0(r.price) + ' крипты' : '') : 'Ремонт не вышел: ' + r.err);
+      World.save();
+    }
     if (a === 'auto' && col) { col.auto = !col.auto; Colony.note(col, col.auto ? 'Автостройка включена' : 'Автостройка выключена'); }
     if (a === 'routeauto') routeGo(ship, null);
     if (a === 'routestop') Routes.stop(ship, Date.now());
