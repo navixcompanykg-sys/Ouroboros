@@ -9137,17 +9137,24 @@ function paxCap(design) { return designModules(design).filter(k => k === 'coloni
 //   Пища 4 320 = 30 суток экипажу (1 человек × 1 за такт × 144 такта). Сам корабль батарей не жжёт — двигатели и буры
 //   кормит реактор 3 ур., поэтому батареи — запас на колонию и товар: 3 000 ≈ 21 сутки генератора колонии (1 за такт).
 //   Буры 100 — как в START_LOAD. Товар 2 580 — по весам START_FILL (реголит 20, вода, водород, биомасса по 2).
-// ДОПУЩЕНИЕ: «надолго» = месяц пищи и три недели генератора — ждёт поправки пользователя.
-const START_TRADER = { food: 4320, energy1: 3000, equip1: 100, regolith: 1986, water: 198, hydrogen: 198, biomass: 198 };
+// СТАРТ ТОРГОВЦЕМ — ТОЛЬКО НЕОБХОДИМОЕ (слово пользователя 2026-12-25): буры 100 и пища на два рейса туда и обратно до ближайшей
+// звезды (4 скачка, ensureStart); полутрюм с батареями и товаром снят.
+const START_TRADER_DRILLS = 100, START_TRADER_JUMPS = 4;
 const START_LOAD = { regolith: 300, hydrogen: 600, food: 200, equip1: 100, pax: 10 };
 function ensureStart(ship) {
   if (ship.seeded || ship.id !== 1) return false;
   ship.seeded = true;
   ship.cargo = ship.cargo || {};
   // СТАРТ ТОРГОВЦЕМ: колонистов нет (колониальный модуль пустой, слово пользователя), складского запаса колонии нет;
-  // трюм наполовину — START_TRADER (этап 3).
+  // в трюме только буры и пища на дорогу (START_TRADER_DRILLS, START_TRADER_JUMPS).
   if (World.isTrader && World.isTrader()) {
-    for (const k in START_TRADER) Colony.add(ship.cargo, k, START_TRADER[k]);
+    // ТОЛЬКО НЕОБХОДИМОЕ (слово пользователя 2026-12-25: «снизить стартовые ресурсы игрока, оставь только необходимое: 1000 крипты,
+    // запас пищи на перелёт туда и обратно до ближайших звёзд на два таких рейса, и буров сотню, и всё»): кошелёк — PLAYER_START_CRYPTO
+    // (world.js), в трюме — буры и пища на 4 скачка до ближайшей звезды (Ship.jumpFood: экипаж × путь со скоростью света игры).
+    const g = World.galaxy().stars, me = g[ship.star]; let d = 0;
+    if (me) { d = Infinity; for (const s of g) if (s !== me) d = Math.min(d, Math.hypot(s.x - me.x, s.y - me.y)); if (!isFinite(d)) d = 0; }
+    Colony.add(ship.cargo, 'equip1', START_TRADER_DRILLS);
+    const food = Math.ceil(START_TRADER_JUMPS * Ship.jumpFood(ship, d)); if (food > 0) Colony.add(ship.cargo, 'food', food);
     ship.pax = 0; World.save(); return true;
   }
   for (const k in START_LOAD) if (k !== 'pax') Colony.add(ship.cargo, k, START_LOAD[k]);
