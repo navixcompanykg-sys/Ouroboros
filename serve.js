@@ -60,6 +60,8 @@ http.createServer((req, res) => {
   const file = path.join(ROOT, p);
   if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
+    // пустой слот сохранения игры (js/saves.js) — не ошибка, а «пусто»: null вместо 404 в консоли
+    if (err && /^\/data\/save-[a-z0-9_-]+\.json$/i.test(p)) { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end('null'); }
     if (err) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': (TYPES[path.extname(file)] || 'application/octet-stream') + '; charset=utf-8',
       'Cache-Control': 'no-store' });

@@ -17,9 +17,19 @@
   <a class="btn" href="reference.html">Справочник</a>
   <a class="btn" href="prices.html">Расценки</a>
   <a class="btn" href="components.html">Компоненты и производство</a>
+  <button id="b-save">Сохранить игру</button>
+  <button id="b-load">Загрузить игру</button>
   <button id="b-set">Настройки</button>
   <button id="b-newgal">Новый мир</button>
   <div class="glass ship" id="ship"></div>
+</div>
+<!-- СОХРАНЕНИЕ И ЗАГРУЗКА (js/saves.js): слоты — файлы data/save-*.json; автосохранение — раз в 10 минут поверх старого -->
+<div class="menu" id="m-saves" hidden>
+  <h2 id="s-title">Сохранить игру</h2>
+  <div class="sub" id="s-sub"></div>
+  <div class="glass keys" id="s-list"></div>
+  <div class="warn" id="s-msg" role="status"></div>
+  <button id="s-back" class="primary">Назад в меню</button>
 </div>
 <div class="menu" id="m-set" hidden>
   <h2>Настройки</h2>
@@ -38,6 +48,7 @@
 <script src="js/world.js"></script>
 <script src="js/ships.js"></script>
 <script src="js/keys.js"></script>
+<script src="js/saves.js"></script>
 <script>
 // Меню: вход в игру, конструктор, новый мир; внизу — корабль игрока коротко.
 (() => {
@@ -69,11 +80,45 @@
     wait = null; draw(); focus(id);
   });
   addEventListener('keyup', e => { if (e.code === 'Space' && !$('m-set').hidden && e.target.dataset && e.target.dataset.k) e.preventDefault(); });   // пробел назначен — не нажимать кнопку снова
+  // СОХРАНЕНИЕ И ЗАГРУЗКА: mode 'save' — слоты 1–3 (автосохранение только видно), 'load' — все, где есть снимок
+  let sMode = 'save';
+  const when = t => new Date(t).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const slotName = s => s === 'auto' ? 'Автосохранение' : 'Слот ' + s;
+  async function drawSaves() {
+    $('s-title').textContent = sMode === 'save' ? 'Сохранить игру' : 'Загрузить игру';
+    $('s-sub').textContent = sMode === 'save' ? 'Выберите слот — сохранение запишется поверх. Автосохранение — само, раз в 10 минут.' : 'Выберите сохранение. Текущая игра будет заменена.';
+    $('s-list').innerHTML = '<div class="muted small-text">Читаю сохранения…</div>';
+    const L = await Saves.list();
+    $('s-list').innerHTML = L.map(({ slot, save }) => {
+      const can = sMode === 'save' ? slot !== 'auto' : !!save;
+      return `<div class="k-row"><span>${slotName(slot)}<br><small class="muted">${save ? when(save.at) + ' · ' + save.title : 'пусто'}</small></span>` +
+        `<button data-slot="${slot}" ${can ? '' : 'disabled'}>${sMode === 'save' ? (save ? 'Записать поверх' : 'Сохранить') : 'Загрузить'}</button></div>`;
+    }).join('');
+  }
+  const showSaves = mode => { sMode = mode; $('s-msg').textContent = ''; $('m-main').hidden = true; $('m-saves').hidden = false; drawSaves(); scrollTo(0, 0); };
+  $('b-save').onclick = () => showSaves('save');
+  $('b-load').onclick = () => showSaves('load');
+  $('s-back').onclick = () => { $('m-saves').hidden = true; $('m-main').hidden = false; };
+  $('s-list').onclick = async e => {
+    const b = e.target.closest('[data-slot]'); if (!b || b.disabled) return;
+    const slot = b.dataset.slot;
+    try {
+      if (sMode === 'save') {
+        const old = await Saves.read(slot); if (old && !confirm(slotName(slot) + ': записать поверх сохранения от ' + when(old.at) + '?')) return;
+        await Saves.write(slot); $('s-msg').textContent = 'Сохранено: ' + slotName(slot); drawSaves();
+      } else {
+        const S = await Saves.read(slot); if (!S) return;
+        if (!confirm('Загрузить «' + slotName(slot) + '» от ' + when(S.at) + '? Несохранённая текущая игра пропадёт.')) return;
+        Saves.apply(S); location.href = 'index.html';
+      }
+    } catch (err) { $('s-msg').textContent = 'Не вышло: ' + (err && err.message || err); }
+  };
   document.getElementById('b-newgal').onclick = () => {
     if (!confirm('Сгенерировать новую галактику? Корабль окажется у стартовой звезды нового мира.')) return;
     location.href = `index.html?g=${(Math.random() * 2 ** 31) >>> 0}`;
   };
 })();
 </script>
+<script>Saves.autosave();   // автосохранение раз в 10 минут поверх data/save-auto.json (js/saves.js)</script>
 </body>
 </html>

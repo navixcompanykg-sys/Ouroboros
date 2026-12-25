@@ -22,3 +22,6 @@ data/prices.*.bak.json
 # Прогоны мира (tools/colony.js --world --wsave/--json) — сохранения и отчёты, пересоздаются прогоном
 tools/.world*.json
 tools/.world*.txt
+
+# Сохранения игры (js/saves.js, меню «Сохранить игру» и автосохранение) — у каждого игрока свои
+data/save-*.json
