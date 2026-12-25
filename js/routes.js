@@ -272,12 +272,15 @@ const Routes = (() => {
       if (most > 0) critN = most;
     }
     // Два прохода: сперва полёт порожним, потом — с массой того, что реально повезём.
+    // СЪЁМОВ ЗА ТАКТ — ПО ЧИСЛУ ШАХТЁРОВ (2026-12-25, «учитывать это в оценке рентабельности добычи и маршрутов»): на месте все шахтёры
+    // снимают разом (Ship.advance, harvestHere), такт стоянки даёт M съёмов. Допущение оценки: соседние гексы дают как лучший.
+    const M = Math.max(1, Ship.miners(ship).length);
     let n = 0, tOut = L.tOut, tBack = L.tBack, byLife = 0, fill = 1;
     for (let pass = 0; pass < 2; pass++) {
       const flightTicks = Math.ceil((tOut + tBack) / (TICK / 1000)) + jT;
       byLife = life - flightTicks - ROUTE.LIFE_SPARE;
       if (byLife < 1) return { err: jT ? 'не хватит жизнеобеспечения на скачок' : 'не хватит жизнеобеспечения' };
-      n = Math.min(byCargo, byLife, ROUTE.MAX_TICKS, critN);
+      n = Math.min(byCargo, byLife * M, ROUTE.MAX_TICKS * M, critN);
       fill = Math.min(1, st.capacity / (n * y.vol));       // последний съём режется долей (по объёму)
       const h2Carry = selfFuel ? H2() : n * carryPer + H2();
       tOut = L.out(h2Carry * Colony.massOf('hydrogen'));
@@ -315,7 +318,7 @@ const Routes = (() => {
     // со склада — расход колонии; со склада своим кораблям бесплатно, но склад-то пустеет).
     const cost = h2Cost * weight(target, gen)('hydrogen') + (tank ? fuelBurn * weight(target, gen)(tank.key) : 0);
     const net = gross - cost;
-    const sec = tOut + tBack + n * TICK / 1000;
+    const sec = tOut + tBack + Math.ceil(n / M) * TICK / 1000;   // стоянка — такты, M съёмов за такт
     const goods = {};
     for (const k in y.out) goods[k] = y.out[k] * n * fill;
     goods.hydrogen = Math.max(0, (goods.hydrogen || 0) - h2Cost);
@@ -375,7 +378,7 @@ const Routes = (() => {
       const sys = generateSystem(s);
       for (const p of sys.bodies) {                 // планеты и луны (ТЗ §5.9)
         if (!PLANET_TYPES[p.type].landable) continue;
-        if (Colony.foreign(Colony.shipOwner(ship), s.id, p.index)) continue;   // чужая планета — не цель рейса (2026-12-13)
+        if (Colony.mineForeign(Colony.shipOwner(ship), s.id, p.index)) continue;   // чужая планета — не цель рейса; планета игрока для NPC — цель (mineForeign)
         const surf = env.surface(s.id, p.index);
         if (!surf) continue;
         const L = legs(fs, home, { star: s, planet: p }, st.mass);
@@ -557,7 +560,8 @@ const Routes = (() => {
     // шахтёра. Выгрузка у колонии отдала их на склад — берём обратно столько, сколько съёмов в рейсе
     // (путевой лист — до 20 стоянок), со склада колонии. Без буров копать нечем — рейс не начинается.
     const ms = Ship.miners(ship), per = drillsPer(ship);
-    const trips = pick.multi ? 20 : Math.max(1, pick.n || 1);
+    // путевой лист — до 20 стоянок, на каждой съёмы всеми шахтёрами (harvestHere, 2026-12-25): буров — 20 × шахтёров
+    const trips = pick.multi ? 20 * Math.max(1, ms.length) : Math.max(1, pick.n || 1);
     // Пока нет производства, буры берегут под рейс за его сырьём (дальний, pick.crit): рейсам по
     // своей системе — только сверх ROUTE.DRILL_KEEP_CRIT (прогон 2026-12-07: два корабля тратили сто
     // стартовых буров на свою систему за три часа, и за осмиридом на производство было уже не с чем).
@@ -829,15 +833,21 @@ const Routes = (() => {
     const r = ship.route, col = env.colony(r.home.star, r.home.planet);
     const surf = env.surface(ship.star, ship.planet); if (!surf) return null;
     if (!Ship.harvestReady(ship, ship.star, ship.planet, null, T)) return { wait: true };
-    const W = remainingW(r, ship).w;
-    const b = bestHexAt(ship.star, ship.planet, surf, W, T, Ship.mineShare(ship), remainingW(ship.route, ship).left); if (!b) return { none: true };
-    const got = Ship.harvest(tbl, ship, b.hex, ship.star, ship.planet, T);
-    if (!got.err) {
+    // ВСЕ СВОБОДНЫЕ ШАХТЁРЫ НА ЭТОЙ ПЛАНЕТЕ (слово пользователя 2026-12-25): прежде — один съём и сразу перелёт (decideNext текущую
+    // планету не рассматривает), три шахтёра из четырёх летали без дела. Каждый съём — лучший гекс по ОСТАВШИМСЯ нуждам листа.
+    let got = null;
+    while (Ship.harvestReady(ship, ship.star, ship.planet, null, T)) {
+      const R = remainingW(r, ship);
+      const b = bestHexAt(ship.star, ship.planet, surf, R.w, T, Ship.mineShare(ship), R.left); if (!b) break;
+      const g = Ship.harvest(tbl, ship, b.hex, ship.star, ship.planet, T);
+      if (g.err) { got = got || g; break; }
+      got = g;
       Ship.refuel(ship, null);                                   // бак — из трюма, тем, что дал гекс
-      r.sheet.push({ name: r.dest.name, q: b.hex.q, r: b.hex.r, t: T, vol: Math.round(got.total || 0) });
+      r.sheet.push({ name: r.dest.name, q: b.hex.q, r: b.hex.r, t: T, vol: Math.round(g.total || 0) });
       if (r.sheet.length > 40) r.sheet.shift();
+      if (g.full) break;
     }
-    return got;
+    return got || { none: true };
   }
   function decideNext(tbl, ship, T, env) {
     const r = ship.route, col = env.colony(r.home.star, r.home.planet);
@@ -1204,7 +1214,8 @@ const Routes = (() => {
     ship.fuelKey = was;
     L.back = L.stops.map(x => { const a = planetAt(env, x.star, x.planet); return legSec(fly(ship), a.gs.id, a.p, home.gs.id, home.p); });
     L.est = lineEstimate(tbl, ship, env, r, L.legs);
-    const loopSec = L.legs.reduce((a, l) => a + l.sec, 0) + L.stops.reduce((a, x) => a + x.n, 0) * TICK / 1000;
+    // стоянка — такты: съёмы остановки идут всеми шахтёрами разом (lineStep, 2026-12-25), M съёмов за такт
+    const loopSec = L.legs.reduce((a, l) => a + l.sec, 0) + stopTicks(ship, L.stops) * TICK / 1000;
     const deep = L.stops.some(x => x.star !== r.home.star);
     // Бронь — топливом, которое колония умеет делать для этого круга: своя система — дешёвые батареи, межзвёздный
     // круг — углеводороды (на них же идёт заказ генератору, col.wantEnergy). Первая проба 2026-12-11 брала самое
@@ -1225,6 +1236,8 @@ const Routes = (() => {
   // Даннузе-546 d: межзвёздный круг ни разу не летал, но его 10 266 углеводородов в сутки стояли в брони содержания, весь водород
   // колонии был заперт, генератор и майнинг стояли. linePay — за один круг: ценность улова (RESOURCE_VALUE, не больше трюма, без того,
   // что дом выбрасывает) против топлива, пищи экипажа и буров. Считается тем же linePlan, что и бронь колонии.
+  // Тактов стоянки на круге: съёмы каждой остановки (x.n) идут всеми шахтёрами корабля разом — ⌈n ÷ шахтёров⌉ (2026-12-25).
+  const stopTicks = (ship, stops) => { const M = Math.max(1, Ship.miners(ship).length); return stops.reduce((a, x) => a + Math.ceil((x.n || 0) / M), 0); };
   function stopCatch(env, col, s, share) {
     const surf = env.surface(s.star, s.planet), W = {}; if (!surf) return { vol: 0, val: 0 };
     for (const k of s.keys) W[k] = 1;
@@ -1243,11 +1256,11 @@ const Routes = (() => {
     const path = [home].concat(stops, [home]); let jT = 0;
     for (let i = 1; i < path.length; i++) jT += path[i - 1].star === path[i].star || tpLeg(ship, path[i - 1].star, path[i].star, null) ? 0 : jumpT(path[i - 1].star, path[i].star, fly(ship).decks);
     const st = Ship.stats(tbl, ship), room = Ship.lifeCap(tbl, st) / (Ship.crew(ship) * COL.FOOD_PER_POP) - Math.ceil(fly1 / (TICK / 1000)) - jT - ROUTE.LIFE_SPARE - 6;
-    const n0 = stops.reduce((a, x) => a + x.n, 0), cut = n0 > 0 ? Math.max(0, Math.min(1, room / n0)) : 1;   // съёмов — сколько даёт жизнеобеспечение
+    const n0 = stops.reduce((a, x) => a + x.n, 0), t0 = stopTicks(ship, stops), cut = t0 > 0 ? Math.max(0, Math.min(1, room / t0)) : 1;   // тактов стоянки — сколько даёт жизнеобеспечение
     const vol = stops.reduce((a, x, i) => a + C[i].vol * x.n * cut, 0), k = vol > cap ? cap / vol : 1;        // и трюм
     const val = stops.reduce((a, x, i) => a + C[i].val * x.n * cut * k, 0), n = n0 * cut * k;
     const fk = Object.keys(L.loopFuel || {})[0], fuel = fk ? L.loopFuel[fk] * compValue('energy', +fk.slice(-1)) : Infinity;
-    const ticks = fly1 / (TICK / 1000) + jT + n, food = Ship.crew(ship) * COL.FOOD_PER_POP * ticks * compValue('food', 1);
+    const ticks = fly1 / (TICK / 1000) + jT + t0 * cut * k, food = Ship.crew(ship) * COL.FOOD_PER_POP * ticks * compValue('food', 1);
     const drill = n * compValue('equip', 1), cost = fuel + food + drill;
     return { val, cost, net: val - cost, fuel, food, drill, C, cap, n, room, perDay: (val - cost) * COL.DAY_TICKS / Math.max(1, ticks) };
   }
@@ -1767,7 +1780,7 @@ const Routes = (() => {
         for (const k in gave) Colony.add(col.toSubs = col.toSubs || {}, k, gave[k]);   // счёт вложений в субколонии
         L.gave[i] = gave;
         if (q) { const key = s.star + ':' + s.planet;
-          const eta = col.t + ((L.legs || []).slice(0, i + 1).reduce((a, l) => a + l.sec, 0) * 1000) / TICK + (L.mineOn ? L.stops.slice(0, i).reduce((a, x) => a + x.n, 0) : 0);
+          const eta = col.t + ((L.legs || []).slice(0, i + 1).reduce((a, l) => a + l.sec, 0) * 1000) / TICK + (L.mineOn ? stopTicks(ship, L.stops.slice(0, i)) : 0);   // такты стоянок — всеми шахтёрами
           r.subReq[key] = Colony.subSent(q0, gave, col.t, eta); if (col.subReq) col.subReq[key] = r.subReq[key]; }   // увезённое — не просить второй раз
         // НОВЫЙ РАБОЧИЙ опустевшей вахте — из свободных жителей колонии, летит пассажиром.
         // Не чаще раза в сутки на вахту (проба 2026-12-08: рабочий за рабочим уходил на вахту, где они
@@ -2089,20 +2102,22 @@ const Routes = (() => {
       // хорошую остановку снимали навсегда: прогон 0→20 2026-12-15 — станции потеряли остановки реголита и воды)
       for (const k of s.keys) if (!wantK.includes(k)) { (L.sated = L.sated || {})[k] = 1; (L.wasSated = L.wasSated || {})[k] = 1; }
       if (!done && !wantK.length) done = true;
-      if (!done && Ship.harvestReady(ship, s.star, s.planet, null, T)) {
+      // ВСЕ ШАХТЁРЫ ЗА ТАКТ (слово пользователя 2026-12-25): прежде один съём за такт, остальные шахтёры ждали; теперь съёмы остановки
+      // идут всеми свободными шахтёрами, пока не набрано число съёмов остановки (stopN), трюм или телепорт не упёрлись.
+      while (!done && Ship.harvestReady(ship, s.star, s.planet, null, T)) {
         const W = {}; for (const k of wantK) W[k] = 1;
         const b = bestHexAt(s.star, s.planet, surf, W, T, Ship.mineShare(ship), null);
-        if (!b) { done = true; noHex = true; }
-        else {
-          // Выбрасываемое домом остаётся на гексе — трюм под остальное (Colony.dumping, 2026-12-14).
-          const skip = {}; for (const k of RAW_ALL) if (Colony.dumping(col, k.key) || (col.lineDay || {})[k.key] > 0 && !lowK(k.key)) skip[k.key] = 1;
-          const got = Ship.harvest(tbl, ship, b.hex, s.star, s.planet, T, false, Object.keys(skip).length ? skip : null);
-          if (got.err) done = !/гекс уже снят|шахтёры/.test(got.err);
-          // нет буров или энергии на бур — вина корабля, не остановки: круг без улова не снимает её (станции #2 и #8, прогон 0→20
-          // 2026-12-15: клипер без буров отработал три круга вхолостую, и все остановки своей системы ушли в col.lineBad навсегда)
-          if (got.err && /нет буров|нет энергии на бур/.test(got.err)) for (const k of wantK) { (L.sated = L.sated || {})[k] = 1; (L.wasSated = L.wasSated || {})[k] = 1; }
-          else { r.stayed++; Ship.refuel(ship, null); r.lastHvT = Object.entries(got.got || {}).reduce((a, [k, v]) => a + v * (Colony.massOf(k) || 1), 0); }
-        }
+        if (!b) { if (!(r.stayed > 0)) noHex = true; done = true; break; }
+        // Выбрасываемое домом остаётся на гексе — трюм под остальное (Colony.dumping, 2026-12-14).
+        const skip = {}; for (const k of RAW_ALL) if (Colony.dumping(col, k.key) || (col.lineDay || {})[k.key] > 0 && !lowK(k.key)) skip[k.key] = 1;
+        const got = Ship.harvest(tbl, ship, b.hex, s.star, s.planet, T, false, Object.keys(skip).length ? skip : null);
+        if (got.err) done = !/гекс уже снят|шахтёры/.test(got.err);
+        // нет буров или энергии на бур — вина корабля, не остановки: круг без улова не снимает её (станции #2 и #8, прогон 0→20
+        // 2026-12-15: клипер без буров отработал три круга вхолостую, и все остановки своей системы ушли в col.lineBad навсегда)
+        if (got.err && /нет буров|нет энергии на бур/.test(got.err)) for (const k of wantK) { (L.sated = L.sated || {})[k] = 1; (L.wasSated = L.wasSated || {})[k] = 1; }
+        else if (!got.err) { r.stayed++; Ship.refuel(ship, null); r.lastHvT = Object.entries(got.got || {}).reduce((a, [k, v]) => a + v * (Colony.massOf(k) || 1), 0); }
+        if (got.err) break;
+        if (tpRoomT(ship, s.star, nx.star) < (r.lastHvT || 0) * 1.5 || r.stayed >= Math.floor(stopN(L, L.i) * (L.cut ?? 1)) || !hasDrill(ship) || Ship.cargoFree(tbl, ship, st) < 1 + hold) done = true;
       }
       // НЕ КОПАЛИ ВОВСЕ — вина корабля, не остановки (2026-12-22, Працеце c: трюм полон или буры кончились на первой остановке, и три газовых гиганта с
       // водородом сняты за «нет улова» навсегда). Судим остановку только по съёму или если гекса с ресурсом нет (noHex).
@@ -2199,7 +2214,7 @@ const Routes = (() => {
         // СВОЯ ПЛАНЕТА — НЕ ОСТАНОВКА (2026-12-11): её копают шахты колонии; круг «домой → домой» шёл за нулевое время,
         // съём закрыт лимитом такта, и корабль крутил тысячи кругов за такт (Працеце c, прогон вставал).
         if (star.id === col.star && p.index === col.planet) continue;
-        if (Colony.foreign(Colony.colOwner(col), star.id, p.index)) continue;   // на чужой планете добывать нельзя (2026-12-13)
+        if (Colony.mineForeign(Colony.colOwner(col), star.id, p.index)) continue;   // на чужой планете добывать нельзя; NPC у игрока — можно (mineForeign)
         const surf = env.surface(star.id, p.index); if (!surf) continue;
         // ОДНО ПРАВИЛО С СЪЁМОМ (2026-12-11, Нуильфе-131 b): остановку выбирает та же мерка, что гекс на месте
         // (stopYield = hexValue: улов окупает бур). Прежде сектор поля с осмиридом 3 % за такт округлялся до 1 штуки
@@ -2554,7 +2569,8 @@ const Routes = (() => {
       const full = Ship.cargoFree(tbl, ship, st) < Math.max(1, perVol - H2());
       // Дальний рейс — домой, как только критического набрано сколько просили.
       const gotCrit = r.crit && Object.keys(r.crit).every(k => ((ship.cargo || {})[k] || 0) >= r.crit[k]);
-      if (!ship.mine || tired || r.stop || r.mined >= ROUTE.MAX_TICKS || full || gotCrit) leave(ship, T);
+      // предел рейса — ROUTE.MAX_TICKS тактов стоянки, съёмов за такт столько, сколько шахтёров (Ship.advance снимает всеми)
+      if (!ship.mine || tired || r.stop || r.mined >= ROUTE.MAX_TICKS * Math.max(1, Ship.miners(ship).length) || full || gotCrit) leave(ship, T);
       else r.next += TICK;
       return;
     }

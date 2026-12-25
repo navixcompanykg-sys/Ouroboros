@@ -23,7 +23,15 @@
 
   // ---------- кто и где ----------
   const fromUrl = parseInt(qs.get('ship'), 10);
+  // ЧУЖОЙ КОРАБЛЬ — ТОТ ЖЕ ЭКРАН, ТОЛЬКО СМОТРЕТЬ (слова пользователя 2026-12-25: «открыть чужой корабль можно, чтоб увидеть
+  // характеристики, как выглядит и модули, но нельзя увидеть трюм»; «всё то же показывает, просто трюм скрывает»): ?view=1 —
+  // корабль ищется среди чужих (Npc.shipsView), схема, модули и характеристики те же, трюм, склад, правки и действия скрыты.
+  let RO = null;   // { owner, color } — чужой корабль
   function pickShip() {
+    if (qs.get('view') === '1' && Number.isFinite(fromUrl) && typeof Npc !== 'undefined' && Npc.shipsView) {
+      const v = Npc.shipsView(Date.now()).find(x => x.kind !== 'own' && x.ship.id === fromUrl);
+      if (v) { RO = { owner: v.owner, color: (Npc.shipColor && Npc.shipColor(v)) || '#f0883e' }; return v.ship; }
+    }
     const f = World.fleet();
     return (Number.isFinite(fromUrl) && f.find(s => s.id === fromUrl)) || World.active() || f[0];
   }
@@ -36,6 +44,7 @@
   const deckAt = (d, r, c) => d.decks.find(x => x[0] === r && x[1] === c);
   // Своя сборка корабля: все правки идут в ship.mods, дизайн не трогается.
   const ownDeck = (r, c) => {
+    if (RO) return ((deckAt(shipDesign(ship), r, c) || [])[2] || []).slice();   // чужой — только читаем, ship.mods не заводим
     const m = shipOwnMods(ship), k = r + ',' + c;
     if (!Array.isArray(m[k])) m[k] = [];
     return m[k];
@@ -149,6 +158,12 @@
     let html = `<div class="ph">Палуба ${r + 1}·${c + 1} — ${esc(SECTOR_NAMES[sec])} · слотов ${u.used} из ${u.cap}</div>` +
       `<div class="durline"><span>Прочность палубы</span><b>${n0(dur)}</b>` +
       (hits ? `<i>держит ${hits} попад. кинетического орудия ${deckTier(mods)} ур.</i>` : '') + '</div>';
+    if (RO) {                                     // чужой корабль: модули списком, без правки
+      el.innerHTML = html + (live.length ? live.map((x, i) => `<div class="slot"><span>${i + 1}</span><div class="lock">${esc(SHIP_PART[modKey(x)].name)}` +
+        ` · ${modTier(x)} ур. · ${partSlotSize(modTier(x))} слот${partSlotSize(modTier(x)) > 1 ? 'а' : ''} · ${partMass(modKey(x), modTier(x))} т</div></div>`).join('')
+        : '<div class="note">Палуба пуста.</div>');
+      return;
+    }
     const tierOpts = (key, t) => [1, 2, 3].map(x => {
       const size = partSlotSize(x), fits = size <= u.free + partSlotSize(t);
       return `<option value="${x}"${x === t ? ' selected' : ''}${fits ? '' : ' disabled'}>` +
@@ -193,6 +208,15 @@
   function renderIdent() {
     const d = shipDesign(ship), st = Ship.stats(tbl, ship);
     const name = $('f-name');
+    if (RO) {                                     // чужой: имя не правится, флота и приписки нет — хозяин
+      name.disabled = true; name.value = shipName(ship);
+      $('sh-title').innerHTML = esc(shipName(ship)) + ` <span style="color:${RO.color};font-size:.7em">· ${esc(RO.owner)} · только просмотр</span>`;
+      document.title = 'Уроборос · ' + shipName(ship);
+      $('sh-cls').textContent = (st.clsName || shipClassName(d)) + ' · чертёж «' + d.name + '»';
+      const fl = $('f-fleet').closest('.fld'); if (fl) fl.style.display = 'none';   // hidden перебивает display у .fld
+      $('sh-home').textContent = RO.owner;
+      return;
+    }
     if (document.activeElement !== name) name.value = ship.name || '';
     name.placeholder = ship.design + ' #' + ship.id;
     $('sh-title').textContent = shipName(ship);
@@ -228,10 +252,12 @@
       ['Прочность модулей', n0(st.durability || 0)],
       ['Энергия', n0(st.energyGen || 0) + ' / с · запас ' + n0(st.energyStore || 0)],
       ['grp', 'Трюм'],
+      // ЧУЖОЙ — ТРЮМ СКРЫТ: только вместимость (свойство сборки), ни занятого места, ни массы груза
+      ...(RO ? [['Вместимость', n0(st.capacity)], ['Содержимое', 'скрыто']] : [
       // Кошелёк игрока общий (ТЗ §8.31) и живёт без колонии (старт торговцем, 2026-12-13) — видно здесь.
       ['Баланс игрока', n0(Math.round(World.crypto || 0)) + ' крипты'],
       ['Занято', n0(Ship.cargoUsed(ship)) + ' / ' + n0(st.capacity)],
-      ['Груз', n0(Ship.cargoMass(ship)) + ' т · разгон × ' + n2(Ship.cargoK(tbl, ship, st))],
+      ['Груз', n0(Ship.cargoMass(ship)) + ' т · разгон × ' + n2(Ship.cargoK(tbl, ship, st))]]),
       ['grp', 'Экипаж'],
       ['Людей на борту', Ship.crew(ship) + ' + ' + (ship.pax || 0) + ' пасс. из ' + paxCap(d)],
       ['Жизнеобеспечение', n0(Ship.lifeLeft(tbl, ship, st)) + ' пищи · ' + fmtT(lt * COL.TICK_MS / 1000)],
@@ -294,6 +320,7 @@
       (capPax > 0
         ? '<div class="row"><button data-act="paxdown" ' + ((ship.pax > 0 && col && roomPax > 0) ? '' : 'disabled') + '>Высадить</button>' +
           '<button data-act="paxup" ' + ((col && col.pop > 0 && (ship.pax || 0) < capPax) ? '' : 'disabled') + '>Взять на борт</button></div>' +
+          (!col && npcHere() ? '<div class="list">' + paxRow(npcHere()) + '</div>' : '') +   // купить и продать у колонии NPC
           (col && ship.pax > 0 && roomPax <= 0
             ? '<div class="note bad">Высаживать некуда: в куполах нет свободных мест. Постройте купол — колонисты сойдут сами.</div>' : '') +
           '<div class="note">Высаженные расселяются по свободным местам в куполах сами; взять на борт можно только тех, кто не занят на стройке.</div>'
@@ -326,16 +353,21 @@
         `<button data-tbuy="${esc(q.key)}" ${nBuy > 0 ? '' : 'disabled'}>Купить</button></div>`;
     }).join('');
     html += '</div>' + rentHtml(nc) + '<div class="list">';
-    // КОЛОНИСТЫ (Colony.paxQuote = popPrice: безработные сверх запаса, цена замены жителя) — в колониальный модуль
-    const P = Colony.paxQuote(nc, surfOf());
-    if (P) {
-      const room = Math.max(0, paxCap(shipDesign(ship)) - (ship.pax || 0)), nP = Math.min(P.qty, room, Math.floor(wallet / Math.max(1e-9, P.ask)));
-      html += `<div class="tr${P.qty > 0 ? '' : ' zero'}"><span>Колонисты<i> ${P.qty > 0 ? 'даёт ' + n0(P.qty) + ' по ' + n0(Math.round(P.ask)) : 'безработных нет'} · мест на борту ${n0(room)}</i></span>` +
-        `<b>${n0(ship.pax || 0)}</b><input type="number" min="0" step="1" value="${Math.max(0, nP)}" data-q="trade:pax">` +
-        `<button disabled>Продать</button><button data-tbuy="pax" ${nP > 0 ? '' : 'disabled'}>Купить</button></div>`;
-    }
-    html += '</div>';
+    html += paxRow(nc) + '</div>';
     $('sh-store').innerHTML = html;
+  }
+  // КОЛОНИСТЫ НА БИРЖЕ КОЛОНИИ NPC — в обе стороны (Colony.paxQuote — она продаёт безработных, Colony.paxBid — покупает на
+  // свободные рабочие места); одна строка и на бирже, и в разделе «Колонисты» трюма. Количество — из поля своей строки.
+  function paxRow(nc) {
+    const P = Colony.paxQuote(nc, surfOf()), B = Colony.paxBid(nc, surfOf());
+    if (!P && !B) return '';
+    const wallet = World.crypto || 0, room = Math.max(0, paxCap(shipDesign(ship)) - (ship.pax || 0));
+    const nP = P ? Math.min(P.qty, room, Math.floor(wallet / Math.max(1e-9, P.ask))) : 0, nS = B ? Math.min(B.qty, ship.pax || 0) : 0;
+    const what = (B && B.qty > 0 ? 'берёт ' + n0(B.qty) + ' по ' + n0(Math.round(B.bid)) : 'не берёт') + ' · ' +
+      (P && P.qty > 0 ? 'даёт ' + n0(P.qty) + ' по ' + n0(Math.round(P.ask)) : 'безработных нет') + ' · мест на борту ' + n0(room);
+    return `<div class="tr${(P && P.qty > 0) || (B && B.qty > 0) ? '' : ' zero'}"><span>Колонисты<i> ${what}</i></span>` +
+      `<b>${n0(ship.pax || 0)}</b><input type="number" min="0" step="1" value="${Math.max(0, nS || nP)}">` +
+      `<button data-tsell="pax" ${nS > 0 ? '' : 'disabled'}>Продать</button><button data-tbuy="pax" ${nP > 0 ? '' : 'disabled'}>Купить</button></div>`;
   }
   // АРЕНДА СКЛАДА И ЗАКАЗ ПРОИЗВОДСТВА у колонии NPC (Colony.rentPut/rentTake/jobQuote/jobPlace; своих расчётов нет)
   function rentHtml(nc) {
@@ -441,14 +473,18 @@
     if (b.dataset.tsell || b.dataset.tbuy) {          // сделка с колонией NPC (Colony.trade)
       const nc = npcHere(); if (!nc) return;
       const key = b.dataset.tsell || b.dataset.tbuy, side = b.dataset.tsell ? 'sell' : 'buy';
-      const q = amount('trade', key, Infinity), st = Ship.stats(tbl, ship);
-      if (key === 'pax') {
-        const r = Colony.sellPax(nc, surfOf(), ship, q);
-        note(r.err ? 'Сделка не прошла: ' + r.err : 'Взято колонистов ' + n0(r.qty) + ' · ' + n0(Math.round(r.sum)) + ' крипты');
+      const was = { goods: key === 'pax' ? ship.pax || 0 : (ship.cargo || {})[key] || 0, cash: World.crypto || 0 };   // для всплывающих цифр
+      if (key === 'pax') {   // поле — своей строки: строка колонистов стоит и на бирже, и в трюме
+        const el = b.closest('.tr').querySelector('input'), v = el ? Math.floor(+el.value || 0) : 0;
+        const r = side === 'buy' ? Colony.sellPax(nc, surfOf(), ship, v) : Colony.buyPax(nc, surfOf(), ship, v);
+        note(r.err ? 'Сделка не прошла: ' + r.err : (side === 'buy' ? 'Взято колонистов ' : 'Продано колонистов ') + n0(r.qty) + ' · ' + n0(Math.round(r.sum)) + ' крипты');
+        GainPop.trade(r, side, 'Колонисты', was);
         return save();
       }
+      const q = amount('trade', key, Infinity), st = Ship.stats(tbl, ship);
       const r = Colony.trade(nc, surfOf(), ship, key, q, side, Ship.cargoFree(tbl, ship, st));
       note(r.err ? 'Сделка не прошла: ' + r.err : (side === 'sell' ? 'Продано ' : 'Куплено ') + n0(r.qty) + ' · ' + n0(Math.round(r.sum)) + ' крипты');
+      GainPop.trade(r, side, resName(key), was);
       return save();
     }
     if (b.dataset.put) {
@@ -547,8 +583,8 @@
 
   // ---------- сборка экрана ----------
   function render() {
-    col = colonyHere();
-    fixCitadel(shipDesign(ship));
+    col = RO ? null : colonyHere();
+    if (!RO) fixCitadel(shipDesign(ship));
     // Палуба по умолчанию — ЦЕНТРАЛЬНАЯ (решение пользователя 2026-12-09): открыл меню и сразу
     // видишь цитадель, а не пустое место под схемой.
     if (!selDeck) {
@@ -556,20 +592,24 @@
         || shipDesign(ship).decks[0];
       if (cit) selDeck = cit[0] + ':' + cit[1];
     }
-    renderIdent(); renderStats(); renderGrid(); renderDeck(); renderHold(); renderStore(); renderActs();
-    $('b-back').href = ship.planet != null ? World.planetUrl(ship.star, ship.planet) : World.systemUrl(ship.star);
+    renderIdent(); renderStats(); renderGrid(); renderDeck();
+    if (RO) {                                     // чужой: трюма, склада и действий нет
+      for (const c of ['col-hold', 'col-store']) { const p = document.querySelector('.' + c); if (p) p.hidden = true; }
+      $('sh-acts').innerHTML = '<div class="note">Чужой корабль — ' + esc(RO.owner) + '. Можно смотреть сборку и характеристики; трюм скрыт.</div>';
+    } else { renderHold(); renderStore(); renderActs(); }
+    $('b-back').href = ship.planet != null ? World.planetUrl(ship.star, ship.planet) + (RO ? '&view=1' : '') : World.systemUrl(ship.star);
   }
 
   (async () => {
     ship = pickShip();
     if (!ship) { location.href = 'menu.html'; return; }
-    World.setActive(ship.id);                      // открытое меню корабля делает его активным
+    if (!RO) World.setActive(ship.id);             // открытое меню корабля делает его активным (чужой — нет)
     const got = await Store.load('parts');
     tbl = loadParts(got.data);
     Colony.setHoldUnit(partParam(tbl, 'cargo', 'capSolid', 1) + partParam(tbl, 'cargo', 'capGas', 1));
     Colony.setMasses(tbl);
     Store.load('prices').then(r => { Colony.setPrices(r.data); render(); });
-    Ship.ensureStart(ship);
+    if (!RO) Ship.ensureStart(ship);
     render();
     // Точки строим ПОСЛЕ первой отрисовки: до неё колонок на месте ещё нет и мерить нечего
     // (docs/Уроки.md §8.24 — вызов вёрстки раньше объявлений рушит весь скрипт).

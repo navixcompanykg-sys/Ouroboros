@@ -130,11 +130,51 @@
   function hexColor(h, mx) {
     return layer === 'terrain' ? SURFACE_TYPES[h.type].color : heat((h.res[layer] || 0) / mx);
   }
+  // ---------- СЪЁМ НА ГЛОБУСЕ: посадка, перелёт с гекса на гекс, добыча (слово пользователя 2026-12-25) ----------
+  // «Когда корабль ведёт быструю добычу с гекса, нужно отображать его посадку на гекс, пару секунд добычи, и потом, если он
+  // меняет гекс, сделать перелёт с гекса на гекс и добычу там; а гексы, с которых уже были добыты ресурсы и их таймер 10 минут
+  // ещё не обновился, затемнять». Источник — журнал съёма активного корабля на этой планете (ship.hv: гекс и такт, Ship.harvest);
+  // новая запись = новый съём. Первый съём — посадка сверху, следующий на другом гексе — перелёт, на том же (следующий такт) —
+  // только добыча. Только рисунок: съём уже прошёл, сцена его показывает.
+  const DIG = { LAND: 900, FLY: 1300, WORK: 2000 };   // мс: посадка, перелёт, добыча
+  let digSeen, digLast = null, digAnim = null;
+  const hexByQR = (q, r) => surf.hexes.find(x => x.q === q && x.r === r) || null;
+  function digWatch(now) {
+    const ship = World.active();
+    const here = ship && ship.star === gstar.id && ship.planet === planet.index && !surf.station;
+    const H = here ? (ship.hv || {})[gstar.id + ':' + planet.index] : null;
+    const key = H ? H.t + ':' + H.q + ':' + H.r : null;
+    if (digSeen === undefined) { digSeen = key; digLast = H ? hexByQR(H.q, H.r) : null; return; }   // открытие экрана — без сцены
+    if (key && key !== digSeen) {
+      const to = hexByQR(H.q, H.r), from = digAnim && digAnim.to || digLast;
+      if (to) digAnim = { to, from: from && from !== to ? from : null, land: !from, t0: now, id: ship.id };
+      digLast = to;
+    }
+    digSeen = key;
+    if (digAnim && now - digAnim.t0 > (digAnim.land ? DIG.LAND : digAnim.from ? DIG.FLY : 0) + DIG.WORK) digAnim = null;
+  }
+  // Положение сцены сейчас: k — доля перелёта, lift — высота над плитой, work — идёт добыча
+  function digPose(now) {
+    if (!digAnim) return null;
+    const t = now - digAnim.t0, move = digAnim.land ? DIG.LAND : digAnim.from ? DIG.FLY : 0;
+    const e = x => x < 0.5 ? 2 * x * x : 1 - 2 * (1 - x) * (1 - x);
+    const m = move ? Math.min(1, t / move) : 1;
+    return { from: digAnim.from, to: digAnim.to, k: digAnim.from ? e(m) : 1,
+      lift: digAnim.land ? 0.45 * (1 - e(m)) : digAnim.from ? 0.16 * Math.sin(Math.PI * m) : 0,
+      work: t >= move, color: '#3fb950', t: now };
+  }
   function drawGlobe() {
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
     drawBackdrop(ctx, cam, bgStars);
     const mx = layer === 'terrain' ? 0 : maxOf(layer);
-    const marks = marksNow().map(m => ({
+    const nowMs = Date.now();
+    digWatch(nowMs);
+    const pose = digPose(nowMs);
+    // Снятые в этом такте гексы — темнее, пока не прошёл такт (журнал гексов, любой корабль)
+    const dim = new Set();
+    if (!surf.station) for (const t of Ship.hexesTaken(gstar.id, planet.index, nowMs)) { const h = hexByQR(t.q, t.r); if (h) dim.add(h); }
+    // пока идёт сцена, статичный корабль активного на гексе не рисуем — его рисует сцена
+    const marks = marksNow().filter(m => !(pose && m.sid === digAnim.id)).map(m => ({
       q: m.q, r: m.r, span: m.span, text: m.text, ring: m.ring,   // ring — доля готовности стройки, globe.js рисует кружок
       model: m.model, label: m.label, color: m.color,   // постройка — моделька (js/bmodels.js), подпись при наведении и выделении
       fill: m.kind === 'ship' ? 'rgba(255,205,120,0.92)' : m.kind === 'site' ? 'rgba(130,160,210,0.75)' : 'rgba(14,22,40,0.88)',
@@ -142,7 +182,7 @@
       ink: m.kind === 'ship' ? '#2a1c04' : '#dce7ff',
     }));
     VIEW.draw(ctx, surf.hexes, surf.radius, globeView(),
-      { paint: h => hexColor(h, mx), marks, sel: selected, hover: hoverHex, far: surf.starOrbit });
+      { paint: h => hexColor(h, mx), marks, sel: selected, hover: hoverHex, far: surf.starOrbit, dim, fly: pose });
     drawFamily();
   }
 

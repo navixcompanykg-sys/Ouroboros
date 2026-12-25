@@ -114,8 +114,68 @@ const Globe = (() => {
     return bi < 0 ? null : L.owner[bi];
   }
 
+  // ---------- СЦЕНА СЪЁМА: корабль садится, перелетает с гекса на гекс и добывает (planet.js digPose) ----------
+  // F = { from, to — гексы; k — доля перелёта; lift — высота над плитой (доля радиуса); work — идёт добыча; color; t — мс }.
+  // Модель та же, что у корабля на гексе (BModels 'ship'), нос — по ходу перелёта; добыча — бур-луч к плите и искры.
+  const nz3 = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+  const cr3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  function slerp(a, b, k) {
+    const d = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])), w = Math.acos(d);
+    if (w < 1e-4) return a.slice();
+    const s = Math.sin(w), x = Math.sin((1 - k) * w) / s, y = Math.sin(k * w) / s;
+    return nz3([a[0] * x + b[0] * y, a[1] * x + b[1] * y, a[2] * x + b[2] * y]);
+  }
+  function flyShip(c, L, view, F) {
+    const cT = L.first.get(F.to); if (!cT || typeof BModels === 'undefined') return;
+    const cF = F.from ? L.first.get(F.from) : null;
+    const P = cF ? slerp(cF.p, cT.p, F.k) : cT.p.slice();
+    const sp = spin(P, view.yaw, view.pitch); if (sp.z <= 0.03) return;
+    const cs = Math.sqrt(4 * Math.PI / L.S.cells.length), K = cs * 0.27, up = 1 + F.lift + K * 0.15;
+    // нос — к цели перелёта; стоит — по прежнему курсу (к востоку)
+    let fwd = cF && F.k < 1 ? (() => { const n = slerp(cF.p, cT.p, Math.min(1, F.k + 0.02)); return [n[0] - P[0], n[1] - P[1], n[2] - P[2]]; })() : null;
+    const ref = Math.abs(P[1]) < 0.95 ? [0, 1, 0] : [1, 0, 0];
+    let e1 = fwd && Math.hypot(...fwd) > 1e-6 ? fwd : cr3(ref, P);
+    const dt = e1[0] * P[0] + e1[1] * P[1] + e1[2] * P[2]; e1 = nz3([e1[0] - dt * P[0], e1[1] - dt * P[1], e1[2] - dt * P[2]]);
+    const e2 = cr3(P, e1);
+    const W = lp => [0, 1, 2].map(j => P[j] * up + (lp[0] * e1[j] + lp[1] * e2[j] + lp[2] * P[j]) * K);
+    const S = v => toScreen(spin(v, view.yaw, view.pitch), view);
+    // тень на плите — пока корабль в воздухе
+    if (F.lift > 0.01) { const g = S(P.map(v => v * 1.002)); c.beginPath(); c.ellipse(g.x, g.y, view.rad * K * 0.9, view.rad * K * 0.45, 0, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(0,0,0,' + (0.35 / (1 + F.lift * 8)).toFixed(3) + ')'; c.fill(); }
+    // добыча: луч бура к плите и искры по кругу
+    if (F.work) {
+      const a = S(W([0, 0, 0.3])), b = S(P.map(v => v * 1.003)), fl = 0.6 + 0.4 * Math.sin(F.t / 70);
+      c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      c.strokeStyle = 'rgba(255,190,90,' + fl.toFixed(2) + ')'; c.lineWidth = Math.max(1.5, view.rad * K * 0.12); c.stroke();
+      for (let i = 0; i < 10; i++) {
+        const ph = ((F.t / 650 + i / 10) % 1), ang = i * 2.39996 + F.t / 900, r = K * (0.35 + 1.1 * ph);
+        const p = S([0, 1, 2].map(j => P[j] * (1.004 + 0.05 * ph * (1 - ph)) + (Math.cos(ang) * e1[j] + Math.sin(ang) * e2[j]) * r));
+        c.beginPath(); c.arc(p.x, p.y, Math.max(1, view.rad * 0.006 * (1 - ph)), 0, Math.PI * 2);
+        c.fillStyle = 'rgba(255,' + Math.round(200 - 80 * ph) + ',90,' + (1 - ph).toFixed(2) + ')'; c.fill();
+      }
+    }
+    // кольцо хозяина и модель
+    c.beginPath();
+    for (let s2 = 0; s2 <= 20; s2++) { const t = s2 / 20 * Math.PI * 2, p = S(W([Math.cos(t) * 1.2, Math.sin(t) * 1.2, 0.02])); s2 ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y); }
+    c.closePath(); c.strokeStyle = F.color || '#3fb950'; c.lineWidth = Math.max(1.2, view.rad * K * 0.12); c.stroke();
+    const faces = [];
+    for (const f of BModels.mesh('ship')) {
+      const ns = spin([0, 1, 2].map(j => f.n[0] * e1[j] + f.n[1] * e2[j] + f.n[2] * P[j]), view.yaw, view.pitch);
+      if (ns.z <= 0.001) continue;
+      const pts = f.pts.map(lp => spin(W(lp), view.yaw, view.pitch));
+      faces.push({ f, ns, pts, z: pts.reduce((s, p) => s + p.z, 0) / pts.length });
+    }
+    faces.sort((A, B) => A.z - B.z);
+    for (const Fc of faces) {
+      c.beginPath(); Fc.pts.forEach((p, j) => { const s = toScreen(p, view); j ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); });
+      c.closePath(); c.fillStyle = BModels.shade(Fc.f, Fc.ns); c.fill();
+      c.strokeStyle = 'rgba(0,0,0,0.28)'; c.lineWidth = 0.6; c.stroke();
+    }
+  }
+
   // ---------- рисование ----------
-  // opts.paint(h) → цвет плиты; opts.marks — постройки; opts.sel — выделенный гекс.
+  // opts.paint(h) → цвет плиты; opts.marks — постройки; opts.sel — выделенный гекс; opts.dim — снятые в этом такте (Set гексов);
+  // opts.fly — сцена съёма активного корабля (flyShip).
   function draw(c, hexes, R, view, opts) {
     const L = sphereOf(hexes, R), o = opts || {};
     c.save();
@@ -144,6 +204,7 @@ const Globe = (() => {
       const cen = spin(cell.p, view.yaw, view.pitch);
       const shade = Math.min(1, Math.max(0, 1 - cen.z));   // центр ячейки может уйти за горизонт — предел 1
       if (shade > 0.01) { c.fillStyle = 'rgba(0,0,0,' + (shade * 0.6).toFixed(3) + ')'; c.fill(); }
+      if (h && o.dim && o.dim.has(h)) { c.fillStyle = 'rgba(4,8,16,0.58)'; c.fill(); }   // снят в этом такте — темнее до конца такта
       c.strokeStyle = 'rgba(130,230,255,' + (0.12 + 0.28 * Math.max(0, cen.z)).toFixed(3) + ')';
       c.lineWidth = Math.max(1, view.rad * 0.005);
       c.stroke();
@@ -209,6 +270,7 @@ const Globe = (() => {
         if (!F.f.a) { c.strokeStyle = 'rgba(0,0,0,0.28)'; c.lineWidth = 0.6; c.stroke(); }   // стекло (купол) — без сетки рёбер
       }
     }
+    if (o.fly) flyShip(c, L, view, o.fly);
     for (const m of (o.marks || [])) {
       if (m.model) continue;
       const h = hexes.find(x => x.q === m.q && x.r === m.r); if (!h) continue;

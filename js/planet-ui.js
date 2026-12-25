@@ -188,27 +188,53 @@ const PlanetUI = (() => {
       '<div class="acts" id="layers"></div>';
   }
 
-  // Корабли НА ЭТОЙ ПЛАНЕТЕ: метка принадлежности, класс, трюм, энергия, номер флота.
+  // КОРАБЛИ НА ЭТОЙ ПЛАНЕТЕ — СВОИ И ЧУЖИЕ (слово пользователя 2026-12-25: «корабли, ведущие добычу на планете, должны быть
+  // видимы как на гексе, где ведут добычу, так и в списке»; «чужие корабли… увидеть можно, но нельзя с ними что-то делать»).
+  // Свои — флот игрока (севшие или добывающие здесь); чужие — Npc.shipsView (флоты колоний NPC, торговцы, спасатели), только показ.
+  // Гекс добычи — по журналу съёма корабля (ship.hv: гекс и такт): гекс снят в этом или прошлом такте. Гекс снимает ОДИН корабль за
+  // такт (журнал гексов), поэтому на гексе показан только снявший ПОСЛЕДНИМ; стоящий на добыче (ship.mine), которому гекс в этом
+  // такте не достался, — в списке «ждёт гекс», не на гексе (раньше показывались оба: прошлый такт одного и стоянка другого).
+  const hvHere = s => { const H = (s.hv || {})[ctxRef.gstar.id + ':' + ctxRef.planet.index]; return H && H.t != null ? H : null; };
+  function shipsHere(now) {
+    const sid = ctxRef.gstar.id, pi = ctxRef.planet.index, out = [], T = Colony.tickAt(now);
+    for (const s of World.fleet()) if (!s.dead && s.star === sid && s.planet === pi && (s.landed || s.mine || hvHere(s)))
+      out.push({ ship: s, own: true, owner: 'ваш', color: '#3fb950', landed: !!s.landed });
+    if (typeof Npc !== 'undefined' && Npc.shipsView) {
+      let V = []; try { V = Npc.shipsView(now); } catch (e) { V = []; }
+      for (const v of V) {
+        const a = v.at || {};
+        if (v.kind === 'own' || a.fly || a.star !== sid || a.planet !== pi) continue;
+        out.push({ ship: v.ship, own: false, owner: v.owner, color: (Npc.shipColor && Npc.shipColor(v)) || '#f0883e', landed: !!a.landed });
+      }
+    }
+    const last = new Map();   // гекс → запись последнего снявшего
+    for (const E of out) { const H = hvHere(E.ship); if (!H || H.t < T - 1) continue;
+      const k = H.q + ',' + H.r, o = last.get(k); if (!o || H.t > o.t) last.set(k, { t: H.t, E }); }
+    for (const [k, o] of last) { const [q, r] = k.split(',').map(Number); o.E.hex = { q, r }; }
+    for (const E of out) if (E.ship.mine && !E.hex) E.wait = true;
+    return out;
+  }
   function panelShips() {
-    const here = World.fleet().filter(s => s.star === ctxRef.gstar.id
-      && s.planet === ctxRef.planet.index && s.landed);
+    const here = shipsHere(Date.now());
     const ph = '<div class="ph">Корабли на ' + (ctxRef.planet.station ? 'станции' : 'планете') + '</div>';
     if (!here.length) return ph +
       '<div class="note">Здесь нет ни одного корабля.</div>';
     const act = World.activeId();
-    return ph + here.map(s => {
-      const st = Ship.stats(tbl, s);
-      const cargo = st.capacity > 0 ? Math.min(1, Ship.cargoUsed(s) / st.capacity) : 0;
-      const fuel = shipFuel(s);
-      const cls = shipDesign(s) ? shipClassName(shipDesign(s)) : '—';
-      return '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '">' +
-        '<span class="dot" style="background:' + (s.npc ? '#f0883e' : '#3fb950') + '" title="' +
-        (s.npc ? 'чужой' : 'ваш') + '"></span>' +
-        '<span class="nm">' + shipName(s) + '<i>' + cls + '</i></span>' +
-        '<span class="gg">' +
-        gauge(cargo, '#8fb4ff', 'трюм') + gauge(fuel, '#ffd48a', 'энергия') +
-        (s.fleet ? '<span class="fl">#' + s.fleet + '</span>' : '') +
-        '</span></button>';
+    return ph + here.map(E => {
+      const s = E.ship;
+      let cargo = 0, fuel = 0, cls = '—';
+      try { const st = Ship.stats(tbl, s); cargo = st.capacity > 0 ? Math.min(1, Ship.cargoUsed(s) / st.capacity) : 0;
+        fuel = shipFuel(s); cls = shipDesign(s) ? shipClassName(shipDesign(s)) : '—'; } catch (e) { /* чужая сборка не нашлась — без шкал */ }
+      const sub = [cls, E.own ? '' : E.owner, E.hex ? '⛏ гекс ' + E.hex.q + ', ' + E.hex.r : E.wait ? 'на добыче, ждёт гекс ' + E.ship.mine.q + ', ' + E.ship.mine.r : '',
+        E.landed ? '' : 'на орбите'].filter(Boolean).join(' · ');
+      const inner = '<span class="dot" style="background:' + E.color + '" title="' + (E.own ? 'ваш' : 'чужой') + '"></span>' +
+        '<span class="nm">' + shipName(s) + '<i>' + sub + '</i></span>' +
+        // трюм чужого корабля скрыт (План «Чужие корабли на планете», слово пользователя 2026-12-13: «трюм скрыт»)
+        '<span class="gg">' + (E.own ? gauge(cargo, '#8fb4ff', 'трюм') : '') + gauge(fuel, '#ffd48a', 'энергия') +
+        (E.own && s.fleet ? '<span class="fl">#' + s.fleet + '</span>' : '') + '</span>';
+      // чужой — открывается тот же экран корабля в режиме просмотра (ship.html?view=1): сборка и характеристики, трюм скрыт
+      return E.own ? '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '">' + inner + '</button>'
+        : '<button class="bl shp foreign" data-shipview="' + s.id + '" title="Чужой корабль — посмотреть сборку (трюм скрыт)">' + inner + '</button>';
     }).join('');
   }
   const gauge = (v, color, title) => '<span title="' + title + '"><i style="width:' +
@@ -490,16 +516,23 @@ const PlanetUI = (() => {
 
     // 4. ЧТО ЗДЕСЬ МОЖНО ПОСТРОИТЬ — выпадающими списками по классам (решение пользователя: «чтоб
     // список не был длинным»), щелчок СРАЗУ начинает стройку, без второго окна.
-    if (col) {
-      const adv = Colony.advice(col, ctxRef.surf, here ? ship : null);
-      out += '<div class="sect"><div class="rg-h">Построить здесь</div>';
+    // НИЧЬЯ ПЛАНЕТА (слово пользователя 2026-12-25: «не хватает варианта построить, если не заблокирована стройка»): тот же список
+    // по пробной пустой колонии (не сохраняется); первая стройка закладывает колонию без жителей (Ship.foundBare в startBuild).
+    const bare = !col && bareOk(h) ? Colony.blank(Date.now(), ctxRef.gstar.id, ctxRef.planet.index) : null;
+    if (!col && !bare && !h.deck && !foreign() && !ctxRef.planet.sector)
+      out += '<div class="sect"><div class="rg-h">Построить здесь</div><div class="note">Посадите сюда корабль — стройка берёт сырьё из его трюма.</div></div>';
+    const BC = col || bare;
+    if (BC) {
+      const adv = col ? Colony.advice(col, ctxRef.surf, here ? ship : null) : null;
+      out += '<div class="sect"><div class="rg-h">Построить здесь</div>' +
+        (bare ? '<div class="note">Своей колонии здесь нет: первая стройка заложит её, без жителей. Сырьё — из трюма корабля. Планета станет вашей, когда здание будет готово.</div>' : '');
       for (const C of COL_CLASSES) {
         const list2 = COL_BUILDINGS.filter(B => !!B.orbital === lowOrbit && colClassOf(B.key) === C.key
           && (!h.deck || B.where === 'station' || B.where === 'both'));
         if (!list2.length) continue;
         const rows = list2.map(B => {
-          const err = Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
-          const n = Colony.live(col).filter(b => b.kind === B.key).length;
+          const err = Colony.canBuild(BC, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
+          const n = Colony.live(BC).filter(b => b.kind === B.key).length;
           const tip = esc(B.name + ' — ' + costText(B, here ? ship : null) + (B.desc ? '. ' + B.desc : ''));
           const best = adv && adv.kind === B.key && !err;
           return '<button class="bl' + (best ? ' adv' : '') + '" data-build="' + B.key + '" ' +
@@ -508,7 +541,7 @@ const PlanetUI = (() => {
             (best ? 'советуем' : err ? '' : 'строить') + '</span></button>';
         }).join('');
         // Класс, где есть что строить, открыт сразу; где всё закрыто — свёрнут.
-        const open = list2.some(B => !Colony.canBuild(col, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf));
+        const open = list2.some(B => !Colony.canBuild(BC, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf));
         out += '<details class="bcls"' + (open ? ' open' : '') + '><summary>' + C.name +
           '<i>' + list2.length + '</i></summary>' + rows + '</details>';
       }
@@ -624,6 +657,18 @@ const PlanetUI = (() => {
         '<button data-tsell="' + q.key + '" ' + (here && nSell > 0 ? '' : 'disabled') + '>Продать</button>' +
         '<button data-tbuy="' + q.key + '" ' + (here && nBuy > 0 ? '' : 'disabled') + '>Купить</button></div>';
     }).join('');
+    // КОЛОНИСТЫ — в обе стороны (Colony.paxQuote/paxBid, те же, что на экране корабля)
+    const P = Colony.paxQuote(F.col, ctxRef.surf), B = Colony.paxBid(F.col, ctxRef.surf);
+    if (P || B) {
+      const room = Math.max(0, paxCap(shipDesign(ship)) - (ship.pax || 0));
+      const nBuy = P ? Math.min(P.qty, room, Math.floor(wallet / Math.max(1e-9, P.ask))) : 0, nSell = B ? Math.min(B.qty, ship.pax || 0) : 0;
+      const what = (B && B.qty > 0 ? 'берёт ' + n0(B.qty) + ' по ' + n0(Math.round(B.bid)) : 'не берёт') + ' · ' +
+        (P && P.qty > 0 ? 'даёт ' + n0(P.qty) + ' по ' + n0(Math.round(P.ask)) : 'безработных нет') + ' · мест на борту ' + n0(room);
+      h += '<div class="trade-row' + (nBuy > 0 || nSell > 0 || (P && P.qty > 0) || (B && B.qty > 0) ? '' : ' zero') + '"><span>Колонисты <i style="opacity:.7">' + what + '</i></span>' +
+        '<b>' + n0(ship.pax || 0) + '</b><input type="number" min="0" step="1" style="width:70px" value="' + (tradeQ.pax != null ? tradeQ.pax : Math.max(0, nSell || nBuy)) + '" data-q="trade:pax">' +
+        '<button data-tsell="pax" ' + (here && nSell > 0 ? '' : 'disabled') + '>Продать</button>' +
+        '<button data-tbuy="pax" ' + (here && nBuy > 0 ? '' : 'disabled') + '>Купить</button></div>';
+    }
     return h;
   }
   function whView(ship, st, here) {
@@ -963,7 +1008,7 @@ const PlanetUI = (() => {
       // Вкладки живут в НИЖНЕЙ ЛЕНТЕ (#vtabs), а не в панели: после переноса их перестало
       // ловить, и разделы не переключались.
       // Панели по углам, окно гекса и окно раздела слушаются здесь же.
-      const b = e.target.closest('#vtabs [data-view],[data-go],[data-shipto],[data-raze],' +
+      const b = e.target.closest('#vtabs [data-view],[data-go],[data-shipto],[data-shipview],[data-raze],' +
         '#sect-body [data-task],#sect-body [data-ex],#sect-body [data-tsell],#sect-body [data-tbuy],#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
         '#sect-body [data-order],#sect-body [data-take],#sect-body [data-put],#sect-body [data-rgo],' +
         '#sect-body [data-rtarget],#sect-body [data-upg],#sect-body [data-shut],' +
@@ -980,9 +1025,14 @@ const PlanetUI = (() => {
         const F = foreign(); if (!F) return;
         const key = b.dataset.tsell || b.dataset.tbuy, side = b.dataset.tsell ? 'sell' : 'buy';
         const inp = document.querySelector('#sect-body [data-q="trade:' + key + '"]'), q = Math.max(0, Math.floor(+(inp && inp.value) || 0));
-        const r = Colony.trade(F.col, ctxRef.surf, ship, key, q, side, Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship)));
+        const was = { goods: key === 'pax' ? ship.pax || 0 : (ship.cargo || {})[key] || 0, cash: World.crypto || 0 };   // для всплывающих цифр
+        const r = key === 'pax'   // колонисты: колония продаёт безработных (sellPax), покупает на свободные места (buyPax)
+          ? (side === 'buy' ? Colony.sellPax(F.col, ctxRef.surf, ship, q) : Colony.buyPax(F.col, ctxRef.surf, ship, q))
+          : Colony.trade(F.col, ctxRef.surf, ship, key, q, side, Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship)));
         delete tradeQ[key];
-        tradeMsg = r.err ? 'Сделка не прошла: ' + r.err : (side === 'sell' ? 'Продано ' : 'Куплено ') + n0(r.qty) + ' · ' + n0(Math.round(r.sum)) + ' крипты';
+        const what = key === 'pax' ? ' колонистов ' : ' ';
+        tradeMsg = r.err ? 'Сделка не прошла: ' + r.err : (side === 'sell' ? 'Продано' : 'Куплено') + what + n0(r.qty) + ' · ' + n0(Math.round(r.sum)) + ' крипты';
+        GainPop.trade(r, side, key === 'pax' ? 'Колонисты' : resName(key), was);
         World.save(); render(); return;
       }
       if (b.dataset.go) {                       // переходы из панели планеты
@@ -991,6 +1041,7 @@ const PlanetUI = (() => {
         else if (b.dataset.go === 'takeoff') location.href = World.systemUrl(ctxRef.gstar.id) + '&takeoff=1';
         return;
       }
+      if (b.dataset.shipview) { location.href = 'ship.html?ship=' + b.dataset.shipview + '&view=1'; return; }   // чужой — только смотреть
       if (b.dataset.shipto) {                   // щелчок по кораблю — его МЕНЮ (ship.html, План §0д)
         World.setActive(+b.dataset.shipto);
         location.href = 'ship.html?ship=' + b.dataset.shipto; return;
@@ -1055,9 +1106,22 @@ const PlanetUI = (() => {
 
   // Начать стройку на открытом гексе. Проверки и списание — Colony.build, тот же код, что у
   // автостройки; здесь только показ ошибки, если место не подошло.
+  // Можно ли заложить колонию стройкой: корабль сел здесь, планета ничья, не палуба и не сектор поля
+  function bareOk(h) {
+    const ship = World.active();
+    return !!h && !h.deck && !ctxRef.planet.sector && !foreign() && !ship.route
+      && ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit)
+      && !Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index);
+  }
   function startBuild(key, ship) {
-    const h = hexOpen || ctxRef.selected(); if (!col || !h) return;
-    const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
+    const h = hexOpen || ctxRef.selected(); if (!h) return;
+    const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit);
+    if (!col) {                                  // ничья планета: проверить на пробной колонии, потом заложить настоящую
+      if (!bareOk(h)) return;
+      const tmp = Colony.blank(Date.now(), ctxRef.gstar.id, ctxRef.planet.index);
+      const e0 = Colony.canBuild(tmp, key, h, lowOrbit, ship, ctxRef.surf); if (e0) { alert(e0); return; }
+      col = Ship.foundBare(ship, ctxRef.gstar, ctxRef.planet); if (!col) return;
+    }
     const err = Colony.build(col, key, h, lowOrbit, here ? ship : null, ctxRef.surf);
     if (err) alert(err);
   }
@@ -1174,9 +1238,17 @@ const PlanetUI = (() => {
       }
       for (const s of byHex.values()) out.push({ q: s.q, r: s.r, kind: 'site', span: s.span, ring: s.p, text: '' });
     }
-    const ship = World.active();
-    // Снятые в этом такте гексы — любым кораблём: они закрыты до конца такта.
-    for (const h of Ship.hexesTaken(ctxRef.gstar.id, ctxRef.planet.index, Date.now())) out.push({ q: h.q, r: h.r, text: '⛏', kind: 'ship' });
+    const ship = World.active(), now = Date.now();
+    // КОРАБЛИ НА ГЕКСЕ ДОБЫЧИ — моделька корабля цвета хозяина, подпись при наведении (свои и чужие, shipsHere)
+    const busy = new Set();
+    if (!ctxRef.surf.station) for (const E of shipsHere(now)) if (E.hex) {
+      busy.add(E.hex.q + ',' + E.hex.r);
+      out.push({ q: E.hex.q, r: E.hex.r, kind: 'ship', model: 'ship', color: E.color, sid: E.ship.id,   // sid — сцену съёма активного рисует planet.js
+        label: shipName(E.ship) + ' — ' + (E.own ? 'ваш' : E.owner) + (E.ship.mine && E.ship.mine.q === E.hex.q && E.ship.mine.r === E.hex.r ? ' · стоит на добыче' : ' · добыча') });
+    }
+    // Снятые в этом такте гексы — любым кораблём — затемнены на глобусе (planet.js → Globe opts.dim), значок не нужен.
+    // На палубах станции затемнения нет — там значок остаётся.
+    if (ctxRef.surf.station) for (const h of Ship.hexesTaken(ctxRef.gstar.id, ctxRef.planet.index, now)) if (!busy.has(h.q + ',' + h.r)) out.push({ q: h.q, r: h.r, text: '⛏', kind: 'ship' });
     if (ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index) {
       if (ship.mine) out.push({ q: ship.mine.q, r: ship.mine.r, text: '⏻', kind: 'site' });
     }
@@ -1188,7 +1260,7 @@ const PlanetUI = (() => {
   function quickBar(ship) {
     const el = document.getElementById('quick'); if (!el) return;
     const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit);
-    const Q = here && !ctxRef.surf.station ? Ship.quickLeft(ship, Date.now()) : null;
+    const Q = here && !ctxRef.surf.station ? Ship.quickLeft(ship, Date.now(), ctxRef.gstar.id, ctxRef.planet.index) : null;   // счёт — на эту планету
     el.hidden = !Q; if (!Q) return;
     const fo = Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index);
     const off = fo || !Q.of;
@@ -1197,7 +1269,7 @@ const PlanetUI = (() => {
       : 'Быстрая добыча: осталось <b>' + Q.left + '</b> из ' + Q.of + (Q.left < Q.of ? '<i>полностью через ' + Math.floor(Q.sec / 60) + ':' + String(Q.sec % 60).padStart(2, '0') + '</i>' : '');
   }
   // ВСПЛЫВАЮЩИЕ ЦИФРЫ ДОБЫЧИ: было в трюме + добыто. Источник — счёт съёмов корабля (ship.hvStat): ловит и кнопку, и добычу «до полного трюма».
-  let gainSeen = null, gainT = 0;
+  let gainSeen = null;
   function gainPop(ship) {
     const H = ship.hvStat || { n: 0, got: {} }, was = gainSeen;
     gainSeen = { id: ship.id, n: H.n, got: Object.assign({}, H.got) };
@@ -1205,9 +1277,7 @@ const PlanetUI = (() => {
     if (!el || !was || was.id !== ship.id || H.n <= was.n) return;
     if (ship.star !== ctxRef.gstar.id || ship.planet !== ctxRef.planet.index) return;   // авторейс снял на другом теле
     const rows = RESOURCES.map(r => ({ r, d: (H.got[r.key] || 0) - (was.got[r.key] || 0) })).filter(x => x.d >= 0.5);
-    el.innerHTML = '<div class="gc"><small>' + (rows.length ? 'В трюме + добыто' : 'Улов пуст') + '</small>' + rows.map((x, i) =>
-      '<div class="gr" style="animation-delay:' + i * 90 + 'ms"><span>' + x.r.name + '</span><em>' + n0(Math.max(0, ((ship.cargo || {})[x.r.key] || 0) - x.d)) + '</em><b>+' + n0(x.d) + '</b></div>').join('') + '</div>';
-    clearTimeout(gainT); gainT = setTimeout(() => { el.innerHTML = ''; }, 3600);
+    GainPop.show(rows.length ? 'В трюме + добыто' : 'Улов пуст', rows.map(x => ({ name: x.r.name, was: ((ship.cargo || {})[x.r.key] || 0) - x.d, d: x.d })));
   }
 
   // Окно гекса открывает экран планеты (щелчок по карте или шару).

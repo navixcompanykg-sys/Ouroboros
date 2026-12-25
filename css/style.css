@@ -352,6 +352,7 @@ body.planet .pnl .acts button { width: 100%; min-height: 30px; padding: 4px 6px;
 /* список кораблей на планете */
 body.planet .shp { display: grid; grid-template-columns: 10px 1fr auto; gap: 6px; align-items: center;
   width: 100%; text-align: left; padding: 5px 6px; margin-bottom: 4px; font-size: 12.5px; }
+body.planet .shp.foreign { opacity: 0.85; }   /* чужой корабль — только просмотр */
 body.planet .shp .dot { width: 8px; height: 8px; border-radius: 50%; }
 body.planet .shp .nm { min-width: 0; }
 body.planet .shp .nm i { display: block; font-style: normal; color: var(--muted); font-size: 10.5px; }
@@ -392,19 +393,21 @@ body.planet #quick b { font-size: 16px; color: #7ee2a0; }
 body.planet #quick.wait b { color: #ffb454; }
 body.planet #quick.off { color: #ffb454; }
 body.planet #quick i { font-style: normal; margin-left: 8px; font-size: 11.5px; color: var(--muted); }
-body.planet #gain { position: fixed; z-index: 30; inset: calc(58px + env(safe-area-inset-top)) 0 auto; display: flex; justify-content: center; pointer-events: none; }
-body.planet #gain .gc { padding: 10px 16px; border-radius: 12px; background: rgba(8, 13, 22, .92); border: 1px solid var(--line);
+#gain { position: fixed; z-index: 30; inset: calc(58px + env(safe-area-inset-top)) 0 auto; display: flex; justify-content: center; pointer-events: none; }
+#gain .gc { padding: 10px 16px; border-radius: 12px; background: rgba(8, 13, 22, .92); border: 1px solid var(--line);
   animation: gain-card 3.6s ease-out forwards; }
-body.planet #gain small { display: block; margin-bottom: 4px; font-size: 11.5px; color: var(--muted); }
-body.planet #gain .gr { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: baseline; font-variant-numeric: tabular-nums;
+#gain small { display: block; margin-bottom: 4px; font-size: 11.5px; color: var(--muted); }
+#gain .gr { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: baseline; font-variant-numeric: tabular-nums;
   animation: gain-row .35s ease-out backwards; }
-body.planet #gain .gr span { min-width: 84px; font-size: 13px; }
-body.planet #gain .gr em { font-style: normal; font-size: 15px; color: var(--muted); text-align: right; }
-body.planet #gain .gr b { font-size: 27px; line-height: 1.2; color: #7ee2a0; }
+#gain .gr span { min-width: 84px; font-size: 13px; }
+#gain .gr em { font-style: normal; font-size: 15px; color: var(--muted); text-align: right; }
+#gain .gr b { font-size: 27px; line-height: 1.2; color: #7ee2a0; }
+#gain .gr b.neg { color: #ff7b72; }   /* ушло — продано, заплачено */
+#gain .gc.bad small { margin: 0; font-size: 14px; color: #ffb454; }   /* сделка не прошла */
 @media (max-width: 860px) { body.planet #quick i { display: block; margin: 0; text-align: center; } }   /* между панелями тесно — вторая строка */
 @keyframes gain-card { 0% { opacity: 0; } 6%, 78% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-40px); } }
 @keyframes gain-row { from { opacity: 0; transform: translateY(14px); } }
-@media (prefers-reduced-motion: reduce) { body.planet #gain .gc, body.planet #gain .gr { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #gain .gc, #gain .gr { animation: none; } }
 
 body.planet #ptabs { display: none; }   /* только телефон, см. ниже */
 

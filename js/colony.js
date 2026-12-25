@@ -596,6 +596,11 @@ const Colony = (() => {
     return 'player';
   }
   function foreign(me, star, planet) { const o = ownerAt(star, planet); return o && me && o !== me ? o : null; }
+  // ДОБЫЧА НА ЧУЖОЙ ПЛАНЕТЕ (слово пользователя 2026-12-25: «нпс не строят на планетах, где есть постройки игрока, но могут вести добычу
+  // с незастроенных гексов, пока игрок через дипломатию этого не запретит (по умолчанию могут)»): колонии NPC и торговцы на планете
+  // игрока копают — застроенные гексы закрывает hexBuilt; стройка и вахты — по-прежнему foreign. Игрок у NPC и NPC у NPC — запрет.
+  // Запрет дипломатией, уход кораблей при нём и правила между игроками — План («Дипломатия»).
+  function mineForeign(me, star, planet) { const o = foreign(me, star, planet); return o === 'player' ? null : o; }
   function ownerName(o) {
     if (o === 'player') return 'игрока';
     const st = typeof World !== 'undefined' && World.galaxy ? World.galaxy().stars[+String(o).split(':')[1]] : null;
@@ -2674,10 +2679,17 @@ const Colony = (() => {
   // Расход буров у вставшего флота — ноль, и биржа звала их «не нужно»: 40 кораблей стояли при 74 тыс. буров на бирже. Одна мера для
   // заявки (prices) и задания банка (bankWants). Производства нет (снесено), а космодром стоит — сутки съёмов одного шахтёра (DRILL_KEEP).
   const DRILL_BID = 1.5;   // «покупает до V × 1,5» (число пользователя 2026-12-18)
+  // ЗАПАС БУРОВ — СУТКИ СЪЁМОВ ОДНОГО КОРАБЛЯ (2026-12-25, «рост расхода буров не забудь учесть»): корабль снимает всеми шахтёрами за
+  // такт (Ship.advance, harvestHere, lineStep), бур — на каждый съём. Прежде DRILL_KEEP — сутки одного шахтёра (1 съём за такт);
+  // теперь × шахтёров самого «прожорливого» добытчика флота колонии (нет флота — один шахтёр, как прежде).
+  function drillKeep(col) {
+    let m = 1; try { for (const s of fleetOf(col)) m = Math.max(m, miners(s).length); } catch (e) { m = 1; }
+    return COL.DRILL_KEEP * m;
+  }
   function drillLack(col) {
     if (col.station || col.role === 'supply' || !col.npc) return 0;
     const L = live(col), prod = L.some(b => b.kind === 'prod'); if (!prod && !L.some(b => b.kind === 'port')) return 0;
-    return Math.max(0, Math.ceil((prod ? reserveComp(col, 'equip1') : COL.DRILL_KEEP) - drillStock(col) - (prod ? poolBatches(col, 'equip', 1, 1e6, 'energy') * (outOf('equip', 1) || 1) : 0)));
+    return Math.max(0, Math.ceil((prod ? reserveComp(col, 'equip1') : drillKeep(col)) - drillStock(col) - (prod ? poolBatches(col, 'equip', 1, 1e6, 'energy') * (outOf('equip', 1) || 1) : 0)));
   }
   // Недостача компонента key (например 'equip1') в сырьё его рецепта; ингредиенты-компоненты прошлого
   // уровня в сырьё не раскрываются (ДОПУЩЕНИЕ: их делает то же производство своим заказом).
@@ -3384,7 +3396,7 @@ const Colony = (() => {
       if (t === 1) v += (o.plans !== false ? burnBuf(col) : 0) + (fleet ? fleetFuel(col) : 0);
       if (fleet && o.plans !== false) v += lineFuelKeep(col, t) + (shipWantE(col)[t] || 0);
       if (o.orders !== false && o.plans !== false) v += devWant(col, k) + ((col.stationWant || {})[k] || 0);
-    } else if (k === 'equip1' && live(col).some(b => b.kind === 'prod')) v += COL.DRILL_KEEP;
+    } else if (k === 'equip1' && live(col).some(b => b.kind === 'prod')) v += drillKeep(col);   // сутки съёмов одного корабля всеми шахтёрами
     if (o.goal) v += goalComp(col)[k] || 0;
     if (o.plans !== false && o.veha !== false) v += vehaKept(col, k);   // привезённое заданиями банка под веху
     return v;
@@ -3741,6 +3753,7 @@ const Colony = (() => {
     const MS = (() => { let m = null; try { m = milestoneNow(col); } catch (e) { m = null; } return m && !(col.buildGoal === m.kind) ? m : null; })();
     const GS0 = (() => { try { return goalSpec(col); } catch (e) { return null; } })();
     const planComp = {}; for (const X of [GS0 && GS0.comp, MS && MS.comp]) for (const k in X || {}) planComp[k] = (planComp[k] || 0) + X[k];
+    const upDay = (() => { try { return dayUpkeep(col); } catch (e) { return { raw: {}, comp: {} }; } })(), RES_SELL = 0.5;   // содержание в сутки; доля брони, что держим при приходе > содержания
     for (const r of RESOURCES) {   // только 8 видов новой экономики: старые 12 на складах лишь доживают
       const k = r.key, base = (RESOURCE_VALUE[k] || 0) * etalonK(col); if (!base) continue;   // эталон цены (etalonK)
       const g = (G.raw || {})[k] || { in: 0, out: 0 }, stock = (col.stock || {})[k] || 0;
@@ -3769,7 +3782,12 @@ const Colony = (() => {
       // суток — биржа звала это излишком (SELL_K × риск 1 сутки) и ПРОДАВАЛА его, а заявка появлялась за сутки до конца, когда
       // торговцу уже не успеть. Ресурс, расход которого ничем не покрыт (приход < расхода), не продаём никогда, а когда запаса
       // меньше UPKEEP_RESERVE_DAYS суток (тот же потолок брони, нового срока нет) — ЗАДАНИЕ на подвоз (bounty, награда ниже).
-      const spare = Math.max(spare0, over), drain = !(over >= 1) && g.out > 0 && (g.in || 0) < g.out;
+      // ПОЛОВИНА БРОНИ — НА ПРОДАЖУ, ЕСЛИ ПРИХОД БОЛЬШЕ СОДЕРЖАНИЯ (слово пользователя 2026-12-25: «разреши продавать часть резерва
+      // любого — 50 процентов его, если по этому ресурсу приход больше расхода содержания»): бронь (reserveRaw) и порог продажи по
+      // расходу держим наполовину; приход (ledger, в сутки) против содержания зданий и маршрутов этим сырьём (dayUpkeep).
+      const flowOk = (g.in || 0) > ((upDay.raw || {})[k] || 0);
+      const spareR = flowOk ? Math.max(0, Math.min(stock - RES_SELL * reserveRaw(col, k, { goal: true }), stock - RES_SELL * g.out * TRADE.SELL_K * H)) : 0;
+      const spare = Math.max(spare0, over, spareR), drain = !(over >= 1) && !(spareR > 0) && g.out > 0 && (g.in || 0) < g.out;
       // ЗАКАЗ — КАК ТОЛЬКО РАСХОД БОЛЬШЕ ДОХОДА (слово пользователя 2026-12-15: «нужно делать заказ, как только расход больше дохода»;
       // Зесурта c погибла без осмирида, имея 756 тыс. крипты, — заявка ждала, пока запаса не станет меньше 5 суток, а торговцу нужно
       // время найти продавца и долететь): недостача за UPKEEP_RESERVE_DAYS суток, и не меньше добора запаса до этого срока.
@@ -3784,11 +3802,15 @@ const Colony = (() => {
       // сырьё следующей вехи сверх склада и сверх уже учтённой недостачи цели (СПРОС ПОД ПЛАН, выше)
       if (MS && (MS.raw || {})[k] > 0) { const pw = Math.max(0, MS.raw[k] + (((GS0 && GS0.raw) || {})[k] || 0) - stock) - gap - wait; if (pw > 0) wait += pw; }
       let goalQ = 0; if (rich && wait > 0) { goalQ = wait; gap += wait; wait = 0; }
-      const act = gap > 0 ? 'buy' : wait > 0 ? 'speed' : spare > 0 && !drain && (over >= 1 || days > TRADE.SELL_K * H) ? 'sell' : 'hold';
+      const act = gap > 0 ? 'buy' : wait > 0 ? 'speed' : spare > 0 && !drain && (over >= 1 || spareR > 0 || days > TRADE.SELL_K * H) ? 'sell' : 'hold';
+      const V0 = V;   // цена по запасу и нужде (до скидки за излишек)
       if (act === 'sell') V = base * surplusK(col, k, spare);   // продажа — от эталона, скидка по размеру излишка
+      // БРОНЬ ПРОДАЁТСЯ ДОРОЖЕ (слово пользователя 2026-12-25: «продавать надо, значит, дороже»): когда в продажу идёт половина брони
+      // (spareR сверх обычного излишка) — без скидки за излишек, не дешевле цены по запасу и нужде и не дешевле эталона.
+      if (act === 'sell' && spareR > Math.max(spare0, over)) V = Math.max(V, V0, base);
       if (act === 'sell' && dumpSell(col, k)) V = base * TRADE.F_DUMP;   // выбрасываем — почти даром (TRADE.F_DUMP)
       const mined = ((col.minedNow || {})[k] || 0) * COL.DAY_TICKS;
-      out[k] = { base, stock, use: g.out, days, fStock, fNeed, queue, V, waitDays: act === 'speed' && mined > 0 ? wait / mined : 0,
+      out[k] = { base, stock, use: g.out, inDay: g.in || 0, days, fStock, fNeed, queue, V, waitDays: act === 'speed' && mined > 0 ? wait / mined : 0,
         ask: V * (1 + TRADE.MARGIN), bid: V * (1 - TRADE.MARGIN), act, qty: act === 'sell' ? spare : act === 'buy' ? gap : act === 'speed' ? wait : 0, goalQ,
         drain, sellD: Math.min(TRADE.STOCK_DAYS, TRADE.SELL_K * H) };
     }
@@ -3819,7 +3841,10 @@ const Colony = (() => {
     const foodKeep = foodRes1(col) + [1, 2, 3].reduce((a, l) => a + (goalComp(col)['food' + l] || 0) * FV(l), 0);   // бронь колонии (купола, вахты, экипажи, цель)
     const foodSpare = {};   // излишек общего запаса — на продажу с младшей пищи (её ферма делает больше всего)
     const Hf = foodEat > 0 ? RISK.BUY : RISK.OWN, He = enUseOf(col, G) > 0 ? RISK.BUY : RISK.OWN;   // ферма / генератор не покрывают — купить
-    { let S = Math.max(0, foodAll - Math.max(foodKeep, foodEat * TRADE.SELL_K * Hf));
+    // половина брони пищи — на продажу, если пищи приходит (фермы, ledger) больше, чем уходит на содержание (RES_SELL, как у сырья)
+    const flowOkC = pre => [1, 2, 3].reduce((a, l) => a + ((((G.comp || {})[pre + l] || {}).in || 0) - ((upDay.comp || {})[pre + l] || 0)), 0) > 0;
+    const hF = flowOkC('food') ? RES_SELL : 1, hE = flowOkC('energy') ? RES_SELL : 1;
+    { let S = Math.max(0, foodAll - Math.max(foodKeep * hF, foodEat * TRADE.SELL_K * Hf * hF));
       for (const l of [1, 2, 3]) { const n = Math.min((col.comp || {})['food' + l] || 0, S / FV(l)); foodSpare[l] = Math.max(0, n); S -= n * FV(l); } }
     // ЭНЕРГИЯ ВСЕХ УРОВНЕЙ — ТОЖЕ ОДИН ЗАПАС (слово пользователя 2026-12-13: «энергию всех уровней тоже надо считать одним
     // запасом, если нет заказов на отдельный уровень по постройкам»). Меряем в энергии (ENERGY_PER_COMP); расход — ledger по
@@ -3833,8 +3858,11 @@ const Colony = (() => {
     const enAll = [1, 2, 3].reduce((a, l) => a + enFree(l) * EV(l), 0);
     const enUse = Math.max(0, [1, 2, 3].reduce((a, l) => { const g = (G.comp || {})['energy' + l] || {}; return a + ((g.out || 0) - (g.in || 0)) * EV(l); }, 0));   // чистый: сжигание минус выработка генераторов
     const enKeep = [1, 2, 3].reduce((a, l) => a + reserveComp(col, 'energy' + l) * EV(l), 0);   // бронь колонии (содержание, генераторы, флот, рейсы, заказы)
-    const enSpare = {}; { let S = Math.max(0, enAll - Math.max(enKeep, enUse * TRADE.SELL_K * He));
+    const enSpare = {}; { let S = Math.max(0, enAll - Math.max(enKeep * hE, enUse * TRADE.SELL_K * He * hE));   // половина брони при приходе > содержания
       for (const l of [1, 2, 3]) { const n = Math.min(enFree(l), S / EV(l)); enSpare[l] = Math.max(0, n); S -= n * EV(l); } }
+    // продаётся ли уже бронь (сверх обычного излишка) — тогда дороже, без скидки за излишек
+    const foodInRes = hF < 1 && foodAll - [1, 2, 3].reduce((a, l) => a + (foodSpare[l] || 0) * FV(l), 0) < Math.max(foodKeep, foodEat * TRADE.SELL_K * Hf);
+    const enInRes = hE < 1 && enAll - [1, 2, 3].reduce((a, l) => a + (enSpare[l] || 0) * EV(l), 0) < Math.max(enKeep, enUse * TRADE.SELL_K * He);
     for (const k of CK) {
       if (!/^[a-z]+[123]$/.test(k) || isRawKey(k)) continue;
       const m = k.slice(0, -1), t = +k.slice(-1), cv = valueOfComp(m, t) || 0;
@@ -3847,9 +3875,10 @@ const Colony = (() => {
         const fNeed = own || enAll < enKeep ? 2 : 1; let V = base * fStock * fNeed;
         const want = own ? enOrder[t] - stock : t === 1 && enUse > 0 ? Math.max(0, enUse * He - enAll) : 0;
         const spare = own ? 0 : enSpare[t] || 0;
-        const act = want > 0 ? 'buy' : spare > 0 ? 'sell' : 'hold';
+        const act = want > 0 ? 'buy' : spare > 0 ? 'sell' : 'hold', V0 = V;
         if (act === 'sell') V = base * surplusK(col, k, spare);   // от эталона, скидка по размеру излишка
-        out[k] = { base, stock, use: enUse / EV(t), days, fStock, fNeed, queue: own ? 'заказ уровня' : 'энергия', V, comp: true, waitDays: 0,
+        if (act === 'sell' && enInRes) V = Math.max(V, V0, base);   // продаётся бронь — дороже
+        out[k] = { base, stock, use: enUse / EV(t), inDay: (((G.comp || {})[k] || {}).in || 0), days, fStock, fNeed, queue: own ? 'заказ уровня' : 'энергия', V, comp: true, waitDays: 0,
           ask: V * (1 + TRADE.MARGIN), bid: V * (1 - TRADE.MARGIN), act, qty: act === 'buy' ? want : act === 'sell' ? spare : 0, spare };
         continue;
       }
@@ -3860,9 +3889,10 @@ const Colony = (() => {
         // покупает пищу 1 ур. (паёк — та же штука) на недостачу общего запаса; продаёт любой уровень сверх брони и SELL_DAYS
         const want = t === 1 && foodEat > 0 ? Math.max(0, foodEat * Hf - foodAll) : 0;
         const spare = foodSpare[t] || 0;
-        const act = want > 0 ? 'buy' : spare > 0 ? 'sell' : 'hold';
+        const act = want > 0 ? 'buy' : spare > 0 ? 'sell' : 'hold', V0 = V;
         if (act === 'sell') V = base * surplusK(col, k, spare);   // от эталона, скидка по размеру излишка
-        out[k] = { base, stock, use: foodEat / FV(t), days, fStock, fNeed, queue: 'пища', V, comp: true, waitDays: 0,
+        if (act === 'sell' && foodInRes) V = Math.max(V, V0, base);   // продаётся бронь — дороже
+        out[k] = { base, stock, use: foodEat / FV(t), inDay: (((G.comp || {})[k] || {}).in || 0), days, fStock, fNeed, queue: 'пища', V, comp: true, waitDays: 0,
           ask: V * (1 + TRADE.MARGIN), bid: V * (1 - TRADE.MARGIN), act, qty: act === 'buy' ? want : act === 'sell' ? spare : 0, spare };
         continue;
       }
@@ -3878,10 +3908,15 @@ const Colony = (() => {
       const pc = Math.max(0, (planComp[k] || 0) - stock) - want; if (rich && pc >= 1) { goalQ = pc; want += pc;
         // на цель — по цене рынка, как буры (2026-12-23): заявка 334–439 при самом дешёвом лоте 484 не исполнялась никогда, 166 и 3055 ждали 80 и 106 вычислителей при 18 тыс. на бирже
         const ask = marketAsk(col, k); if (isFinite(ask)) V = Math.max(V, ask * DRILL_BID); }
-      const spare = Math.max(0, stock - Math.max(keep, use * TRADE.SELL_K * Hc, planComp[k] || 0));
+      // половина брони — на продажу, если приход компонента (производство, ledger) больше его содержания (dayUpkeep) — то же правило, что у сырья
+      const inC = ((G.comp || {})[k] || {}).in || 0, flowC = inC > ((upDay.comp || {})[k] || 0), hk = flowC ? RES_SELL : 1;
+      const spare1 = Math.max(0, stock - Math.max(keep, use * TRADE.SELL_K * Hc, planComp[k] || 0));   // обычный излишек
+      const spare = Math.max(0, stock - Math.max(keep * hk, use * TRADE.SELL_K * Hc * hk, planComp[k] || 0));
       const act = want > 0 ? 'buy' : spare > 0 ? 'sell' : 'hold';
+      const V0 = V;
       if (act === 'sell') V = base * surplusK(col, k, spare);   // от эталона, скидка по размеру излишка
-      out[k] = { base, stock, use, days, fStock, fNeed, queue: goalQ ? 'план развития' : 'компонент', V, comp: true, waitDays: 0, goalQ,
+      if (act === 'sell' && spare > spare1) V = Math.max(V, V0, base);   // продаётся бронь — дороже, без скидки за излишек
+      out[k] = { base, stock, use, inDay: inC, days, fStock, fNeed, queue: goalQ ? 'план развития' : 'компонент', V, comp: true, waitDays: 0, goalQ,
         ask: V * (1 + TRADE.MARGIN), bid: V * (1 - TRADE.MARGIN), act, qty: act === 'buy' ? want : act === 'sell' ? spare : 0, spare };
     }
     // СВОБОДНЫЕ ДЕНЬГИ: крипта сверх RESERVE_DAYS суток расходов (жалованье и флот — из ledger).
@@ -4029,7 +4064,7 @@ const Colony = (() => {
     // СОДЕРЖАНИЕ — ПЕРВЫМ (слова пользователя 2026-12-18: «если чего-то не хватает на содержание, можно выставить потребность в этом
     // ресурсе заданием»): вся недостача брони, самое срочное (меньше суток запаса) впереди
     for (const { k, d } of reserveLacks(col)) put(k, (isRawKey(k) ? reserveRaw(col, k) : k === 'food1' ? foodRes1(col, { orders: false }) : reserveComp(col, k)) - resHave(col, k), UPKEEP_WHY, null, d);
-    { const dl = drillLack(col); if (dl >= 1) { const dd = drillStock(col) / COL.DRILL_KEEP; put('equip1', dl, UPKEEP_WHY, null, dd);
+    { const dl = drillLack(col); if (dl >= 1) { const dd = drillStock(col) / drillKeep(col); put('equip1', dl, UPKEEP_WHY, null, dd);
       const x = out.find(q => q.k === 'equip1'); if (x) x.days = Math.min(x.days ?? Infinity, dd);   // расход стоящего флота — ноль, а ждать буры нельзя
       out.sort((a, b) => (a.days ?? Infinity) - (b.days ?? Infinity)); } }
     if (only === 'reserve') return out;
@@ -4137,7 +4172,14 @@ const Colony = (() => {
       // продавались ниже себестоимости»): сырьё и сделанное колонией — не дешевле saleFloor с наценкой торговли. Исключение —
       // выбрасываемое (dumping): оно иначе пропадёт, отдаём почти даром (TRADE.F_DUMP).
       if (!(isRawKey(k) && dumpSell(col, k))) ask = Math.max(ask, saleFloor(col, k) * (1 + TRADE.MARGIN));
-      out.push({ key: k, V: p.V, bid: p.bid, ask, buyQty: Math.floor(buyQty), sellQty: Math.floor(sellQty), act: p.act, days: p.days, lot: !!p.lot, reward: p.reward || 0 });
+      // ПРОДАННОЕ НЕ ВЫКУПАЕТСЯ ДОРОЖЕ (слово пользователя 2026-12-25: «убедись, что нет цикличной покупки проданных самим же ресурсов
+      // дороже (дешевле можно)»): продав (в том числе половину брони, RES_SELL), колония помнит, сколько и по средней цене (col.sold,
+      // noteSold); пока проданное не восполнил свой приход (ledger, p.inDay), её цена покупки этого товара — не выше цены продажи.
+      let bid = p.bid;
+      const sd = (col.sold || {})[k];
+      if (sd) { const ct = col.t || 0; sd.n -= Math.max(0, ct - (sd.t != null ? sd.t : ct)) / COL.DAY_TICKS * (p.inDay || 0); sd.t = ct;
+        if (!(sd.n >= 1)) delete col.sold[k]; else if (buyQty > 0) bid = Math.min(bid, sd.v); }
+      out.push({ key: k, V: p.V, bid, ask, buyQty: Math.floor(buyQty), sellQty: Math.floor(sellQty), act: p.act, days: p.days, lot: !!p.lot, reward: p.reward || 0 });
     }
     // ЗАДАНИЯ БАНКА — строками биржи: везёт кто угодно, платит банк игры. У колонии — её задание (bankStep), место — всё свободное;
     // у станции торговца — задания общей биржи, одни на всех станциях (npc.js exTasks): товар идёт на биржу, склад станции не занимает.
@@ -4173,6 +4215,9 @@ const Colony = (() => {
   //   purse — чей кошелёк ({get, set}); по умолчанию общий кошелёк игрока (World.crypto). Торговцы NPC платят своим.
   const playerPurse = { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
   // Купленное колонией на свои деньги: сколько и по средней цене (tradeQuote)
+  // Проданное колонией своими руками: сколько и по средней цене (tradeQuote — не выкупать дороже)
+  function noteSold(col, k, n, price) { if (!(n > 0) || !(price > 0)) return; const D = col.sold = col.sold || {}, o = D[k] || { n: 0, v: 0, t: col.t || 0 };
+    D[k] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n), t: o.t != null ? o.t : col.t || 0 }; }
   function notePaid(col, k, n, price) { if (!(n > 0)) return; const D = col.paid = col.paid || {}, o = D[k] || { n: 0, v: 0, t: col.t || 0 };
     D[k] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n), t: o.t != null ? o.t : col.t || 0 }; }
   function trade(col, surf, ship, key, qty, side, room, purse) {
@@ -4235,6 +4280,7 @@ const Colony = (() => {
       if (raw) col.stock[ck] -= n; else CC[ck] -= n;
       add(C, key, n);
       col.crypto = (col.crypto || 0) + n * price; purse.set(wallet - n * price);
+      noteSold(col, ck, n, price);   // проданное не выкупать дороже (tradeQuote)
       { const PD = ship.paid = ship.paid || {}, o = PD[key] || { n: 0, v: 0 }; PD[key] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n) }; }   // цена покупки — у корабля (продажа торговца NPC, npc.js)
     }
     note(col, (side === 'sell' ? 'Куплено у торговца: ' : 'Продано торговцу: ') + n + ' ' + key + ' по ' + Math.round(price));
@@ -4360,6 +4406,31 @@ const Colony = (() => {
     col.crypto = (col.crypto || 0) + n * q.ask; purse.set(wallet - n * q.ask);
     note(col, 'Продано колонистов: ' + n + ' по ' + Math.round(q.ask));
     return { qty: n, price: q.ask, sum: n * q.ask };
+  }
+  // ПОКУПКА КОЛОНИСТОВ У ТОРГОВЦА/ИГРОКА (слово пользователя 2026-12-25: «не хватает покупки колонистов и продажи»).
+  // Колония берёт людей только на НЕЗАНЯТЫЕ рабочие места (Σ crewOf рабочих зданий − жители) и не больше свободных мест в
+  // куполах (domeCap, как landPax: лишних убило бы правило «нет жилья»). Цена — та же цена замены popPrice: V × k × (1 − MARGIN),
+  // как bid сырья. Деньги — кошелёк колонии, как у заявки на недостачу сырья (trade, act 'buy'): пустое рабочее место — нужда,
+  // а не покупка «на свободные деньги» (остаток бюджета prices()._left у растущих колоний нулевой — не купили бы никогда).
+  // Станции не покупают — их вахту везёт торговец сам.
+  function paxBid(col, surf) {
+    if (!col || !col.npc || col.station) return null;
+    // та же скидка за безработицу (P.k), что у цены продажи: иначе покупка оказывалась дороже продажи (1 434 против 2 933)
+    const P = popPrice(col, surf), bid = P.V * P.k * (1 - TRADE.MARGIN), pop = col.pop || 0;
+    const jobs = live(col).filter(works).reduce((a, b) => a + crewOf(b), 0), room = Math.max(0, domeCap(col) - pop);
+    const cash = Math.max(0, col.crypto || 0);
+    const qty = Math.floor(Math.min(Math.max(0, jobs - pop), room, bid > 0 ? cash / bid : 0));
+    return { jobs, room, bid, cash, qty };
+  }
+  function buyPax(col, surf, ship, n, purse) {
+    purse = purse || playerPurse;
+    const q = paxBid(col, surf); if (!q) return { err: 'колонистов покупает только чужая колония' };
+    n = Math.floor(Math.min(n, q.qty, ship.pax || 0));
+    if (!(n > 0)) return { err: !(ship.pax > 0) ? 'на борту нет колонистов' : q.jobs <= (col.pop || 0) ? 'свободных рабочих мест нет' : !q.room ? 'в куполах нет мест' : 'у колонии нет свободных денег' };
+    col.pop = (col.pop || 0) + n; ship.pax -= n;
+    col.crypto = (col.crypto || 0) - n * q.bid; purse.set(purse.get() + n * q.bid);
+    note(col, 'Куплено колонистов: ' + n + ' по ' + Math.round(q.bid));
+    return { qty: n, price: q.bid, sum: n * q.bid };
   }
 
   // ДОБЫТЧИКУ — ЛЁГКАЯ БРОНЬ (2026-12-11, прогон 40→60, слово пользователя: «космодромы есть, число кораблей не
@@ -7435,8 +7506,19 @@ const Colony = (() => {
   }
   // ГЕКС ПОД ПОСТРОЙКОЙ ЗАКРЫТ ДЛЯ БЫСТРОЙ ДОБЫЧИ (решение пользователя 2026-12-10): здание колонии на гексе
   // планеты или шахта станции (стоящая, строящаяся, заказанная), нацеленная на гекс гиганта.
+  // Колонии на теле по World — когда мир через setWorld не подключён (экраны игры): своя, колонии NPC и их вахты, вахты станций торговцев
+  function colsAtWorld(star, planet) {
+    if (typeof World === 'undefined' || !World.colony) return [];
+    const out = [], k = star + ':' + planet, own = World.colony(star, planet); if (own) out.push(own);
+    for (const e of World.npcList ? World.npcList() : []) { if (!e.col) continue; if (e.star === star && e.planet === planet) out.push(e.col); const s = (e.col.npcSubs || {})[k]; if (s) out.push(s); }
+    for (const t of World.traderList ? World.traderList() : []) { const s = t.station && (t.station.npcSubs || {})[k]; if (s) out.push(s); }
+    return out;
+  }
   function hexBuilt(star, planet, hex) {
-    if (!WREF || !hex || hex.field) return false;
+    if (!hex || hex.field) return false;
+    // ЭКРАНЫ ИГРЫ (2026-12-25): мир setWorld там не подключён, и проверка всегда отвечала «не застроен» — корабль снимал гекс
+    // под своей и чужой шахтой (найдено на сцене съёма). Без мира — колонии на теле из World, то же правило.
+    if (!WREF) return colsAtWorld(star, planet).some(c => c.buildings && (live(c).some(b => b.q === hex.q && b.r === hex.r) || sites(c).some(st => !st.upgrade && st.q === hex.q && st.r === hex.r)));
     const c = WREF.colonyAt ? WREF.colonyAt(star, planet) : null;
     if (c && c.buildings && (live(c).some(b => b.q === hex.q && b.r === hex.r) || sites(c).some(st => !st.upgrade && st.q === hex.q && st.r === hex.r))) return true;
     const hit = x => x.src && x.src.q === hex.q && x.src.r === hex.r;
@@ -7865,12 +7947,12 @@ const Colony = (() => {
     return { kind: it.kind, hex, why: 'модуль станции' };
   }
   return { fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
-    shipOwner, colOwner, foreign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, RENT, rentPut, rentTake, jobQuote, jobPlace,
+    shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace,
     blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     spillSoon, capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
-    shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
+    shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
     selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
     wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, usePurse, riskDays, RISK, keepDays };
@@ -8044,11 +8126,21 @@ const Ship = (() => {
   // ЭНЕРГИЯ ЗА СЪЁМ — потребление шахтёра (PART_ENERGY_VALUE: 10 / 20 / 30) за один съём, из бака.
   // ДОПУЩЕНИЕ: пользователь сказал «стоит энергии шахтёрского оборудования», за какое время — не задано.
   const minerEnergy = t => partEnergy('miner', t);
-  // Какие шахтёры уже работали в этом такте: { t: такт, used: число задействованных (сильные первыми) }.
-  function minersUsed(ship, now) {
+  // Какие шахтёры уже работали в этом такте НА ЭТОЙ ПЛАНЕТЕ: { t: такт, p: { 'звезда:тело': число задействованных (сильные первыми) } }.
+  // ЛИМИТ — НА ПЛАНЕТУ (слово пользователя 2026-12-25: «лимит действует на гексы на планете и добычу кораблём на планете; это может
+  // мотивировать корабли летать между планетами, чтоб добыть больше, а не стоять на одной до полного трюма; когда там 10 минут
+  // пройдёт, туда можно вернуться»): перелетел на другое тело — шахтёры свободны снова; гекс по-прежнему один съём за такт (hexFree).
+  // Старый формат { t, used } (один счёт на корабль) читается как счёт текущего тела до конца своего такта.
+  function minersUsed(ship, now, star, planet) {
+    const T = Colony.tickAt(now), M = ship.mineT;
+    if (!M || M.t !== T) return 0;
+    if (!M.p) return M.used || 0;
+    return M.p[hvKey(star != null ? star : ship.star, planet != null ? planet : ship.planet)] || 0;
+  }
+  function minersMark(ship, now, star, planet, used) {
     const T = Colony.tickAt(now);
-    if (!ship.mineT || ship.mineT.t !== T) return 0;
-    return ship.mineT.used || 0;
+    if (!ship.mineT || ship.mineT.t !== T || !ship.mineT.p) ship.mineT = { t: T, p: {} };
+    ship.mineT.p[hvKey(star, planet)] = used;
   }
 
   // Догнать время. Пища расходуется непрерывно (экипаж и пассажиры едят всегда), добыча —
@@ -8110,16 +8202,31 @@ const Ship = (() => {
       if (n > foodTicks) { n = Math.max(0, foodTicks); stop = 'пища'; }
       if (n > byFuel) { n = byFuel; stop = 'буры'; }
       if (n > byCargo) { n = byCargo; stop = 'трюм'; }
+      // ВСЕ ШАХТЁРЫ ЗА ТАКТ (слово пользователя 2026-12-25: «чини все 4 места разом»): свой гекс — первым, свободные шахтёры — на
+      // лучшие свободные гексы ЭТОЙ планеты с тем же сырьём, что у своего (стоянку выбрали под него), если съём окупает бур
+      // (улов по RESOURCE_VALUE ≥ цене бура). Прежде стоянка снимала один гекс за такт, остальные шахтёры простаивали.
+      const keys = Object.keys(Colony.shipOutput(h)), drillV = compValue('equip', 1);
+      const worth = x => { const o = Colony.shipOutput(x); let v = 0; for (const k of keys) v += (o[k] || 0) * (RESOURCE_VALUE[k] || 0); return v; };
+      const extra = miners(ship).length > 1 && !h.field ? surf.hexes.filter(x => x !== h && !Colony.hexBuilt(ship.star, ship.planet, x))
+        .map(x => ({ x, v: worth(x) })).filter(e => e.v >= drillV).sort((a, b) => b.v - a.v) : [];
       for (let i = 0; i < n; i++) {
         // каждый съём — в СВОЙ такт (последний — текущий: его гекс пишется в журнал)
         const tick = t1 - n + 1 + i, at = tick === t1 ? now : tick * COL.TICK_MS;
         const r = harvest(tbl, ship, h, ship.star, ship.planet, at, true);
-        if (r.err && r.err.startsWith('гекс уже снят')) { stop = 'гекс занят'; continue; }
-        if (r.err) { stop = r.err; break; }
-        auto++; got = got || {};
-        for (const k in r.got) got[k] = (got[k] || 0) + r.got[k];
+        if (r.err && r.err.startsWith('гекс уже снят')) { stop = 'гекс занят'; }
+        else if (r.err) { stop = r.err; break; }
+        else { auto++; got = got || {}; for (const k in r.got) got[k] = (got[k] || 0) + r.got[k]; if (r.full) break; }
+        let brk = false;
+        for (const e of extra) {
+          if (!shipReady(ship, ship.star, ship.planet, at)) break;
+          if (!hexFree(ship.star, ship.planet, e.x, at)) continue;
+          const r2 = harvest(tbl, ship, e.x, ship.star, ship.planet, at, true);
+          if (r2.err) { if (/гекс уже снят|постройка/.test(r2.err)) continue; brk = !/шахтёры/.test(r2.err); break; }
+          auto++; got = got || {}; for (const k in r2.got) got[k] = (got[k] || 0) + r2.got[k];
+          if (r2.full) { brk = true; break; }
+        }
+        if (brk) break;
       }
-      
     }
     const full = cargoFree(tbl, ship, st) <= 0, low = lifeShare(tbl, ship, st) <= COL.ALERT_LIFE;
     if (full || ship.food <= 0 || !miners(ship).some(t => ((ship.cargo || {})[drillKey(t)] || 0) >= 1)) ship.mine = null;
@@ -8224,12 +8331,12 @@ const Ship = (() => {
   const hvOf = (ship, star, planet) => (ship.hv || {})[hvKey(star, planet)] || null;
   // Корабль готов к съёму, пока в этом такте у него есть свободный шахтёр (решение пользователя
   // 2026-12-07: «можно в том же цикле снять с других гексов ресурсы»). Прежний лимит «один гекс на
-  // планету за такт» заменён лимитом шахтёров: один шахтёр — один съём за такт где угодно.
-  const shipReady = (ship, star, planet, now) => minersUsed(ship, now) < miners(ship).length;
-  // Быстрая добыча в этом такте: сколько съёмов осталось из скольких (по шахтёрам) и через сколько секунд они вернутся — для экрана планеты.
-  function quickLeft(ship, now) {
+  // планету за такт» заменён лимитом шахтёров: один шахтёр — один съём за такт НА ПЛАНЕТЕ (2026-12-25: счёт свой у каждого тела, minersUsed).
+  const shipReady = (ship, star, planet, now) => minersUsed(ship, now, star, planet) < miners(ship).length;
+  // Быстрая добыча в этом такте НА ЭТОЙ ПЛАНЕТЕ: сколько съёмов осталось из скольких (по шахтёрам) и через сколько секунд они вернутся — для экрана планеты.
+  function quickLeft(ship, now, star, planet) {
     const of = miners(ship).length;
-    return { of, left: Math.max(0, of - minersUsed(ship, now)), sec: Math.ceil((COL.TICK_MS - (now % COL.TICK_MS)) / 1000) };
+    return { of, left: Math.max(0, of - minersUsed(ship, now, star, planet)), sec: Math.ceil((COL.TICK_MS - (now % COL.TICK_MS)) / 1000) };
   }
   const harvestReady = (ship, star, planet, hex, now) => shipReady(ship, star, planet, now) && (!hex || hexFree(star, planet, hex, now));
   function harvestWait(ship, star, planet, hex, now) { // секунд до следующего возможного съёма
@@ -8238,8 +8345,8 @@ const Ship = (() => {
   }
   function harvest(tbl, ship, hex, star, planet, now, auto, skip) {
     if (!hasMiner(ship)) return { err: 'нет модуля «Шахтёр»' };
-    { const fo = Colony.foreign(Colony.shipOwner(ship), star, planet); if (fo) return { err: 'планета занята: на ней постройки ' + Colony.ownerName(fo) + ' — добывать нельзя' }; }
-    if (!shipReady(ship, star, planet, now)) return { err: 'все шахтёры корабля уже работали в этом такте' };
+    { const fo = Colony.mineForeign(Colony.shipOwner(ship), star, planet); if (fo) return { err: 'планета занята: на ней постройки ' + Colony.ownerName(fo) + ' — добывать нельзя' }; }
+    if (!shipReady(ship, star, planet, now)) return { err: 'все шахтёры корабля уже работали на этой планете в этом такте — другая планета свободна' };
     if (Colony.hexBuilt(star, planet, hex)) return { err: 'на гексе постройка — он закрыт для быстрой добычи' };
     if (!hexFree(star, planet, hex, now)) return { err: 'гекс уже снят в этом такте — свободен через ' + harvestWait(ship, star, planet, hex, now) + ' с' };
     const st = stats(tbl, ship);
@@ -8247,7 +8354,7 @@ const Ship = (() => {
     if (free <= 0) return { err: 'трюм полон' };
     // Съём — ОДИН гекс одним свободным съёмом шахтёра (сильные первыми): 1 бур его уровня и энергия.
     // Нет бура этого уровня — следующий свободный съём другого уровня.
-    const all = miners(ship), from = minersUsed(ship, now), C = ship.cargo = ship.cargo || {};
+    const all = miners(ship), from = minersUsed(ship, now, star, planet), C = ship.cargo = ship.cargo || {};
     let share = 0, n = 0, en = 0; const drills = {};
     for (let i = from; i < all.length; i++) {
       const t = all[i], dk = drillKey(t);
@@ -8284,7 +8391,7 @@ const Ship = (() => {
       ship.hv[hvKey(star, planet)] = { t: Math.max(nowT0, (hvOf(ship, star, planet) || { t: -1 }).t), q: hex.q, r: hex.r };
       for (const dk in drills) { C[dk] -= drills[dk]; if (C[dk] <= 1e-9) delete C[dk]; }
       { const H = ship.hvStat = ship.hvStat || { drills: 0, n: 0, got: {} }; H.n++; H.empty = (H.empty || 0) + 1; for (const dk in drills) H.drills += drills[dk]; }
-      ship.mineT = { t: nowT0, used: from + n };
+      minersMark(ship, now, star, planet, from + n);
       return { got: {}, total: 0, share, miners: n, crowd, empty: true, full: cargoFree(tbl, ship, st) <= 0 };
     }
     if (want <= 0) return { err: 'на гексе нечего брать' };
@@ -8301,7 +8408,7 @@ const Ship = (() => {
     for (const k in ship.hv) if (ship.hv[k].t < nowT) delete ship.hv[k];
     ship.hv[hvKey(star, planet)] = { t: Math.max(nowT, (hvOf(ship, star, planet) || { t: -1 }).t), q: hex.q, r: hex.r };
     for (const dk in drills) { C[dk] -= drills[dk]; if (C[dk] <= 1e-9) delete C[dk]; }   // буры
-    ship.mineT = { t: nowT, used: from + n };                                              // шахтёры такта
+    minersMark(ship, now, star, planet, from + n);                                         // шахтёры такта на этой планете
     return { got, total: want * k, share, miners: n, crowd, full: cargoFree(tbl, ship, st) <= 0 };
   }
 
@@ -8727,7 +8834,7 @@ const Ship = (() => {
   return { setDockProbe, anchorOf, pickUp, stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, quickLeft, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
-    found: foundColony, ensureStartColony,
+    found: foundColony, foundBare, ensureStartColony,
     value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps, genKeep };
 })();
 
@@ -8844,6 +8951,20 @@ function foundColony(tbl, ship, gstar, planet, surf, isStart) {
   if (!isStart) Ship.unload(ship, c);
   Colony.note(c, isStart ? 'Стартовая колония: высажено ' + c.pop + ' колонистов'
     : 'Колония основана, высажено ' + c.pop + ' колонистов');
+  World.putColony(gstar.id, planet.index, c);
+  return c;
+}
+
+// КОЛОНИЯ С ПЕРВОЙ СТРОЙКИ (слово пользователя 2026-12-25: «не хватает варианта построить, если не заблокирована стройка»): на ничьей
+// планете игрок закладывает здание из окна гекса — колония появляется без жителей (как основа станции торговца), трюм не выгружается:
+// стройка берёт сырьё прямо из трюма севшего корабля (canBuild/build), руки — колонисты на борту, не меньше одной (buildSlots).
+// Стартового капитала нет — кошелёк общий у игрока. Планету это ЗАНИМАЕТ, только когда здание достроено (World.planetOwner).
+function foundBare(ship, gstar, planet) {
+  if (Colony.foreign(Colony.shipOwner(ship), gstar.id, planet.index)) return null;
+  if (planet && planet.sector) return null;
+  const c = Colony.blank(Date.now(), gstar.id, planet.index);
+  c.bt = Date.now();   // часы стройки — с закладки: от начала такта (buildTo) первая стройка получала уже прошедшие минуты даром
+  Colony.note(c, 'Колония заложена стройкой: жителей нет');
   World.putColony(gstar.id, planet.index, c);
   return c;
 }

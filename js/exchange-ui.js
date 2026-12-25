@@ -17,6 +17,9 @@ const ExchangeUI = (() => {
   const myPrice = (ship, c) => { const P = (ship.paid || {})[c]; return Npc.lotPrice(lotKey(c), P && P.v > 0 ? P.v : resVal(lotKey(c))); };
   // сколько можно выставить: пищу экипажу на сутки оставляем — выставив весь паёк, корабль встал бы в SOS
   const haveOf = (ship, c) => Math.max(0, Math.floor(((ship.cargo || {})[c] || 0) - (c === 'food' ? (Ship.crew(ship) + (ship.pax || 0)) * COL.FOOD_PER_POP * COL.DAY_TICKS : 0)));
+  // всплывающие цифры сделки (js/gain-pop.js): что ушло и пришло; не прошла — карточка с причиной
+  const pop = (title, rows) => { if (typeof GainPop !== 'undefined') GainPop.show(title, rows); };
+  const fail = m => { if (typeof GainPop !== 'undefined') GainPop.show(m, [], true); return m; };
   const typed = {}, open = new Set();                                 // введённое и раскрытое: раздел перерисовывается каждую секунду
   const unit = L => L.price * (1 + Npc.EX.FEE);
   // n штук дешёвыми лотами: сколько выйдет и во что обойдётся
@@ -78,26 +81,31 @@ const ExchangeUI = (() => {
     const T = ship.landed && trader(ship.star, ship.planet); if (!T) return 'Купить можно только на торговой станции';
     const inp = b.parentNode.querySelector('[data-exq]'), ask = Math.max(0, Math.floor(+(inp && inp.value) || 0));
     if (b.dataset.ex === 'sell') {
-      const n = Math.min(ask, haveOf(ship, k)); if (!(n >= 1)) return 'Не вышло: укажите количество';
+      const n = Math.min(ask, haveOf(ship, k)); if (!(n >= 1)) return fail('Не вышло: укажите количество');
       const P = (ship.paid || {})[k], L = Npc.exList('player', T.id, lotKey(k), n, P && P.v > 0 ? P.v : resVal(lotKey(k)), Npc.exch().now || Date.now());
-      if (!L) return 'Не вышло: у товара нет цены';
+      if (!L) return fail('Не вышло: у товара нет цены');
+      const had = (ship.cargo || {})[k] || 0;
       ship.cargo[k] -= n; if (ship.cargo[k] <= 1e-9) delete ship.cargo[k];
       if (P) { P.n -= n; if (!(P.n > 0)) delete ship.paid[k]; }
       delete typed['s:' + k];
+      pop('Выставлено на биржу', [{ name: resName(lotKey(k)), was: had, d: -n }]);
       return 'Выставлено: ' + resName(lotKey(k)) + ', ' + n0(n) + ' шт. по ' + pr(L.price);
     }
     if (b.dataset.ex === 'back') {
       const n = Math.min(ask, Math.floor(room(tbl, ship) / Math.max(1e-9, Colony.volOf(k)))), w = purse.get(), got = n >= 1 ? Npc.exTake('player', purse, T.id, k, n) : 0;
-      if (!got) return 'Не вышло: нет места в трюме или крипты на комиссию';
+      if (!got) return fail('Не вышло: нет места в трюме или крипты на комиссию');
+      const had = (ship.cargo || {})[hold(k)] || 0;
       Colony.add(ship.cargo = ship.cargo || {}, hold(k), got); delete typed['m:' + k];
+      pop('Возвращено с биржи', [{ name: resName(k), was: had, d: got }, { name: 'Крипта', was: w, d: purse.get() - w }]);
       return 'Возвращено: ' + resName(k) + ', ' + n0(got) + ' шт., комиссия ' + n0(w - purse.get());
     }
     const lots = Npc.openLots(k, 'player'), el = inp, n = Math.min(Math.floor(+(el && el.value) || 0), can(tbl, ship, k, lots));
-    if (!(n >= 1)) return 'Не вышло: ' + (lots.length ? 'нет места в трюме или не указано количество' : 'лоты уже раскупили');
-    const r = Npc.exBuy('player', purse, T.id, k, n); if (!(r.qty >= 1)) return 'Не вышло: не хватает крипты';
-    const c = hold(k), C = ship.cargo = ship.cargo || {}, P = ship.paid = ship.paid || {}, o = P[c] || { n: 0, v: 0 };
+    if (!(n >= 1)) return fail('Не вышло: ' + (lots.length ? 'нет места в трюме или не указано количество' : 'лоты уже раскупили'));
+    const w0 = purse.get(), r = Npc.exBuy('player', purse, T.id, k, n); if (!(r.qty >= 1)) return fail('Не вышло: не хватает крипты');
+    const c = hold(k), C = ship.cargo = ship.cargo || {}, P = ship.paid = ship.paid || {}, o = P[c] || { n: 0, v: 0 }, had = C[c] || 0;
     Colony.add(C, c, r.qty); P[c] = { n: o.n + r.qty, v: (o.n * o.v + r.sum) / (o.n + r.qty) };
     delete typed[k];
+    pop('Куплено на бирже', [{ name: resName(k), was: had, d: r.qty }, { name: 'Крипта', was: w0, d: -r.sum }]);
     return 'Куплено на бирже: ' + resName(k) + ', ' + n0(r.qty) + ' шт. за ' + n0(r.sum) + ' крипты, в среднем по ' + pr(r.sum / r.qty);
   }
   return { html, click, bind };
