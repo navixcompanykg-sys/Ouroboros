@@ -987,6 +987,7 @@ if (argv.includes('--world') && argv.some(x => x.startsWith('--slot='))) {
           console.log('  БИРЖА СВОИМИ ЛОТАМИ: куплено по заданиям на ' + f((X.stats || {}).ownBuy || 0) + ', продано на ' + f((X.stats || {}).ownSell || 0) + ', лежит на ' + f((X.lots || []).filter(l => l.owner === 'bank').reduce((a, l) => a + l.qty * l.price, 0)));
           const C = Object.values(X.carry || {}); console.log('    ждёт второго этапа: партий ' + C.length + ', штук ' + f(C.reduce((a, b) => a + b.n, 0))); }
         { const X = G.Colony.scrapStat(); console.log('  РАЗОБРАНО КОРАБЛЕЙ: ' + X.n + ', из них с заменой на совершеннее ' + X.swap); }
+        { const R = G.Colony.REFIT || {}; console.log('  ПЕРЕСТРОЕНО КОРАБЛЕЙ NPC: ' + (R.n || 0) + ' (смена задачи ' + (R.role || 0) + ', улучшение шахтёров ' + (R.up || 0) + ')'); }
         { const ST = G.Colony.subTrade(), TT = SHARED_OUT.traders || []; const g = k => TT.reduce((a, t) => a + ((t.stats || {})[k] || 0), 0);
           { const X = SHARED_OUT.exchange || {}, XS = X.stats || {}, L = X.lots || [], byK = {};
             for (const l of L) byK[l.key] = (byK[l.key] || 0) + l.qty;

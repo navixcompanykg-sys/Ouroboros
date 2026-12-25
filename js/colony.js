@@ -4515,6 +4515,9 @@ const Colony = (() => {
   // компонентов × (1 + YARD_K), как заказ корабля. Время — час на каждые четыре новых модуля (то же правило, что shipBuildTicks).
   function modBag(mods) { const n = {}; for (const k in mods || {}) for (const x of mods[k] || []) if (SHIP_PART[modKey(x)]) n[x] = (n[x] || 0) + 1; return n; }
   function modComps(list) { const out = {}; for (const x of list) { const c = partComp(modKey(x)), t = modTier(x); for (const k in c) if (c[k]) add(out, k + t, c[k]); } return out; }
+  // Палубы сборки — черновик перестройки под неё (смена задачи: корабль встаёт на сборку другой роли того же корпуса)
+  function draftOf(design) { const D = {}; for (const dk of (design && design.decks) || []) D[dk[0] + ',' + dk[1]] = (dk[2] || []).slice(); return D; }
+  const shapeOf = d => ((d && d.decks) || []).map(x => x[0] + ':' + x[1]).sort().join(' ');
   function refitQuote(ship, col, draft, room) {
     const A = modBag(shipOwnMods(ship)), B = modBag(draft), addL = [], delL = [];
     for (const x in B) for (let i = A[x] || 0; i < B[x]; i++) addL.push(x);
@@ -4526,19 +4529,22 @@ const Colony = (() => {
     if (ship.refit) return Object.assign(out, { err: 'перестройка уже идёт' });
     if (!col) return Object.assign(out, { err: 'нужно сесть у колонии с космодромом' });
     if (!live(col).some(b => b.kind === 'port')) return Object.assign(out, { err: 'у этой колонии нет космодрома' });
-    const own = !col.npc && !col.station; out.own = own; out.price = own ? 0 : Math.ceil(out.value * (1 + YARD_K));
+    // своя верфь — колония того же хозяина, что корабль (игрок у своей колонии, NPC у своей): компоненты сверх брони, работа даром
+    const own = shipOwner(ship) === colOwner(col); out.own = own; out.price = own ? 0 : Math.ceil(out.value * (1 + YARD_K));
     const short = Object.keys(cost).filter(k => (own ? compFree(col, k) : ((col.comp || {})[k] || 0) - compKeep(col, k)) < cost[k]);
     if (short.length) return Object.assign(out, { err: 'на складе колонии не хватает: ' + short.map(k => compName(k.slice(0, -1), +k.slice(-1)) || k).join(', '), short });
     if (room != null && backVol > room) return Object.assign(out, { err: 'разобранное не влезет в трюм: нужно ' + Math.ceil(backVol) + ', свободно ' + Math.floor(room) });
     return Object.assign(out, { ok: true });
   }
-  function refitStart(ship, col, draft, room, purse, now) {
+  // design — новая сборка (смена задачи); без неё — та же сборка с другими модулями
+  function refitStart(ship, col, draft, room, purse, now, design) {
     const q = refitQuote(ship, col, draft, room); if (!q.ok) return q;
     if (q.price > 0) { const w = purse.get(); if (w < q.price) return Object.assign(q, { ok: false, err: 'не хватает денег: нужно ' + q.price }); purse.set(w - q.price); col.crypto = (col.crypto || 0) + q.price; }
     for (const k in q.cost) col.comp[k] -= q.cost[k];
     const C = ship.cargo = ship.cargo || {}; for (const k in q.back) add(C, k, q.back[k]);   // снятое разобрано — компоненты в трюм
     const mods = {}; for (const k in draft) mods[k] = (draft[k] || []).slice();
-    ship.refit = { mods, until: now + q.ticks * COL.TICK_MS, star: col.star, planet: col.planet };
+    ship.refit = { mods, until: now + q.ticks * COL.TICK_MS, star: col.star, planet: col.planet, design: design || undefined };
+    ship.refitT = col.t || 0;
     if (!q.add.length) refitStep(ship, now);   // только снять — сразу
     note(col, 'Перестройка корабля ' + (ship.name || ship.design) + ': ' + q.add.length + ' модулей поставить, ' + q.del.length + ' снять');
     return q;
@@ -4546,7 +4552,67 @@ const Colony = (() => {
   // Перестройка дошла — новая сборка встаёт (зовётся из Ship.advance и экрана корабля)
   function refitStep(ship, now) {
     if (!ship || !ship.refit || !(now >= ship.refit.until)) return false;
+    if (ship.refit.design) ship.design = ship.refit.design;   // смена задачи — корабль встаёт на сборку новой роли
     ship.mods = ship.refit.mods; delete ship.refit; return true;
+  }
+  // ── ПЕРЕСТРОЙКА КОРАБЛЕЙ NPC (слово пользователя 2026-12-25: «научи NPC улучшать корабли и переделывать их, если смена задачи этого
+  // требует и есть нужные ресурсы вне брони») ── Всё через refitQuote/refitStart (своя верфь: компоненты сверх брони — compFree,
+  // работа даром), корабль стоит у своей колонии с космодромом. Окупаемость — та же мерка, что у замены корабля: цена (компоненты
+  // нового минус вернувшиеся от снятого) ÷ прибавка подвоза в сутки ≤ SHIP_PAYBACK_DAYS.
+  const atHome = (col, s) => s && !s.dead && !s.refit && s.landed && s.star === col.star && s.planet === col.planet && !s.towedBy && !s.tow;
+  const refitPrice = q => (q.value || 0) - (q.backValue || 0);
+  function npcRefit(col, s, draft, design, why) {
+    const q = refitStart(s, col, draft, Infinity, { get: () => Infinity, set: () => {} }, (col.t || 0) * COL.TICK_MS, design);
+    if (!q.ok) return null;
+    REFIT.n++; if (design) REFIT.role++; else REFIT.up++;
+    note(col, 'Перестройка ' + (s.name || s.design) + ' #' + s.id + ': ' + why);
+    if (Object.keys(s.cargo || {}).length) Ship.unload(s, col, true);   // разобранное — на склад колонии
+    return q;
+  }
+  const REFIT = { n: 0, role: 0, up: 0 };   // счёт для отчёта прогона
+  // СМЕНА ЗАДАЧИ: колонии нужен корабль роли role, а у неё без дела стоит дома корабль другой роли на том же корпусе — переделать его
+  // вместо постройки нового. «Без дела» — та же мерка, что у плана флота (рейс ждёт дома сутки: idleTick); спасатель и оборона не
+  // переделываются (план флота держит их по одному), как и роль, которую план тоже просит.
+  function refitForRole(col, pick, name, d) {
+    if (!col.npc || col.station || !live(col).some(b => b.kind === 'port')) return null;
+    const want = new Set(((fleetPlan(col) || {}).now || []).map(x => x.role));
+    for (const s of fleetOf(col)) {
+      const r = shipRole(s); if (!r || r === pick.role || r === 'rescue' || r === 'defense' || want.has(r) || !atHome(col, s)) continue;
+      const idle = !s.route || ((s.route.phase === 'idle' || s.route.phase === 'l-idle') && s.route.idleTick != null && col.t - s.route.idleTick >= COL.DAY_TICKS);
+      if (!idle || shapeOf(findDesign(s.design)) !== shapeOf(d)) continue;
+      if (s.refitT != null && col.t - s.refitT < COL.DAY_TICKS) continue;   // не перекраивать один корабль по кругу
+      const q = npcRefit(col, s, draftOf(d), name, 'смена задачи — ' + (ROLE_NAME[r] || r) + ' → ' + (ROLE_NAME[pick.role] || pick.role) + ' (' + pick.why + ')');
+      if (q) { if (s.route) s.route = null; return q; }
+    }
+    return null;
+  }
+  // УЛУЧШЕНИЕ ДОБЫТЧИКА: шахтёры 1 уровня на палубе сливаются — 4 в один 3 уровня (8 съёмов за такт вместо 4) или 2 в один 2 уровня
+  // (3 вместо 2). Прибавка подвоза: стоянки маршрута короче в M₀ ÷ M₁ раз, кругов в сутки больше — подвоз круга (col.lines.rate по
+  // RESOURCE_VALUE) × (круг ÷ новый круг − 1). Раз в сутки, один корабль за раз.
+  function harvestsOf(mods) { let n = 0; for (const k in mods || {}) for (const x of mods[k] || []) if (modKey(x) === 'miner') n += COL.SHIP_MINER_HEXES[modTier(x) - 1] || 1; return n; }
+  function fleetUpgrade(col) {
+    if (!col.npc || col.station || (col.t || 0) % COL.DAY_TICKS !== 0 || !live(col).some(b => b.kind === 'port')) return null;
+    let best = null;
+    for (const s of fleetOf(col)) {
+      const L = s.route && s.route.line, rate = ((col.lines || {})[s.id] || {}).rate; if (!atHome(col, s) || !L || !(L.loopSec > 0) || !rate) continue;
+      const cur = shipOwnMods(s), M0 = harvestsOf(cur); if (!M0) continue;
+      const fly = (L.legs || []).reduce((a, l) => a + (isFinite(l.sec) ? l.sec : 0), 0), stop = Math.max(0, L.loopSec - fly);
+      let haul = 0; for (const k in rate) haul += (rate[k] || 0) * (RESOURCE_VALUE[k] || 0);
+      for (const key in cur) {
+        const m = cur[key] || [], ones = m.filter(x => x === 'miner').length;
+        for (const [n, t] of [[4, 3], [2, 2]]) {
+          if (ones < n) continue;
+          const draft = {}; for (const k in cur) draft[k] = (cur[k] || []).slice();
+          let left = n; draft[key] = draft[key].filter(x => !(x === 'miner' && left-- > 0)); draft[key].push('miner@' + t);
+          const M1 = harvestsOf(draft), loop1 = fly + stop * M0 / M1, gain = haul * (L.loopSec / loop1 - 1);
+          const q = refitQuote(s, col, draft, Infinity); if (!q.ok || !(gain > 0)) continue;
+          const days = refitPrice(q) / gain;
+          if (days <= SHIP_PAYBACK_DAYS && (!best || days < best.days)) best = { s, draft, days, gain, M0, M1 };
+        }
+      }
+    }
+    if (!best) return null;
+    return npcRefit(col, best.s, best.draft, null, 'шахтёры ' + best.M0 + ' → ' + best.M1 + ' съёмов за такт, подвоз +' + Math.round(best.gain).toLocaleString('ru') + ' в сутки, окупится за ' + best.days.toFixed(1) + ' сут');
   }
   // Какой корабль собрать под цель плана флота — одно правило для космодрома колонии, станции и заказа торговца на чужой верфи.
   // Реактор станции (st_reactor) — тот же реактор: станция заряжает аккумуляторный шаттл, как колония (2026-12-14).
@@ -4577,6 +4643,7 @@ const Colony = (() => {
     // Колония с реактором: в своей системе — аккумуляторный шаттл, остальные добытчики — Баржа Телепортная (2026-12-14).
     const name = pick.design || shipDesignFor(col, pick), d = name ? findDesign(name) : null;
     if (!d || d.name !== name) return null;
+    if (refitForRole(col, pick, name, d)) return null;   // свободный корабль того же корпуса переделан под эту задачу — новый не нужен
     col.buildGoal = 'ship'; col.shipGoal = name;
     const cost = shipCost(null, d), C = col.comp = col.comp || {};
     const keepOf = pick.role === 'miner' || pick.role === 'rescue' || pick.role === 'colonial' ? leanKeep : compKeep, RT = resTake(col, 'ship', 1);
@@ -5123,6 +5190,7 @@ const Colony = (() => {
   function autoStep0(col, surf, ship) {
     GOAL_LIVE = false;
     if (!PAR) razeStep(col, surf);
+    if (!PAR) fleetUpgrade(col);   // раз в сутки: улучшить добытчика, если окупается и компоненты есть сверх брони
     if (!col.auto) return null;
     if (!PAR) stationBind(col, surf);
     if (col.station) return stationAuto(col, surf);
@@ -7398,7 +7466,13 @@ const Colony = (() => {
   }
   // ЗАМЕНА: gain — на сколько крипты в сутки больше приносит новая сборка на том же маршруте. true — старый разобран, верфь начала новый.
   function replaceShip(col, ship, name, gain) {
-    const d = findDesign(name); if (!d || d.name !== name || !(gain > 0) || col.yard) return false;
+    const d = findDesign(name); if (!d || d.name !== name || !(gain > 0)) return false;
+    // ТОТ ЖЕ КОРПУС — ПЕРЕСТРОЙКА ВМЕСТО РАЗБОРКИ (2026-12-25): платится только разница модулей, снятые возвращаются целиком
+    if (shapeOf(findDesign(ship.design)) === shapeOf(d) && live(col).some(b => b.kind === 'port')) {
+      const q = refitQuote(ship, col, draftOf(d), Infinity);
+      if (q.ok && refitPrice(q) / gain <= SHIP_PAYBACK_DAYS) return !!npcRefit(col, ship, draftOf(d), name, 'перестройка в «' + name + '»: приносит на ' + Math.round(gain).toLocaleString('ru') + ' крипты в сутки больше');
+    }
+    if (col.yard) return false;
     const cost = shipCost(null, d), back = shipCostOf(ship), bk = k => Math.floor((back[k] || 0) * RAZE_BACK);
     const price = valueOfComps(cost) - Object.keys(back).reduce((a, k) => a + valueOfComps({ [k]: bk(k) }), 0);
     if (price / gain > SHIP_PAYBACK_DAYS) return false;
@@ -8000,7 +8074,7 @@ const Colony = (() => {
     shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
     selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
-    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, usePurse, riskDays, RISK, keepDays };
+    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, usePurse, riskDays, RISK, keepDays };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────
