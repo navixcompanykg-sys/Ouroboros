@@ -3753,7 +3753,7 @@ const Colony = (() => {
     const MS = (() => { let m = null; try { m = milestoneNow(col); } catch (e) { m = null; } return m && !(col.buildGoal === m.kind) ? m : null; })();
     const GS0 = (() => { try { return goalSpec(col); } catch (e) { return null; } })();
     const planComp = {}; for (const X of [GS0 && GS0.comp, MS && MS.comp]) for (const k in X || {}) planComp[k] = (planComp[k] || 0) + X[k];
-    const upDay = (() => { try { return dayUpkeep(col); } catch (e) { return { raw: {}, comp: {} }; } })(), RES_SELL = 0.5;   // содержание в сутки; доля брони, что держим при приходе > содержания
+    const RES_SELL = 0.5;   // доля брони, что держим, когда приход ресурса больше всего его расхода (ledger)
     for (const r of RESOURCES) {   // только 8 видов новой экономики: старые 12 на складах лишь доживают
       const k = r.key, base = (RESOURCE_VALUE[k] || 0) * etalonK(col); if (!base) continue;   // эталон цены (etalonK)
       const g = (G.raw || {})[k] || { in: 0, out: 0 }, stock = (col.stock || {})[k] || 0;
@@ -3783,9 +3783,10 @@ const Colony = (() => {
       // торговцу уже не успеть. Ресурс, расход которого ничем не покрыт (приход < расхода), не продаём никогда, а когда запаса
       // меньше UPKEEP_RESERVE_DAYS суток (тот же потолок брони, нового срока нет) — ЗАДАНИЕ на подвоз (bounty, награда ниже).
       // ПОЛОВИНА БРОНИ — НА ПРОДАЖУ, ЕСЛИ ПРИХОД БОЛЬШЕ СОДЕРЖАНИЯ (слово пользователя 2026-12-25: «разреши продавать часть резерва
-      // любого — 50 процентов его, если по этому ресурсу приход больше расхода содержания»): бронь (reserveRaw) и порог продажи по
-      // расходу держим наполовину; приход (ledger, в сутки) против содержания зданий и маршрутов этим сырьём (dayUpkeep).
-      const flowOk = (g.in || 0) > ((upDay.raw || {})[k] || 0);
+      // любого — 50 процентов его, если по этому ресурсу приход больше расхода содержания»; «это что за исключение, у нас правила
+      // общие»): бронь (reserveRaw) и порог продажи по расходу держим наполовину. Содержание — ВЕСЬ расход ledger этим ресурсом
+      // (здания, энергия зданий, топливо маршрутов, пища куполам и экипажам, питьё), одна мера для всех ресурсов, без исключений.
+      const flowOk = (g.in || 0) > (g.out || 0);
       const spareR = flowOk ? Math.max(0, Math.min(stock - RES_SELL * reserveRaw(col, k, { goal: true }), stock - RES_SELL * g.out * TRADE.SELL_K * H)) : 0;
       const spare = Math.max(spare0, over, spareR), drain = !(over >= 1) && !(spareR > 0) && g.out > 0 && (g.in || 0) < g.out;
       // ЗАКАЗ — КАК ТОЛЬКО РАСХОД БОЛЬШЕ ДОХОДА (слово пользователя 2026-12-15: «нужно делать заказ, как только расход больше дохода»;
@@ -3841,8 +3842,8 @@ const Colony = (() => {
     const foodKeep = foodRes1(col) + [1, 2, 3].reduce((a, l) => a + (goalComp(col)['food' + l] || 0) * FV(l), 0);   // бронь колонии (купола, вахты, экипажи, цель)
     const foodSpare = {};   // излишек общего запаса — на продажу с младшей пищи (её ферма делает больше всего)
     const Hf = foodEat > 0 ? RISK.BUY : RISK.OWN, He = enUseOf(col, G) > 0 ? RISK.BUY : RISK.OWN;   // ферма / генератор не покрывают — купить
-    // половина брони пищи — на продажу, если пищи приходит (фермы, ledger) больше, чем уходит на содержание (RES_SELL, как у сырья)
-    const flowOkC = pre => [1, 2, 3].reduce((a, l) => a + ((((G.comp || {})[pre + l] || {}).in || 0) - ((upDay.comp || {})[pre + l] || 0)), 0) > 0;
+    // половина брони пищи и энергии — на продажу, если их приходит (ledger) больше всего расхода (RES_SELL, та же мера, что у сырья)
+    const flowOkC = pre => [1, 2, 3].reduce((a, l) => { const x = (G.comp || {})[pre + l] || {}; return a + ((x.in || 0) - (x.out || 0)); }, 0) > 0;
     const hF = flowOkC('food') ? RES_SELL : 1, hE = flowOkC('energy') ? RES_SELL : 1;
     { let S = Math.max(0, foodAll - Math.max(foodKeep * hF, foodEat * TRADE.SELL_K * Hf * hF));
       for (const l of [1, 2, 3]) { const n = Math.min((col.comp || {})['food' + l] || 0, S / FV(l)); foodSpare[l] = Math.max(0, n); S -= n * FV(l); } }
@@ -3909,7 +3910,7 @@ const Colony = (() => {
         // на цель — по цене рынка, как буры (2026-12-23): заявка 334–439 при самом дешёвом лоте 484 не исполнялась никогда, 166 и 3055 ждали 80 и 106 вычислителей при 18 тыс. на бирже
         const ask = marketAsk(col, k); if (isFinite(ask)) V = Math.max(V, ask * DRILL_BID); }
       // половина брони — на продажу, если приход компонента (производство, ledger) больше его содержания (dayUpkeep) — то же правило, что у сырья
-      const inC = ((G.comp || {})[k] || {}).in || 0, flowC = inC > ((upDay.comp || {})[k] || 0), hk = flowC ? RES_SELL : 1;
+      const inC = ((G.comp || {})[k] || {}).in || 0, flowC = inC > use, hk = flowC ? RES_SELL : 1;   // приход больше всего расхода ledger — та же мера, что у сырья
       const spare1 = Math.max(0, stock - Math.max(keep, use * TRADE.SELL_K * Hc, planComp[k] || 0));   // обычный излишек
       const spare = Math.max(0, stock - Math.max(keep * hk, use * TRADE.SELL_K * Hc * hk, planComp[k] || 0));
       const act = want > 0 ? 'buy' : spare > 0 ? 'sell' : 'hold';
