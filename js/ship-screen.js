@@ -163,9 +163,12 @@
     const u = deckUse(r, c, mods), engOk = engineOk(d, r, c);
     const live = mods.filter(x => SHIP_PART[modKey(x)]);
     const dur = deckDur(mods), hits = deckHits(mods);
+    const dmg = Math.min(dur, ((ship.deckDmg || {})[selDeck]) || 0), gone = (ship.deckDead || []).includes(selDeck);
     let html = `<div class="ph">Палуба ${r + 1}·${c + 1} — ${esc(SECTOR_NAMES[sec])} · слотов ${u.used} из ${u.cap}</div>` +
-      `<div class="durline"><span>Прочность палубы</span><b>${n0(dur)}</b>` +
-      (hits ? `<i>держит ${hits} попад. кинетического орудия ${deckTier(mods)} ур.</i>` : '') + '</div>';
+      `<div class="durline"><span>Прочность палубы</span><b>${dmg > 0 ? n0(dur - dmg) + ' из ' : ''}${n0(dur)}</b>` +
+      (hits ? `<i>держит ${hits} попад. кинетического орудия ${deckTier(mods)} ур.</i>` : '') + '</div>' +
+      (gone ? '<div class="note bad">Палуба разрушена — её модули не работают.</div>' : '') +
+      (RO || !(dmg > 0) ? '' : deckRepairBtn(selDeck));
     if (RO || ship.refit) {                       // чужой корабль или идёт перестройка: модули списком, без правки
       el.innerHTML = html + (RO ? '' : refitHtml()) + (live.length ? live.map((x, i) => `<div class="slot"><span>${i + 1}</span><div class="lock">${esc(SHIP_PART[modKey(x)].name)}` +
         ` · ${modTier(x)} ур. · ${partSlotSize(modTier(x))} слот${partSlotSize(modTier(x)) > 1 ? 'а' : ''} · ${partMass(modKey(x), modTier(x))} т</div></div>`).join('')
@@ -430,6 +433,23 @@
 
   // РЕМОНТ (слово пользователя 2026-12-25: «механика починки корабля кнопкой в меню космодрома и в меню самого корабля, там же, где
   // взлёт»): смета — Colony.repairQuote (компоненты модулей повреждённых палуб в доле урона), в подсказке кнопки — цена или почему нельзя.
+  // Ремонт выбранной палубы (слово пользователя 2026-12-26: «нет кнопки ремонта палубы при её выделении»): та же смета, только эта палуба.
+  function deckRepairBtn(key) {
+    const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null, key);
+    const tip = q.ok ? 'Компоненты: ' + compList(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err;
+    return '<div class="row"><button data-act="repairdeck" data-deck="' + key + '" ' + (q.ok ? 'class="primary"' : 'disabled') + ' title="' + esc(tip) + '">Отремонтировать палубу</button>' +
+      '<span class="note">' + esc(q.ok ? compList(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : '') : q.err) + '</span></div>';
+  }
+  // ПОГИБШИЙ КОРАБЛЬ (слова пользователя 2026-12-26: «с сообщением, конечно, о смерти»; «если у игрока несколько кораблей, с погибшего можно
+  // было бы выбрать новый корабль из списка доступных»): вместо действий — причина гибели и живые корабли флота, переход к любому из них.
+  function deadHtml() {
+    const alive = World.fleet().filter(s => s !== ship && !s.dead);
+    return '<div class="dead-box"><b>Корабль погиб</b><div>' + esc(ship.deadWhy || 'корабль разрушен') + '. Останки висят на месте с маячком.</div>' +
+      (alive.length ? '<div class="note">Выберите корабль, на котором продолжить:</div>' + alive.map(s =>
+        '<button data-act="takeship" data-id="' + s.id + '">' + esc(shipName(s)) + ' · ' + esc((World.galaxy().stars[s.star] || {}).name || '') + '</button>').join('')
+        : '<div class="note">Живых кораблей во флоте нет. Новый старт — с нуля, у случайной колонии NPC этого мира: колонии, кошелёк и склады не сохраняются.</div>' +
+          '<button data-act="restart" class="primary">Начать заново</button>') + '</div>';
+  }
   function repairBtn() {
     const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null);
     const tip = !(q.dmg > 0) ? 'Повреждений нет' : (q.ok ? 'Компоненты: ' + compList(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err);
@@ -437,6 +457,7 @@
   }
   // ---------- ВЕРХНЯЯ ЛЕНТА ДЕЙСТВИЙ (решение пользователя 2026-12-09: кнопки наверх) ----------
   function renderActs() {
+    if (ship.dead) { $('sh-acts').innerHTML = deadHtml(); return; }
     const st = Ship.stats(tbl, ship), tank = Ship.tankOf(ship);
     const fuel = shipFuel(ship);
     const lifeF = Ship.lifeShare(tbl, ship, st);
@@ -526,6 +547,19 @@
       note('Перестройка начата' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + (r.ticks ? ' · готово через ' + fmtT(r.ticks * COL.TICK_MS / 1000) : ''));
       saveShip(); return render();
     }
+    if (act === 'restart') {                     // живых кораблей нет — старт с нуля у случайной колонии NPC (World.restart)
+      if (World.fleet().some(s => !s.dead)) return;
+      const r = World.restart(); location.href = World.systemUrl(r.star); return;
+    }
+    if (act === 'takeship') {                    // с погибшего — на другой корабль флота
+      const s = World.fleet().find(x => String(x.id) === b.dataset.id); if (!s) return;
+      World.setActive(s.id); World.save(); location.href = Notify.shipUrl(s); return;
+    }
+    if (act === 'repairdeck') {
+      const W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } }, r = Colony.repairDo(ship, refitCol(), W, b.dataset.deck);
+      note(r.ok ? 'Палуба отремонтирована' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
+      saveShip(); return render();
+    }
     if (act === 'repair') {
       const W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } }, r = Colony.repairDo(ship, refitCol(), W);
       note(r.ok ? 'Корабль отремонтирован' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
@@ -612,6 +646,10 @@
   // ---------- сборка экрана ----------
   function render() {
     col = RO ? null : colonyHere();
+    if (!RO && Colony.wreckCheck(ship)) {          // прежнее сохранение: цитадель разрушена, а корабль числился живым
+      if (typeof Notify !== 'undefined') Notify.shipAlert(ship, 'wreck', 'Корабль ' + shipName(ship) + ' погиб: ' + ship.deadWhy, 'bad');
+      World.save();
+    }
     if (!RO) fixCitadel(shipDesign(ship));
     // Палуба по умолчанию — ЦЕНТРАЛЬНАЯ (решение пользователя 2026-12-09): открыл меню и сразу
     // видишь цитадель, а не пустое место под схемой.

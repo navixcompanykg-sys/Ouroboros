@@ -231,6 +231,31 @@ function deepThrust() {
 //  - торможение планируется на AP_BRAKE доли тяги: начинается раньше и мягче, запас остаётся
 //    на разворот и догон графика.
 const AP_BRAKE = 0.5, TURN_RATE = 1.6;
+// ПОВОРОТ — ОТ РАЗГОНА, ИНЕРЦИЯ ПОВОРОТА — ОТ МАССЫ (слова пользователя 2026-12-26: «поворот должен зависеть от ускорения корабля, нужно
+// задать зависимость»; «а от размера должна зависеть инерция поворота и скорость гашения поворота» — «по массе»; «правила единые как для
+// боевой комнаты, так и для мира»). Предельная скорость поворота = TURN_RATE × √(разгон ÷ TURN_REF_A): эталон с разгоном 20 поворачивает
+// на прежних 1,6 рад/с, вдесятеро медленный — втрое медленнее. Время раскрутки вращения до предела и гашения до нуля = TURN_SPIN_T ×
+// √(масса ÷ TURN_REF_MASS), масса — с грузом; опора — Перехватчик Юркий (2 600 т, 0,25 с). Числа — допущения, подбираются в боевой комнате.
+const TURN_REF_A = 20, TURN_SPIN_T = 0.25, TURN_REF_MASS = 2600;
+const turnRateOf = accel => accel > 0 ? TURN_RATE * Math.sqrt(accel / TURN_REF_A) : 0;
+const turnSpinOf = mass => TURN_SPIN_T * Math.sqrt(Math.max(1, mass || TURN_REF_MASS) / TURN_REF_MASS);
+// Шаг вращения к курсу want: o.heading, o.wTurn — угол и скорость вращения; wMax — предел (turnRateOf), spin — время раскрутки (turnSpinOf).
+// Разгоняет вращение не быстрее wMax ÷ spin и гасит заранее, чтобы встать на курс (как торможение автопилота, только по углу).
+function turnStep(o, want, dt, wMax, spin) {
+  if (!(wMax > 0) || !(dt > 0)) { o.wTurn = 0; return; }
+  const al = wMax / Math.max(0.02, spin || 0), d = Math.atan2(Math.sin(want - o.heading), Math.cos(want - o.heading)), w0 = o.wTurn || 0;
+  if (Math.abs(d) < 1e-4 && Math.abs(w0) <= al * dt) { o.heading = want; o.wTurn = 0; return; }
+  const vStop = Math.sign(d) * Math.min(wMax, Math.sqrt(2 * al * Math.abs(d)));
+  o.wTurn = w0 + Math.max(-al * dt, Math.min(al * dt, vStop - w0));
+  // не перескочить курс за один шаг, если вращение уже гасится
+  const step = o.wTurn * dt; o.heading += Math.abs(step) > Math.abs(d) && Math.sign(step) === Math.sign(d) && Math.abs(o.wTurn) <= al * dt * 2 ? d : step;
+}
+// Ручное вращение: dir = −1 / 0 / +1 — к пределу в свою сторону или к остановке, с той же инерцией.
+function turnHold(o, dir, dt, wMax, spin) {
+  const al = wMax / Math.max(0.02, spin || 0), w0 = o.wTurn || 0, want = dir * wMax;
+  o.wTurn = w0 + Math.max(-al * dt, Math.min(al * dt, want - w0));
+  o.heading += o.wTurn * dt;
+}
 // ВЗЛЁТ (ТЗ §6.0, TAKEOFF в data.js): секунды t и секунды ПОЛНОЙ тяги thrust (весь взлёт — полная тяга).
 // body — тело системы, accel — разгон корабля С ГРУЗОМ (в нём уже мощь двигателей и масса), lift — у
 // колонии этого тела есть космический лифт. Луна, крупный астероид, сектор поля и лифт — бесплатно, за
@@ -754,6 +779,51 @@ const SHIP_LIBRARY = [
   { name: "Крейсер Ударный", kind: 'military', task: 'ударная сила межзвёздного флота: реактор 3, щит, броня', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,3,['gun_kinetic','gun_kinetic','gun_missile','gun_missile']],[1,4,['armor','armor','shield','gun_energy']],[2,3,['life_support','radar','life_support','life_support','battery','gun_energy']]] },
   { name: "Линкор", kind: 'military', task: 'флагман: держит удар и выигрывает затяжной бой', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,['reactor_atomic@3']],[3,2,EN],[1,2,EN],[1,5,KG],[3,5,KG],[3,4,MS],[4,4,['armor','armor','armor','armor']],[0,4,MS],[1,3,['armor','armor','shield','shield']],[1,4,['gun_energy','gun_energy','gun_energy','gun_energy']],[2,3,['life_support','radar','life_support','life_support','battery','battery']]] },
   { name: "Дредноут", kind: 'military', task: 'осада планет и станций: четыре реактора, вся огневая мощь', preset: true, decks: [[2,1,['reactor_atomic@3']],[2,2,['reactor_atomic@3']],[0,1,['reactor_atomic@3']],[4,1,['reactor_atomic@3']],[1,0,EN],[1,1,EN],[3,0,EN],[3,1,EN],[1,2,KG],[3,2,KG],[1,3,MS],[3,3,MS],[1,4,['gun_energy','gun_energy','gun_energy','gun_energy']],[3,4,['gun_energy','gun_energy','gun_energy','gun_energy']],[2,4,['armor','armor','armor','armor']],[0,4,['armor','armor','shield','shield']],[4,4,['armor','armor','shield','shield']],[0,5,KG],[4,5,KG],[0,6,MS],[4,6,MS],[2,3,['life_support','radar','life_support','life_support','battery','battery']]] },
+  // ---------- БОЕВЫЕ СБОРКИ ДЛЯ БОЕВОЙ КОМНАТЫ (План «Боевая комната», слова пользователя 2026-12-26: «прежде нужно собрать разные
+  // компоновки боевых кораблей»; «смесь, чтоб протестировать разные сборки»; «кораблям тоже нужно летать меж звёзд… а есть корабли чисто для
+  // охраны систем, там не нужно большого бака, атомной энергии и большого запаса ЖО»; «делай два варианта сборки»; «сделай обязательно юркие
+  // быстрые корабли»). battle — сборка боевой комнаты; range: 'sys' — охрана системы (генератор, ЖО обязательное), 'far' — дальние (реактор:
+  // скачки без топлива, ЖО на скачок к соседней звезде). В каждой — трюм под боеприпасы. Расчёт и сравнение — node tools/battleships.js.
+  { name: "Штурмовик Охраны", kind: 'military', battle: true, range: 'sys', task: 'кинетика 1 ур. в упор, дёшево, стаей', preset: true, decks: [
+    [2, 2, ['engine', 'engine', 'generator', 'cargo']],
+    [2, 3, ['life_support', 'radar', 'gun_kinetic', 'gun_kinetic', 'gun_kinetic', 'gun_kinetic']]] },
+  { name: "Ракетный Сторож", kind: 'military', battle: true, range: 'sys', task: 'ракеты 2 ур. издалека, ПВО кинетикой', preset: true, decks: [
+    [2, 2, ['engine', 'engine', 'generator', 'generator']],
+    [3, 3, ['gun_missile@2', 'gun_missile@2']],
+    [1, 3, ['gun_missile@2', 'gun_missile@2']],
+    [2, 3, ['life_support', 'radar', 'cargo', 'battery', 'gun_kinetic', 'gun_kinetic']]] },
+  { name: "Перехватчик Юркий", kind: 'military', battle: true, range: 'sys', task: 'одна палуба: разгон и поворот, кинетика в упор, уходит из-под турелей', preset: true, decks: [
+    [2, 3, ['life_support', 'radar', 'engine', 'generator', 'gun_kinetic', 'cargo']]] },
+  { name: "Истребитель Юркий", kind: 'military', battle: true, range: 'sys', task: 'две палубы: три двигателя, кинетика и ракета, бьёт и уходит', preset: true, decks: [
+    [2, 2, ['engine', 'engine', 'engine', 'generator']],
+    [2, 3, ['life_support', 'radar', 'generator', 'gun_kinetic', 'gun_missile', 'cargo']]] },
+  { name: "Лучевой Рейдер", kind: 'military', battle: true, range: 'far', task: 'лучи 2 ур. со средней дистанции, реактор кормит лучи и скачки; тяжёлый и медленный', preset: true, decks: [
+    [2, 2, ['reactor_atomic@2', 'engine', 'engine']],
+    [3, 3, ['gun_energy@2', 'gun_energy@2']],
+    [1, 3, ['gun_energy@2', 'life_support', 'cargo']],
+    [2, 3, ['life_support', 'radar', 'life_support', 'battery', 'gun_kinetic', 'gun_kinetic']]] },
+  { name: "Щитоносец Дальний", kind: 'military', battle: true, range: 'far', task: 'танк: щиты и броня 2 ур., ПВО кинетикой, принимает огонь звена; тяжёлый и медленный', preset: true, decks: [
+    [2, 2, ['reactor_atomic@2', 'engine', 'engine']],
+    [3, 3, ['engine', 'engine', 'life_support', 'life_support']],
+    [3, 4, ['shield@2', 'armor@2']],
+    [1, 4, ['shield@2', 'armor@2']],
+    [1, 3, ['gun_kinetic', 'gun_kinetic', 'gun_kinetic', 'gun_kinetic']],
+    [2, 3, ['life_support', 'radar', 'cargo', 'battery', 'gun_kinetic', 'gun_kinetic']]] },
+  // скоростные дальние: реактор 3 ур. (800 в секунду) целиком кормит четыре двигателя 1 ур. (двигатель 2 ур. ест 1 000 — не прокормить)
+  { name: "Лучевой Рейдер Скоростной", kind: 'military', battle: true, range: 'far', task: 'лучи 2 ур., реактор 3 кормит четыре двигателя: догнать и держать дистанцию', preset: true, decks: [
+    [2, 2, ['reactor_atomic@3']],
+    [3, 3, ['engine', 'engine', 'engine', 'engine']],
+    [3, 4, ['gun_energy@2', 'gun_energy@2']],
+    [1, 3, ['gun_energy@2', 'life_support', 'cargo']],
+    [1, 4, ['gun_kinetic', 'gun_kinetic', 'life_support', 'armor']],
+    [2, 3, ['life_support', 'radar', 'battery', 'battery', 'gun_kinetic', 'gun_kinetic']]] },
+  { name: "Щитоносец Скоростной", kind: 'military', battle: true, range: 'far', task: 'танк: щиты и броня 2 ур., реактор 3 кормит четыре двигателя', preset: true, decks: [
+    [2, 2, ['reactor_atomic@3']],
+    [3, 3, ['engine', 'engine', 'engine', 'engine']],
+    [3, 4, ['shield@2', 'armor@2']],
+    [1, 4, ['shield@2', 'armor@2']],
+    [1, 3, ['gun_kinetic', 'gun_kinetic', 'life_support', 'life_support']],
+    [2, 3, ['life_support', 'radar', 'cargo', 'battery', 'gun_kinetic', 'gun_kinetic']]] },
   // ---------- ДОБЫВАЮЩИЕ (слово пользователя 2026-12-13: «добывающие стоит отделить от грузовых: задача грузовых — больше
   // груза оптимально по энергии везти и расстоянию, а добывающих — эффективней добывать и возить, опять же в зависимости
   // от расстояния добычи»). Шахтёр — съём гекса за такт; трюм — под то, что успеют накопать за стоянку. Ещё три добывающих

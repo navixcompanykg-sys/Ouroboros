@@ -15,6 +15,8 @@ const Keys = (() => {
     { id: 'gas', mode: 'all', name: 'Газ', def: 'KeyW' },
     { id: 'brake', mode: 'all', name: 'Тормоз', def: 'KeyS' },
     { id: 'mode', mode: 'all', name: 'Полёт / бой', def: 'KeyR' },
+    { id: 'fire', mode: 'all', name: 'Огонь по выделенной цели (держать)', def: 'Space' },
+    { id: 'dodge', mode: 'all', name: 'Манёвр уклонения по высоте (держать)', def: 'KeyF' },
   ];
   const byId = id => ACTIONS.find(a => a.id === id);
   const FREE = ['Escape', 'Tab', 'F5', 'F11', 'F12'];   // заняты меню и браузером
