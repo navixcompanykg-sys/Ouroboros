@@ -265,9 +265,10 @@ const Npc = (() => {
     if (Ship.cargoUsed(ship) >= st.capacity * UNLOAD_AT) Ship.unload(ship, col);
     if (Ship.lifeShare(tbl, ship, st) < 0.5) Ship.recharge(tbl, ship, col);
     // Буры шахтёра: в трюме запас на сутки съёмов, со склада колонии.
-    for (const tr of new Set(Ship.miners(ship))) {
-      const dk = Ship.drillKey(tr), have = (ship.cargo || {})[dk] || 0;
-      const can = Math.min(Math.max(0, COL.DAY_TICKS - have), Math.floor((col.comp || {})[dk] || 0));
+    // только буры 1 уровня, на сутки всех съёмов (2026-12-25: старшие — только для редкой дорогой добычи, Ship.harvest drillPick)
+    if (Ship.miners(ship).length) {
+      const dk = Ship.drillKey(1), have = (ship.cargo || {})[dk] || 0;
+      const can = Math.min(Math.max(0, COL.DAY_TICKS * Ship.miners(ship).length - have), Math.floor((col.comp || {})[dk] || 0));
       if (can > 0) { col.comp[dk] -= can; ship.cargo = ship.cargo || {}; ship.cargo[dk] = have + can; }
     }
     return { pick: h ? pick : null, route: false };
@@ -1727,7 +1728,7 @@ const Npc = (() => {
       // свой космодром может начать сейчас — дешевле; сырья не хватает уже сутки, а он не начал — покупаем
       if (Colony.shipOrderQuote(col, name, 'rescue').ok && !(p.want && col.t - p.want.since >= COL.DAY_TICKS)) continue;
       const sh = { id: -1, design: name, star: S.star, planet: S.planet, landed: true, at: now, fuel: 1, cargo: {}, pax: p.role === 'rescue' ? 1 : 0, seeded: true, home: { star: col.star, planet: col.planet } };
-      if (Ship.hasMiner(sh)) for (const l of new Set(Ship.miners(sh))) sh.cargo[Ship.drillKey(l)] = COL.DAY_TICKS * Ship.miners(sh).filter(x => x === l).length;   // снабжение: буры на сутки съёмов всеми шахтёрами этого уровня
+      if (Ship.hasMiner(sh)) sh.cargo[Ship.drillKey(1)] = COL.DAY_TICKS * Ship.miners(sh).length;   // снабжение: буры 1 уровня на сутки всех съёмов (старшие — только для редкой добычи)
       if (p.role !== 'rescue' && !Routes.bringHome(tbl, sh, col, env, now)) { col.buyWhy = name + ': от станции не долетит'; continue; }
       const P = shipQuote(tbl, sh), price = P.price, wid = 'ship:' + col.star + ':' + name; if (price > cash) { col.buyWhy = name + ': нужно ' + price + ', свободно ' + Math.round(cash); continue; }
       // под нехватку сырья — только если по цене станции всё ещё выгоднее шахты и вернёт цену за срок службы

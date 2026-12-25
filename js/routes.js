@@ -576,14 +576,11 @@ const Routes = (() => {
     let upShort = false; try { upShort = Object.keys(((Colony.needs(col) || {}).byQ || {}).upkeep || {}).length > 0; } catch (e) { upShort = false; }
     const keepCrit = !pick.crit && !Colony.has(col, 'prod') && !col.ecoGoal && !upShort ? ROUTE.DRILL_KEEP_CRIT : 0;
     ship.cargo = ship.cargo || {};
-    // буры на съёмы рейса — лучшие со склада, уровнем не выше сильнейшего шахтёра: своего уровня нет — младше (Ship.drillFor,
-    // слово пользователя 2026-12-25: «шахтёр 3 уровня может использовать буры первого, если 3 и 2 нет»)
-    { const top = ms[0] || 0, have = d => ship.cargo[Ship.drillKey(d)] || 0;
-      let want = Math.ceil(trips * (per[top] || 0)) - [1, 2, 3].filter(d => d <= top).reduce((a, d) => a + have(d), 0);
-      for (let d = top; d >= 1 && want > 0; d--) {
-        const dk = Ship.drillKey(d), can = Math.min(want, Math.floor(((col.comp || {})[dk] || 0) - keepCrit));
-        if (can > 0) { col.comp[dk] -= can; ship.cargo[dk] = have(d) + can; want -= can; }
-      } }
+    // буры на съёмы рейса — только 1 уровня (слово пользователя 2026-12-25: «зачем держать буры 2–3 уровня, если на шахтёре 3 уровня
+    // можно добывать и первыми бурами»): старшие берутся в работу на месте, только если уже лежат в трюме и окупаются (Ship.harvest, drillPick)
+    { const top = ms[0] || 0, dk = Ship.drillKey(1), want = Math.ceil(trips * (per[top] || 0)) - (ship.cargo[dk] || 0);
+      const can = Math.min(Math.max(0, want), Math.floor(((col.comp || {})[dk] || 0) - keepCrit));
+      if (can > 0) { col.comp[dk] -= can; ship.cargo[dk] = (ship.cargo[dk] || 0) + can; } }
     // РЕЙС С ПРОВИЗИЕЙ — БЕЗ БУРОВ (2026-12-22): вахта голодна, а бур и водород нужны только на съём — круг идёт без съёма (lineLoop).
     if (pick.supply && ms.length && !hasDrill(ship)) return null;
     if (ms.length && !hasDrill(ship)) return 'нет буров для шахтёра (компонент «Оборудование» ' + ms[ms.length - 1] + ' ур.) — их делает производство';

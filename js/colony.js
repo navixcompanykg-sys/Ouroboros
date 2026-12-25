@@ -8131,8 +8131,18 @@ const Ship = (() => {
   // Уровень шахтёра задаёт число съёмов (SHIP_MINER_HEXES), уровень бура — долю съёма (SHIP_MINER_SHARE).
   function drillFor(ship, t) { const C = ship.cargo || {}; for (let d = t; d >= 1; d--) if ((C[drillKey(d)] || 0) >= 1) return d; return 0; }
   const hasDrill = ship => miners(ship).some(t => drillFor(ship, t) > 0);
-  // Доля гекса за один съём — для оценок рейсов: сильнейший шахтёр с лучшим буром в трюме (буров нет — бур 1 уровня).
-  const mineShare = ship => miners(ship).length ? Math.min(1, minerShare(drillFor(ship, miners(ship)[0]) || 1)) : 0;
+  // КАКИМ БУРОМ СНИМАТЬ ЭТОТ ГЕКС (слово пользователя 2026-12-25: «зачем держать буры 2–3 уровня, если на шахтёре 3 уровня можно добывать
+  // и первыми бурами; крутые буры имеет смысл делать только для дорогой добычи редких ресурсов»): по умолчанию — бур 1 уровня; старший
+  // (не выше шахтёра) — только если его улов минус цена бура (RESOURCE_VALUE − compValue) больше, чем у бура 1 уровня. Бура 1 уровня
+  // нет — старший, только если съём им окупает бур. Иначе 0 — не снимать.
+  function drillPick(ship, t, hex) {
+    const C = ship.cargo || {}, net = d => { const o = Colony.shipOutput(hex, minerShare(d)); let v = 0; for (const k in o) v += o[k] * (RESOURCE_VALUE[k] || 0); return v - (compValue('equip', d) || 0); };
+    let best = (C[drillKey(1)] || 0) >= 1 ? 1 : 0, bv = best ? net(1) : 0;
+    for (let d = 2; d <= t; d++) if ((C[drillKey(d)] || 0) >= 1) { const v = net(d); if (best ? v > bv : v > 0) { best = d; bv = v; } }
+    return best;
+  }
+  // Доля гекса за один съём — для оценок рейсов: обычная добыча идёт буром 1 уровня (drillPick), старший — только на редких гексах.
+  const mineShare = ship => miners(ship).length ? Math.min(1, minerShare(1)) : 0;
   // ЭНЕРГИЯ ЗА СЪЁМ — потребление шахтёра (PART_ENERGY_VALUE: 10 / 20 / 30) за один съём, из бака.
   // ДОПУЩЕНИЕ: пользователь сказал «стоит энергии шахтёрского оборудования», за какое время — не задано.
   const minerEnergy = t => partEnergy('miner', t);
@@ -8367,8 +8377,8 @@ const Ship = (() => {
     const all = miners(ship), from = minersUsed(ship, now, star, planet), C = ship.cargo = ship.cargo || {};
     let share = 0, n = 0, en = 0; const drills = {};
     for (let i = from; i < all.length; i++) {
-      // бур — лучший из трюма уровнем не выше шахтёра (drillFor); доля съёма — по буру, энергия — по шахтёру
-      const t = all[i], dt = drillFor(ship, t);
+      // бур — 1 уровня, старший только если окупается на этом гексе (drillPick); доля съёма — по буру, энергия — по шахтёру
+      const t = all[i], dt = drillPick(ship, t, hex);
       if (!dt) continue;
       drills[drillKey(dt)] = 1; share = minerShare(dt); en = minerEnergy(t); n = i - from + 1;
       break;
@@ -8843,7 +8853,7 @@ const Ship = (() => {
   }
 
   return { setDockProbe, anchorOf, pickUp, stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
-    advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
+    advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, drillPick, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, foundBare, ensureStartColony,
     value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps, genKeep };
