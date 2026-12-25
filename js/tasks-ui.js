@@ -38,8 +38,28 @@ const TasksUI = (() => {
       (!here && out.length ? '<div class="note">Чтобы сдать или взять груз, посадите сюда активный корабль.</div>' : '') +
       `<div class="note">Платит банк игры, можно частями. У одной колонии — одно задание за 30 минут, у других можно сразу. Все задания — кнопка «Задания» на <a href="${World.galaxyUrl()}">карте галактики</a>.</div></div>`;
   }
-  // Щелчок по кнопке блока: возвращает текст для сообщения
+  // ВСПЛЫВАЮЩИЕ ЦИФРЫ ЗАДАНИЯ (слово пользователя 2026-12-25: «когда сдаются ресурсы на задания, так же как и при покупке на бирже,
+  // нужно отображение списания ресурса и получения награды»): до и после действия сравниваем трюм, груз задания (bankBox) и кошелёк —
+  // что ушло и что пришло, карточкой GainPop (js/gain-pop.js), как у сделки.
+  const nm = k => { const r = (typeof RAW_ALL !== 'undefined' ? RAW_ALL : []).find(x => x.key === k); if (r) return r.name; if (k === 'food') return 'Пища';
+    return (/^[a-z]+[123]$/.test(k) && Colony.compName ? Colony.compName(k.slice(0, -1), +k.slice(-1)) : '') || k; };
+  const snap = ship => ({ cargo: Object.assign({}, ship.cargo || {}), box: ship.bankBox ? { k: ship.bankBox.k || ship.bankBox.key, n: ship.bankBox.n || 0 } : null, cash: World.crypto || 0 });
+  function popDiff(title, a, ship) {
+    if (typeof GainPop === 'undefined') return;
+    const b = snap(ship), rows = [], keys = new Set(Object.keys(a.cargo).concat(Object.keys(b.cargo)));
+    for (const k of keys) { const d = (b.cargo[k] || 0) - (a.cargo[k] || 0); if (Math.abs(d) >= 1) rows.push({ name: nm(k), was: a.cargo[k] || 0, d }); }
+    const bn = (b.box && b.box.n) || 0, an = (a.box && a.box.n) || 0, bk = (b.box || a.box || {}).k;
+    if (Math.abs(bn - an) >= 1) rows.push({ name: 'Груз задания' + (bk ? ': ' + nm(bk) : ''), was: an, d: bn - an });
+    if (Math.abs(b.cash - a.cash) >= 1) rows.push({ name: 'Крипта', was: a.cash, d: b.cash - a.cash });
+    if (rows.length) GainPop.show(title, rows); else GainPop.show(title, [], true);
+  }
+  // Щелчок по кнопке блока: возвращает текст для сообщения (и показывает карточку изменений)
   function click(b, tbl, ship, surf) {
+    const a = snap(ship), msg = click0(b, tbl, ship, surf);
+    popDiff(msg, a, ship);
+    return msg;
+  }
+  function click0(b, tbl, ship, surf) {
     const act = b.dataset.task, id = b.dataset.id; if (!ship.landed) return 'Корабль не на планете';
     const free = Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship));
     if (act === 'pick') { const w = purse.get(), n = station(ship.star, ship.planet) || id.startsWith('h|') ? Npc.stagePick(ship, id, free, purse, 0, 'player') : 0; return n ? 'Взято ' + n0(n) + ' шт., залог ' + n0(w - purse.get()) : 'Не вышло: нет места, денег на залог или колония сейчас не примет'; }

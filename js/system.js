@@ -2480,8 +2480,10 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const tip = $('tip'), n = npcShipAt(sx, sy);
     if (n) {
       hoverKey = null;
-      const d = n.v.ship.design || 'корабль', what = Npc.doing ? Npc.doing(n.v, Date.now()) : '';   // чем занят — Npc.doing
-      tip.innerHTML = `<b>${d}</b><div class="note">${n.v.kind === 'trader' ? 'Торговец NPC' : 'Корабль NPC'} · ${n.v.owner}</div><div>${what}</div>`;
+      // чем занят — Npc.doing, что дальше и через сколько — Npc.nextOf (слово пользователя 2026-12-25)
+      const now = Date.now(), d = n.v.ship.design || 'корабль', what = Npc.doing ? Npc.doing(n.v, now) : '', next = Npc.nextOf ? Npc.nextOf(n.v, now) : '';
+      const who = n.v.kind === 'own' ? 'Ваш корабль' : n.v.kind === 'trader' ? 'Торговец NPC · ' + n.v.owner : 'Корабль NPC · ' + n.v.owner;
+      tip.innerHTML = `<b>${d}</b><div class="note">${who}</div><div><b>Сейчас:</b> ${what}</div>` + (next ? `<div><b>Дальше:</b> ${next}</div>` : '');
       tip.hidden = false;
       tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
       tip.style.top = Math.min(sy + 16, cam.H - tip.offsetHeight - 8) + 'px';

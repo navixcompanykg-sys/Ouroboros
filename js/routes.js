@@ -2687,6 +2687,34 @@ const Routes = (() => {
     return 'возвращается с ' + r.dest.name + ' · через ' + left((r.until - now) / 1000) + (r.stop ? ' · рейс будет снят' : '');
   }
 
+  // ЧТО ДАЛЬШЕ И КОГДА (слово пользователя 2026-12-25: «при наведении на корабль… показывай, чем он сейчас занят, что планирует делать
+  // дальше и через какое время»): следующий шаг рейса по его фазе — только текст из состояния рейса, решений здесь нет.
+  // Время — до конца нынешней фазы (r.until / r.next); стоянка маршрута — оставшиеся съёмы ÷ шахтёров, в тактах.
+  function nextStep(ship, now) {
+    const r = ship.route; if (!r) return null;
+    const left = s => { s = Math.max(0, Math.round(s)); return s < 90 ? s + ' с' : s < 5400 ? Math.round(s / 60) + ' мин' : (s / 3600).toFixed(1).replace('.', ',') + ' ч'; };
+    const tUntil = x => x > now ? ' через ' + left((x - now) / 1000) : ' вот-вот';
+    if (r.target === 'line') {
+      const L = r.line, S = L.stops || [], cur = S[L.i], after = S[L.i + 1];
+      if (r.phase === 'l-idle') return 'новый круг к ' + (S[0] ? S[0].name : 'остановкам') + tUntil(r.next);
+      if (r.phase === 'l-stay') {
+        const M = Math.max(1, Ship.miners(ship).length), ticks = Math.max(0, Math.ceil(((cur ? cur.n : 0) - (r.stayed || 0)) / M));
+        return (after ? 'лететь к ' + after.name : 'возвращаться к колонии') + ' через ~' + left(ticks * TICK / 1000);
+      }
+      if (r.phase === 'l-home') return 'выгрузка у колонии, затем новый круг' + tUntil(r.until);
+      return 'копать на ' + (r.dest && r.dest.name) + (cur && cur.n ? ' (' + cur.n + ' съёмов)' : '') + tUntil(r.until);
+    }
+    if (r.target === 'need') {
+      if (r.phase === 'back') return 'выгрузка у колонии' + tUntil(r.until);
+      if (r.phase === 'wait') return 'копать на ' + (r.dest && r.dest.name) + ' в новом такте' + tUntil(r.next);
+      if (r.phase === 'idle') return 'новый путевой лист' + tUntil(r.next);
+      return 'копать на ' + (r.dest && r.dest.name) + tUntil(r.until);
+    }
+    if (r.phase === 'out') return 'копать на ' + r.dest.name + tUntil(r.until);
+    if (r.phase === 'mine') return 'домой, когда наполнится трюм или кончится пища (съёмов ' + r.mined + ' из ~' + r.plan.n + ')';
+    return 'выгрузка у колонии' + tUntil(r.until);
+  }
+
   // ---------- окружение браузера ----------
   // Поверхности не хранятся — пересоздаются из seed и кэшируются (как в heartbeat.js).
   const surfCache = {};
@@ -2742,6 +2770,6 @@ const Routes = (() => {
       + '</div>';
   }
 
-  return { exchNet, bringHome, planReach, ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, guard, legSec, tpSec, legFuel, setChargeProbe, hexYield, nextAt, where,
+  return { exchNet, bringHome, planReach, ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, nextStep, guard, legSec, tpSec, legFuel, setChargeProbe, hexYield, nextAt, where,
     startSupply, supRound, lineStart, linePay, lineMakePay, shipRenew, LINE };
 })();

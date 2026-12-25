@@ -198,13 +198,13 @@ const PlanetUI = (() => {
   function shipsHere(now) {
     const sid = ctxRef.gstar.id, pi = ctxRef.planet.index, out = [], T = Colony.tickAt(now);
     for (const s of World.fleet()) if (!s.dead && s.star === sid && s.planet === pi && (s.landed || s.mine || hvHere(s)))
-      out.push({ ship: s, own: true, owner: 'ваш', color: '#3fb950', landed: !!s.landed });
+      out.push({ ship: s, own: true, owner: 'ваш', color: '#3fb950', landed: !!s.landed, v: { ship: s, kind: 'own', owner: 'мой корабль' } });
     if (typeof Npc !== 'undefined' && Npc.shipsView) {
       let V = []; try { V = Npc.shipsView(now); } catch (e) { V = []; }
       for (const v of V) {
         const a = v.at || {};
         if (v.kind === 'own' || a.fly || a.star !== sid || a.planet !== pi) continue;
-        out.push({ ship: v.ship, own: false, owner: v.owner, color: (Npc.shipColor && Npc.shipColor(v)) || '#f0883e', landed: !!a.landed });
+        out.push({ ship: v.ship, own: false, owner: v.owner, color: (Npc.shipColor && Npc.shipColor(v)) || '#f0883e', landed: !!a.landed, v });
       }
     }
     const last = new Map();   // гекс → запись последнего снявшего
@@ -213,6 +213,12 @@ const PlanetUI = (() => {
     for (const [k, o] of last) { const [q, r] = k.split(',').map(Number); o.E.hex = { q, r }; }
     for (const E of out) if (E.ship.mine && !E.hex) E.wait = true;
     return out;
+  }
+  // «Сейчас: … / Дальше: …» для подсказок кораблей (список и подпись на шаре)
+  function shipPlan(v) {
+    if (!v || typeof Npc === 'undefined' || !Npc.doing) return '';
+    const now = Date.now(), a = Npc.doing(v, now), b = Npc.nextOf ? Npc.nextOf(v, now, tbl) : '';
+    return 'Сейчас: ' + a + (b ? '\nДальше: ' + b : '');
   }
   function panelShips() {
     const here = shipsHere(Date.now());
@@ -233,8 +239,10 @@ const PlanetUI = (() => {
         '<span class="gg">' + (E.own ? gauge(cargo, '#8fb4ff', 'трюм') : '') + gauge(fuel, '#ffd48a', 'энергия') +
         (E.own && s.fleet ? '<span class="fl">#' + s.fleet + '</span>' : '') + '</span>';
       // чужой — открывается тот же экран корабля в режиме просмотра (ship.html?view=1): сборка и характеристики, трюм скрыт
-      return E.own ? '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '">' + inner + '</button>'
-        : '<button class="bl shp foreign" data-shipview="' + s.id + '" title="Чужой корабль — посмотреть сборку (трюм скрыт)">' + inner + '</button>';
+      // подсказка — чем занят сейчас и что дальше, через сколько (Npc.doing / Npc.nextOf, слово пользователя 2026-12-25)
+      const tip = esc(shipPlan(E.v) + (E.own ? '' : '\nЩелчок — посмотреть сборку (трюм скрыт)'));
+      return E.own ? '<button class="bl shp' + (s.id === act ? ' on' : '') + '" data-shipto="' + s.id + '" title="' + tip + '">' + inner + '</button>'
+        : '<button class="bl shp foreign" data-shipview="' + s.id + '" title="' + tip + '">' + inner + '</button>';
     }).join('');
   }
   const gauge = (v, color, title) => '<span title="' + title + '"><i style="width:' +
@@ -1264,7 +1272,7 @@ const PlanetUI = (() => {
     if (!ctxRef.surf.station) for (const E of shipsHere(now)) if (E.hex) {
       busy.add(E.hex.q + ',' + E.hex.r);
       out.push({ q: E.hex.q, r: E.hex.r, kind: 'ship', model: 'ship', color: E.color, sid: E.ship.id,   // sid — сцену съёма активного рисует planet.js
-        label: shipName(E.ship) + ' — ' + (E.own ? 'ваш' : E.owner) + (E.ship.mine && E.ship.mine.q === E.hex.q && E.ship.mine.r === E.hex.r ? ' · стоит на добыче' : ' · добыча') });
+        label: shipName(E.ship) + ' — ' + (E.own ? 'ваш' : E.owner) + ' · ' + shipPlan(E.v).replace(/\n/g, ' · ') });   // чем занят и что дальше
     }
     // Снятые в этом такте гексы — любым кораблём — затемнены на глобусе (planet.js → Globe opts.dim), значок не нужен.
     // На палубах станции затемнения нет — там значок остаётся.
