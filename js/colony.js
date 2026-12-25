@@ -36,8 +36,11 @@ const COL = {
   // первого уровня, а уровень буров и шахтёра будет определять, сколько таких гексов можно снять за раз
   // разных»): каждый шахтёр берёт 100 % гекса, а уровень — сколько РАЗНЫХ гексов он снимает за такт
   // (SHIP_MINER_HEXES: 1 / 2 / 3 — ДОПУЩЕНИЕ по слову «сколько гексов»). Каждый гекс — 1 бур уровня шахтёра.
-  SHIP_MINER_SHARE: [0.4, 0.4, 0.4],   // съём шахтёра — 40 % гекса на любом уровне (слово пользователя 2026-12-17)
-  SHIP_MINER_HEXES: [1, 2, 3],
+  // съём — по уровню БУРА, которым снято (бур уровнем не выше шахтёра, drillFor): 40 / 60 / 80 % гекса (слово пользователя
+  // 2026-12-25: «увеличим эффективность добычи до 40/60/80»)
+  SHIP_MINER_SHARE: [0.4, 0.6, 0.8],
+  // разных гексов за такт по уровню ШАХТЁРА: 1 / 3 / 8 (слово пользователя 2026-12-25: «количество съёмов 1 — 1, 2 — 3, 3 — 8»)
+  SHIP_MINER_HEXES: [1, 3, 8],
   // ВАХТОВАЯ ШАХТА (решение пользователя 2026-12-07): «производительность 50 процентов, там всего один
   // житель, шахта эксплуатируется без куполов, ферм и генератора, потребляет энергоноситель и
   // стандартное содержание, питание идёт любым ресурсом… её придётся постоянно снабжать»; «шахта
@@ -8120,10 +8123,16 @@ const Ship = (() => {
   const miners = ship => { const d = shipDesign(ship); let v = minersMemo.get(d);
     if (!v) minersMemo.set(d, v = designPlaced(d).filter(m => m.key === 'miner').map(m => m.tier).sort((a, b) => b - a).flatMap(t => Array(COL.SHIP_MINER_HEXES[t - 1] || 1).fill(t)));
     return v; };
+  // доля съёма — по уровню БУРА, которым снято (40 / 50 / 60 %)
   const minerShare = t => COL.SHIP_MINER_SHARE[t - 1] || COL.SHIP_MINER_SHARE[0];
-  // Доля гекса за один съём (с 2026-12-07 — 100 % у любого шахтёра) — для оценок рейсов.
-  const mineShare = ship => miners(ship).length ? Math.min(1, minerShare(miners(ship)[0])) : 0;
   const drillKey = t => 'equip' + t;
+  // БУР ДЛЯ ШАХТЁРА УРОВНЯ t (слово пользователя 2026-12-25: «шахтёр 3 уровня может использовать буры первого, если 3 и 2 нет, так что
+  // съёмов может быть больше, а эффективность съёма — старой»): лучший бур уровня ≤ t, что есть в трюме; 0 — нет ни одного.
+  // Уровень шахтёра задаёт число съёмов (SHIP_MINER_HEXES), уровень бура — долю съёма (SHIP_MINER_SHARE).
+  function drillFor(ship, t) { const C = ship.cargo || {}; for (let d = t; d >= 1; d--) if ((C[drillKey(d)] || 0) >= 1) return d; return 0; }
+  const hasDrill = ship => miners(ship).some(t => drillFor(ship, t) > 0);
+  // Доля гекса за один съём — для оценок рейсов: сильнейший шахтёр с лучшим буром в трюме (буров нет — бур 1 уровня).
+  const mineShare = ship => miners(ship).length ? Math.min(1, minerShare(drillFor(ship, miners(ship)[0]) || 1)) : 0;
   // ЭНЕРГИЯ ЗА СЪЁМ — потребление шахтёра (PART_ENERGY_VALUE: 10 / 20 / 30) за один съём, из бака.
   // ДОПУЩЕНИЕ: пользователь сказал «стоит энергии шахтёрского оборудования», за какое время — не задано.
   const minerEnergy = t => partEnergy('miner', t);
@@ -8198,7 +8207,7 @@ const Ship = (() => {
       const from = Math.max(t0, lastH ? lastH.t : -1);
       let n = Math.max(0, t1 - from);
       const per = Object.values(Colony.shipOutput(h)).reduce((a, v) => a + v, 0);
-      const byFuel = miners(ship).reduce((a, t) => a + Math.floor(((ship.cargo || {})[drillKey(t)] || 0)), 0);   // буров на столько съёмов
+      const byFuel = [1, 2, 3].filter(d => d <= (miners(ship)[0] || 0)).reduce((a, d) => a + Math.floor(((ship.cargo || {})[drillKey(d)] || 0)), 0);   // буров на столько съёмов (любые не выше сильнейшего шахтёра)
       const byCargo = per > 0 ? Math.ceil(cargoFree(tbl, ship, st) / per) : 0;
       if (n > foodTicks) { n = Math.max(0, foodTicks); stop = 'пища'; }
       if (n > byFuel) { n = byFuel; stop = 'буры'; }
@@ -8230,7 +8239,7 @@ const Ship = (() => {
       }
     }
     const full = cargoFree(tbl, ship, st) <= 0, low = lifeShare(tbl, ship, st) <= COL.ALERT_LIFE;
-    if (full || ship.food <= 0 || !miners(ship).some(t => ((ship.cargo || {})[drillKey(t)] || 0) >= 1)) ship.mine = null;
+    if (full || ship.food <= 0 || !hasDrill(ship)) ship.mine = null;
     return { st, ticks, full, low, justLow: low && !wasLow, auto, got, stop, madeFuel, died, noPower: !!ship.noPower && !ship.dead, sos: sosOf(ship), sosNew };
   }
 
@@ -8358,9 +8367,10 @@ const Ship = (() => {
     const all = miners(ship), from = minersUsed(ship, now, star, planet), C = ship.cargo = ship.cargo || {};
     let share = 0, n = 0, en = 0; const drills = {};
     for (let i = from; i < all.length; i++) {
-      const t = all[i], dk = drillKey(t);
-      if ((C[dk] || 0) < 1) continue;
-      drills[dk] = 1; share = minerShare(t); en = minerEnergy(t); n = i - from + 1;
+      // бур — лучший из трюма уровнем не выше шахтёра (drillFor); доля съёма — по буру, энергия — по шахтёру
+      const t = all[i], dt = drillFor(ship, t);
+      if (!dt) continue;
+      drills[drillKey(dt)] = 1; share = minerShare(dt); en = minerEnergy(t); n = i - from + 1;
       break;
     }
     if (!n) return { err: 'нет буров для шахтёра (компонент «Оборудование» уровня шахтёра в трюме)' };
@@ -8833,7 +8843,7 @@ const Ship = (() => {
   }
 
   return { setDockProbe, anchorOf, pickUp, stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
-    advance, harvest, harvestReady, harvestWait, quickLeft, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
+    advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, foundBare, ensureStartColony,
     value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps, genKeep };
