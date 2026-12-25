@@ -2194,7 +2194,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // Где корабль NPC в мире системы в момент t (simT): { w — точка, h — курс, L — размер рисунка } или null (не в этой системе).
   // Одна функция на рисунок и на погоню за кораблём (npcTrack).
   function npcPosAt(v, tt) {
-    const here = sys.gstar.id, a = v.at; let w = null, h = 0, L = 7;
+    const here = sys.gstar.id, a0 = v.at; let w = null, h = 0, L = 7;
+    // доля пути — по часам кадра, не из снимка раз в секунду (Npc.flyK): иначе корабль стоял секунду и прыгал
+    const a = a0.fly && Npc.flyK ? Object.assign({}, a0, { k: Npc.flyK(a0, Date.now() + (tt - simT) * 1000) }) : a0;
     const bodyAt = pl => { const b = pl != null ? sysBody(sys, pl) : null; return b ? planetPos(b, tt) : { x: 0, y: 0 }; };
     if (a.fly) {
       const f = a.from, t = a.to;

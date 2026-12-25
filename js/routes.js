@@ -166,7 +166,7 @@ const Routes = (() => {
     if (ph && r.leg && r.until > now) {
       const to = ph === 'home' ? r.home : r.dest;
       if (to) return { fly: true, from: { star: r.leg.star, planet: r.leg.planet }, to: { star: to.star, planet: to.planet },
-        k: Math.max(0, Math.min(1, (now - r.leg.t0) / Math.max(1, r.until - r.leg.t0))) };
+        k: Math.max(0, Math.min(1, (now - r.leg.t0) / Math.max(1, r.until - r.leg.t0))), t0: r.leg.t0, t1: r.until };   // t0/t1 — для плавного рисунка (Npc.flyK)
     }
     // ДОЛЕТЕЛ, НО ПРИЛЁТ ЕЩЁ НЕ ЗАСЧИТАН (такт колонии — раз в 10 минут): в полёте у корабля нет тела (ship.planet = null), и карта
     // рисовала его в центре системы, у звезды (найдено 2026-12-19: «корабли NPC летают куда-то вообще»). До такта — у цели рейса.

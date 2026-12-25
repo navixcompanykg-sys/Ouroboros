@@ -3439,11 +3439,16 @@ const Npc = (() => {
   }
   // ВСЕ КОРАБЛИ NPC ДЛЯ КАРТ (2026-12-13): флоты колоний (где они — Routes.where) и оба корабля каждого торговца (где — его
   // работа: летит — откуда, куда, доля пути по времени; иначе — звезда и тело). Только читает.
+  // ДОЛЯ ПУТИ СЕЙЧАС (слово пользователя 2026-12-25: «другой корабль я вижу летящим рывками; клиент должен принимать пакеты, может, и
+  // рывками, но построение других объектов должно быть плавным»): снимок shipsView карты берут раз в секунду, а положение в перелёте
+  // считают каждый кадр по времени вылета и прилёта (t0/t1); нет времени — доля из снимка.
+  const flyK = (a, now) => a && a.t1 > a.t0 ? Math.max(0, Math.min(1, (now - a.t0) / (a.t1 - a.t0))) : (a && a.k) || 0;
   function shipsView(now) {
     const out = [], gs = World.galaxy().stars;
     const pos = (ship, job) => {
       if (job && job.kind === 'fly' && job.from && job.t0 != null && job.until > now)
-        return { fly: true, from: job.from, to: { star: job.to.star, planet: job.to.planet }, k: Math.max(0, Math.min(1, (now - job.t0) / Math.max(1, job.until - job.t0))) };
+        // t0/t1 — время вылета и прилёта (мс): снимок берут раз в секунду, а долю пути карта пересчитывает каждый кадр (Npc.flyK)
+        return { fly: true, from: job.from, to: { star: job.to.star, planet: job.to.planet }, k: Math.max(0, Math.min(1, (now - job.t0) / Math.max(1, job.until - job.t0))), t0: job.t0, t1: job.until };
       return { star: ship.star, planet: ship.planet, landed: !!ship.landed };
     };
     for (const e of World.npcList()) {
@@ -3675,5 +3680,5 @@ const Npc = (() => {
   }
 
   if (Colony.setBankProbe) Colony.setBankProbe({ mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake, makeUnit, makeQty, makeBuy });   // сразу: экраны читают цены до первого пульса
-  return { fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, allShips, sosList, keyOf, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  return { fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, flyK, allShips, sosList, keyOf, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();

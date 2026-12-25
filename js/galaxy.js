@@ -416,6 +416,8 @@
     // точки на экране: стоящий — со сдвигом от звезды (не закрывать её), летящий — на линии пути
     const pts = [], sosPts = [];
     for (const v of npcGView) {
+      // в перелёте — по часам кадра (Npc.flyK), снимок берётся раз в секунду: иначе точка стояла и прыгала
+      if (v.at.fly && Npc.flyK && S[v.at.from.star] && S[v.at.to.star]) { const k = Npc.flyK(v.at, now), A = S[v.at.from.star], B = S[v.at.to.star]; v.kx = A.x + (B.x - A.x) * k; v.ky = A.y + (B.y - A.y) * k; }
       if (v.kx == null) continue;
       if (v.sos) { const p = cam.toScreen(v.kx * K, v.ky * K); p.x += 7; p.y += 7; sosPts.push({ x: p.x, y: p.y, v }); continue; }   // SOS — отдельной меткой
       const a = v.at, flying = a.fly && a.from.star !== a.to.star;
