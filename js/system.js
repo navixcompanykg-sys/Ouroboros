@@ -2454,6 +2454,21 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // в пределах HOVER_KEEP px от места, где она появилась. Сдвинул дальше — ищем заново.
   const HOVER_KEEP = 10;
   let hoverKey = null, hoverAnchor = null;
+  // ТАЙМЕР ДОБЫЧИ В ПОДСКАЗКЕ ПЛАНЕТЫ (слово пользователя 2026-12-25: «при наведении на планету показывай, сколько ещё там таймер
+  // добычи — через сколько на ней повторно можно добывать»): съёмы активного корабля на этом теле в этом такте (Ship.quickLeft —
+  // тот же счёт, что «Быстрая добыча» над шаром) и через сколько они вернутся. Строка обновляется раз в секунду, пока подсказка открыта.
+  const mmss = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  function mineTimer(p) {
+    const el = document.getElementById('tip-mine'); if (!el || !p) return;
+    const ship = World.active(), canDig = p.sector || (PLANET_TYPES[p.type] || {}).landable || (PLANET_TYPES[p.type] || {}).lowOrbit;
+    if (!ship || !canDig || !Ship.hasMiner(ship)) { el.textContent = ''; return; }
+    if (Colony.mineForeign(Colony.shipOwner(ship), sys.gstar.id, p.index)) { el.textContent = 'Добыча недоступна: планета занята'; return; }
+    const Q = Ship.quickLeft(ship, Date.now(), sys.gstar.id, p.index);
+    el.textContent = Q.left >= Q.of ? 'Быстрая добыча: доступно ' + Q.of + ' из ' + Q.of
+      : Q.left > 0 ? 'Быстрая добыча: осталось ' + Q.left + ' из ' + Q.of + ' · полностью через ' + mmss(Q.sec)
+      : 'Добыча здесь снова через ' + mmss(Q.sec) + ' (все ' + Q.of + ' съёмов в этом такте сделаны)';
+  }
+  setInterval(() => { if (!$('tip').hidden && hoverKey) mineTimer(hoverKey); }, 1000);
   function hoverPlanet(sx, sy) {
     const tip = $('tip');
     if (!tip.hidden && hoverAnchor && Math.hypot(sx - hoverAnchor.x, sy - hoverAnchor.y) <= HOVER_KEEP) return;
@@ -2476,10 +2491,12 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (!p) { tip.hidden = true; hoverKey = null; return false; }
     if (hoverKey !== p) {
       hoverKey = p;
-      tip.innerHTML = p.sector
+      tip.innerHTML = (p.sector
         ? `<b>${p.name}</b><div class="note">${FIELD_NAMES[p.origin]} · добыча без посадки, улов случайный</div>` + sectorRows(p)
-        : `<b>${p.name}</b><div class="note">${p.kindName || PLANET_TYPES[p.type].name} · сырьё — сумма по гексам, столько же за такт со всех</div>` + totalsRows(p);
+        : `<b>${p.name}</b><div class="note">${p.kindName || PLANET_TYPES[p.type].name} · сырьё — сумма по гексам, столько же за такт со всех</div>` + totalsRows(p))
+        + '<div class="note" id="tip-mine"></div>';
     }
+    mineTimer(p);
     tip.hidden = false;
     tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
     tip.style.top = Math.min(sy + 16, cam.H - tip.offsetHeight - 8) + 'px';
