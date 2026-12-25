@@ -374,6 +374,7 @@
   function startTakeoff() {
     if (ship.state !== 'landed') return;
     if (sosBlock()) return;
+    { const R = World.active().refit; if (R) { if (!Colony.refitStep(World.active(), Date.now())) { say('Идёт перестройка корабля — взлёт через ' + Math.ceil((R.until - Date.now()) / 60000) + ' мин'); return; } World.save(); } }   // перестройка — корабль стоит
     const T = takeoffOf(ship.planet), cost = T.thrust * ship.accel;
     if (cost > 0 && isFinite(ship.fuelMax) && ship.fuel < cost) {
       const sh = World.active(), r = Ship.topUp(sh, 'sys');           // попробовать долить из трюма

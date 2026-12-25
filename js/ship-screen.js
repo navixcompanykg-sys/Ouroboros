@@ -43,11 +43,19 @@
   // ---------- палубы корабля ----------
   const deckAt = (d, r, c) => d.decks.find(x => x[0] === r && x[1] === c);
   // Своя сборка корабля: все правки идут в ship.mods, дизайн не трогается.
+  // ПЕРЕСТРОЙКА — ЧЕРЕЗ ЧЕРНОВИК (слово пользователя 2026-12-25: «перестройка корабля стоит ресурсов… сначала игроку нужно показать,
+  // сколько это ему будет стоить»): правка палуб пишется в ship.refitDraft, настоящая сборка (ship.mods) меняется только кнопкой
+  // «Перестроить» (Colony.refitStart) и по готовности (refitStep). Схема и палуба показывают черновик, характеристики — нынешний корабль.
   const ownDeck = (r, c) => {
     if (RO) return ((deckAt(shipDesign(ship), r, c) || [])[2] || []).slice();   // чужой — только читаем, ship.mods не заводим
-    const m = shipOwnMods(ship), k = r + ',' + c;
+    const m = ship.refitDraft || shipOwnMods(ship), k = r + ',' + c;
     if (!Array.isArray(m[k])) m[k] = [];
     return m[k];
+  };
+  // палуба для правки: черновик заводится при первой правке — копия нынешней сборки
+  const editDeck = (r, c) => {
+    if (!ship.refitDraft) { const M = shipOwnMods(ship), D = {}; for (const k in M) D[k] = (M[k] || []).slice(); ship.refitDraft = D; }
+    return ownDeck(r, c);
   };
   const saveShip = () => { World.save(); dispatchEvent(new Event('ouro:hull')); };
   // Сколько слотов палубы занято — правило ТЗ §7.0 то же, что в конструкторе.
@@ -158,8 +166,8 @@
     let html = `<div class="ph">Палуба ${r + 1}·${c + 1} — ${esc(SECTOR_NAMES[sec])} · слотов ${u.used} из ${u.cap}</div>` +
       `<div class="durline"><span>Прочность палубы</span><b>${n0(dur)}</b>` +
       (hits ? `<i>держит ${hits} попад. кинетического орудия ${deckTier(mods)} ур.</i>` : '') + '</div>';
-    if (RO) {                                     // чужой корабль: модули списком, без правки
-      el.innerHTML = html + (live.length ? live.map((x, i) => `<div class="slot"><span>${i + 1}</span><div class="lock">${esc(SHIP_PART[modKey(x)].name)}` +
+    if (RO || ship.refit) {                       // чужой корабль или идёт перестройка: модули списком, без правки
+      el.innerHTML = html + (RO ? '' : refitHtml()) + (live.length ? live.map((x, i) => `<div class="slot"><span>${i + 1}</span><div class="lock">${esc(SHIP_PART[modKey(x)].name)}` +
         ` · ${modTier(x)} ур. · ${partSlotSize(modTier(x))} слот${partSlotSize(modTier(x)) > 1 ? 'а' : ''} · ${partMass(modKey(x), modTier(x))} т</div></div>`).join('')
         : '<div class="note">Палуба пуста.</div>');
       return;
@@ -191,17 +199,40 @@
     html += '<div class="note">Форма корабля закреплена: палубы не добавляются и не снимаются. ' +
       'Модуль 1 / 2 / 3 уровня занимает 1 / 2 / 4 слота, поэтому на обычную палубу входит один модуль 3 уровня. ' +
       'Правка меняет ЭТОТ корабль, а не чертёж в конструкторе.</div>';
-    el.innerHTML = html;
-    const put = (i, key, t) => { mods[i] = modId(key, t); saveShip(); render(); };
+    el.innerHTML = html + refitHtml();
+    // правка — в черновик (editDeck): индексы те же, черновик — копия палубы
+    const put = (i, key, t) => { editDeck(r, c)[i] = modId(key, t); World.save(); render(); };
     el.querySelectorAll('select[data-f="key"]').forEach(s => s.onchange = () =>
       put(+s.dataset.i, s.value, modTier(live[+s.dataset.i])));
     el.querySelectorAll('select[data-f="tier"]').forEach(s => s.onchange = () =>
       put(+s.dataset.i, modKey(live[+s.dataset.i]), +s.value));
     el.querySelectorAll('button.x').forEach(b => b.onclick = () => {
-      mods.splice(+b.dataset.i, 1); saveShip(); render();
+      editDeck(r, c).splice(+b.dataset.i, 1); World.save(); render();
     });
     const add = el.querySelector('select[data-f="add"]');
-    if (add) add.onchange = () => { if (add.value) { mods.push(modId(add.value, 1)); saveShip(); render(); } };
+    if (add) add.onchange = () => { if (add.value) { editDeck(r, c).push(modId(add.value, 1)); World.save(); render(); } };
+  }
+  // СМЕТА ПЕРЕСТРОЙКИ (Colony.refitQuote): что снять и поставить, что вернётся в трюм, что и почём нужно, сколько времени, где можно
+  const compList = bag => Object.keys(bag).map(k => esc(Colony.compName(k.slice(0, -1), +k.slice(-1)) || k) + ' ' + n0(bag[k])).join(', ') || '—';
+  const modList = L => { const n = {}; for (const x of L) n[x] = (n[x] || 0) + 1; return Object.keys(n).map(x => esc((SHIP_PART[modKey(x)] || {}).name || x) + ' ' + modTier(x) + ' ур.' + (n[x] > 1 ? ' × ' + n[x] : '')).join(', ') || '—'; };
+  const refitCol = () => col || npcHere();
+  function refitHtml() {
+    if (ship.refit) {
+      if (Colony.refitStep(ship, Date.now())) { World.save(); return '<div class="note">Перестройка закончена — новая сборка на месте.</div>'; }
+      return '<div class="ph">Перестройка идёт</div><div class="note">Готово через ' + fmtT((ship.refit.until - Date.now()) / 1000) + '. До конца корабль стоит на верфи.</div>';
+    }
+    if (!ship.refitDraft) return '';
+    const st = Ship.stats(tbl, ship), q = Colony.refitQuote(ship, refitCol(), ship.refitDraft, Ship.cargoFree(tbl, ship, st));
+    if (!q.add.length && !q.del.length) return '<div class="note">Черновик совпадает с кораблём — перестраивать нечего.</div><div class="row"><button data-act="refitcancel">Отменить черновик</button></div>';
+    return '<div class="ph">Смета перестройки</div><div class="kv">' +
+      '<div><span>Снять</span><b>' + modList(q.del) + '</b></div>' +
+      '<div><span>Поставить</span><b>' + modList(q.add) + '</b></div>' +
+      '<div><span>Вернётся в трюм</span><b>' + compList(q.back) + '</b></div>' +
+      '<div><span>Нужно компонентов</span><b>' + compList(q.cost) + '</b></div>' +
+      '<div><span>Цена</span><b>' + (q.own ? 'своя колония — компоненты с её склада, работа даром' : q.price > 0 ? n0(q.price) + ' крипты (компоненты колонии + 20 % за работу)' : '—') + '</b></div>' +
+      '<div><span>Время</span><b>' + (q.ticks ? fmtT(q.ticks * COL.TICK_MS / 1000) : 'сразу') + '</b></div></div>' +
+      (q.err ? '<div class="note bad">Нельзя: ' + esc(q.err) + '.</div>' : '') +
+      '<div class="row"><button data-act="refit" class="primary" ' + (q.ok ? '' : 'disabled') + '>Перестроить</button><button data-act="refitcancel">Отменить черновик</button></div>';
   }
 
   // ---------- имя, класс, флот ----------
@@ -503,6 +534,15 @@
     if (act === 'takeoff') { location.href = World.systemUrl(ship.star) + '&takeoff=1'; return; }
     if (act === 'routes') { location.href = World.planetUrl(ship.star, ship.planet) + '&sect=route'; return; }
     if (act === 'unloadall') { Ship.unload(ship, col); return save(); }
+    if (act === 'refitcancel') { ship.refitDraft = null; note('Черновик перестройки отменён.'); saveShip(); return render(); }
+    if (act === 'refit') {                       // перестройка по смете (Colony.refitStart); деньги — общий кошелёк игрока
+      const C = refitCol(), st = Ship.stats(tbl, ship), W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
+      const r = Colony.refitStart(ship, C, ship.refitDraft, Ship.cargoFree(tbl, ship, st), W, Date.now());
+      if (!r.ok) { note('Перестройка не начата: ' + r.err); return render(); }
+      ship.refitDraft = null;
+      note('Перестройка начата' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + (r.ticks ? ' · готово через ' + fmtT(r.ticks * COL.TICK_MS / 1000) : ''));
+      saveShip(); return render();
+    }
     if (act === 'refuel') { Ship.refuel(ship, col); return save(); }
     if (act === 'recharge') { Ship.recharge(tbl, ship, col); return save(); }
     if (act === 'paxdown') { const r = Colony.landPax(col, ship); if (r.err) note(r.err); return save(); }

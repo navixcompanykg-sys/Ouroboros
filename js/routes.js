@@ -697,6 +697,7 @@ const Routes = (() => {
   // pick — строка сканера (полёт туда, куда выбрал игрок) или null — «лучшая, сама выбирает»:
   // тогда после каждого рейса колония сканирует заново и может сменить цель.
   function start(tbl, ship, col, target, pick, now, env) {
+    if (ship.refit && !Colony.refitStep(ship, now)) return 'идёт перестройка корабля';   // корабль стоит на верфи
     const hauls = target === 'need' && shipRole(ship) === 'hauler';   // грузовой: шахтёра нет, его дело — биржа
     if (!hauls && !Ship.hasMiner(ship)) return 'нет модуля «Шахтёр»';
     if (!(fly(ship).accel > 0)) return 'у корабля нет двигателей';
@@ -1565,6 +1566,7 @@ const Routes = (() => {
   }
   // Создать маршрут. stops: [{ star, planet, name, keys: [...], n }]. Ручной и автоматический — один.
   function lineStart(tbl, ship, col, stops, now, env) {
+    if (ship.refit && !Colony.refitStep(ship, now)) return 'идёт перестройка корабля';   // корабль стоит на верфи
     if (!(fly(ship).accel > 0)) return 'у корабля нет двигателей';
     if (!(ship.landed && ship.star === col.star && ship.planet === col.planet)) return 'корабль должен стоять у колонии';
     if (!stops || !stops.length) return 'нет остановок';

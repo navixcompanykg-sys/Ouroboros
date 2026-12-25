@@ -4507,6 +4507,47 @@ const Colony = (() => {
     note(col, 'Космодром принял заказ: ' + name + ' для ' + owner);
     return q;
   }
+  // ПЕРЕСТРОЙКА КОРАБЛЯ (слово пользователя 2026-12-25: «перестройка корабля стоит ресурсов: старый модуль должен разобраться
+  // (ресурсы в трюм), а новый — быть произведён на производствах (верфи) согласно тарифу»; «сначала игроку нужно показать, сколько
+  // это ему будет стоить»; выбор: в трюм — все компоненты снятого модуля, ставит — колония с космодромом, перестройка занимает время).
+  // Снятое и поставленное — разность наборов модулей (перестановка модуля между палубами — не перестройка). Компоненты нового —
+  // со склада колонии: своя — сверх брони (compFree), работа даром; чужая NPC — сверх её брони (compKeep), цена — ценность
+  // компонентов × (1 + YARD_K), как заказ корабля. Время — час на каждые четыре новых модуля (то же правило, что shipBuildTicks).
+  function modBag(mods) { const n = {}; for (const k in mods || {}) for (const x of mods[k] || []) if (SHIP_PART[modKey(x)]) n[x] = (n[x] || 0) + 1; return n; }
+  function modComps(list) { const out = {}; for (const x of list) { const c = partComp(modKey(x)), t = modTier(x); for (const k in c) if (c[k]) add(out, k + t, c[k]); } return out; }
+  function refitQuote(ship, col, draft, room) {
+    const A = modBag(shipOwnMods(ship)), B = modBag(draft), addL = [], delL = [];
+    for (const x in B) for (let i = A[x] || 0; i < B[x]; i++) addL.push(x);
+    for (const x in A) for (let i = B[x] || 0; i < A[x]; i++) delL.push(x);
+    const cost = modComps(addL), back = modComps(delL), backVol = Object.keys(back).reduce((a, k) => a + back[k] * volOf(k), 0);
+    const out = { add: addL, del: delL, cost, back, backVol, ticks: addL.length ? COL.BUILD_TICKS * Math.ceil(addL.length / 4) : 0,
+      value: valueOfComps(cost), backValue: valueOfComps(back), price: 0 };
+    if (!addL.length && !delL.length) return Object.assign(out, { err: 'изменений нет' });
+    if (ship.refit) return Object.assign(out, { err: 'перестройка уже идёт' });
+    if (!col) return Object.assign(out, { err: 'нужно сесть у колонии с космодромом' });
+    if (!live(col).some(b => b.kind === 'port')) return Object.assign(out, { err: 'у этой колонии нет космодрома' });
+    const own = !col.npc && !col.station; out.own = own; out.price = own ? 0 : Math.ceil(out.value * (1 + YARD_K));
+    const short = Object.keys(cost).filter(k => (own ? compFree(col, k) : ((col.comp || {})[k] || 0) - compKeep(col, k)) < cost[k]);
+    if (short.length) return Object.assign(out, { err: 'на складе колонии не хватает: ' + short.map(k => compName(k.slice(0, -1), +k.slice(-1)) || k).join(', '), short });
+    if (room != null && backVol > room) return Object.assign(out, { err: 'разобранное не влезет в трюм: нужно ' + Math.ceil(backVol) + ', свободно ' + Math.floor(room) });
+    return Object.assign(out, { ok: true });
+  }
+  function refitStart(ship, col, draft, room, purse, now) {
+    const q = refitQuote(ship, col, draft, room); if (!q.ok) return q;
+    if (q.price > 0) { const w = purse.get(); if (w < q.price) return Object.assign(q, { ok: false, err: 'не хватает денег: нужно ' + q.price }); purse.set(w - q.price); col.crypto = (col.crypto || 0) + q.price; }
+    for (const k in q.cost) col.comp[k] -= q.cost[k];
+    const C = ship.cargo = ship.cargo || {}; for (const k in q.back) add(C, k, q.back[k]);   // снятое разобрано — компоненты в трюм
+    const mods = {}; for (const k in draft) mods[k] = (draft[k] || []).slice();
+    ship.refit = { mods, until: now + q.ticks * COL.TICK_MS, star: col.star, planet: col.planet };
+    if (!q.add.length) refitStep(ship, now);   // только снять — сразу
+    note(col, 'Перестройка корабля ' + (ship.name || ship.design) + ': ' + q.add.length + ' модулей поставить, ' + q.del.length + ' снять');
+    return q;
+  }
+  // Перестройка дошла — новая сборка встаёт (зовётся из Ship.advance и экрана корабля)
+  function refitStep(ship, now) {
+    if (!ship || !ship.refit || !(now >= ship.refit.until)) return false;
+    ship.mods = ship.refit.mods; delete ship.refit; return true;
+  }
   // Какой корабль собрать под цель плана флота — одно правило для космодрома колонии, станции и заказа торговца на чужой верфи.
   // Реактор станции (st_reactor) — тот же реактор: станция заряжает аккумуляторный шаттл, как колония (2026-12-14).
   const hasReactor = col => live(col).some(b => b.kind === 'reactor' || b.kind === 'st_reactor');
@@ -7959,7 +8000,7 @@ const Colony = (() => {
     shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
     selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
-    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, usePurse, riskDays, RISK, keepDays };
+    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, usePurse, riskDays, RISK, keepDays };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -8181,6 +8222,7 @@ const Ship = (() => {
     return idle && !!DOCK_PROBE(ship.star, ship.planet);
   }
   function advance(tbl, ship, surf, now) {
+    if (ship.refit) Colony.refitStep(ship, now);   // перестройка дошла — новая сборка встаёт
     const st = stats(tbl, ship);
     // Корабль с погибшим экипажем ничего не делает: не ест, не добывает, не летит. Он просто
     // висит там, где встал, пока игрок не придёт за ним (решение пользователя 2026-12-06).
