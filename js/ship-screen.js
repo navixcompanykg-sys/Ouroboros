@@ -334,9 +334,11 @@
     const rows = rawRows(k => cargo[k]).concat(extra);
     let html = `<div class="sub">${n0(used)} / ${n0(st.capacity)} объёма · ${n0(Ship.cargoMass(ship))} т</div>` +
       bar(used / Math.max(1, st.capacity), Ship.cargoFree(tbl, ship, st) <= 0);
+    const ncH = !col ? npcHere() : null;   // у колонии NPC «→ склад» кладёт на её склад внаём (renderRent)
     html += '<div class="list">' +
-      rows.map(e => moveRow('hold', e[0], e[1], 'put', '→ склад', !col || e[1] <= 0)).join('') + '</div>';
-    if (!col) html += '<div class="note">Колонии под рукой нет: выгружать можно, только когда корабль сел на планету со своей колонией.</div>';
+      rows.map(e => moveRow('hold', e[0], e[1], 'put', '→ склад', !(col || ncH) || e[1] <= 0)).join('') + '</div>';
+    if (!col && ncH) html += '<div class="note">«→ склад» — на склад колонии внаём: ' + Math.round(Colony.RENT.DAY * 100) + ' % ценности в сутки, платится при выдаче.</div>';
+    else if (!col) html += '<div class="note">Колонии под рукой нет: выгружать можно, только когда корабль сел на планету с колонией.</div>';
     else html += '<div class="row" style="margin-top:8px"><button data-act="unloadall" ' +
       (used > 0 ? '' : 'disabled') + '>Выгрузить всё</button></div>';
     // Колонисты — тем же местом, что и груз: они едут в трюме и расселяются по куполам сами.
@@ -365,28 +367,6 @@
     ? (World.npcList().find(e => e.star === ship.star && e.planet === ship.planet) || {}).col
       || (T => T && Npc.stationPurse ? Npc.stationPurse(T) : null)((World.traderList ? World.traderList() : []).find(x => x.station && x.station.star === ship.star && x.station.planet === ship.planet))   // кошелёк станции — торговца
       || null : null;
-  function renderTrade(nc) {
-    const gs = World.galaxy().stars[nc.star];
-    const st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st), Q = Colony.tradeQuote(nc, surfOf()) || [];
-    const wallet = World.crypto || 0;
-    let html = `<div class="sub">${nc.station ? 'Биржа ' + esc(nc.name || 'станции торговца') : 'Биржа колонии ' + esc(gs ? gs.name : 'NPC')} · деньги ${nc.station ? 'станции' : 'колонии'} ${n0(nc.crypto || 0)} · ваши ${n0(wallet)}</div>` +
-      '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи.</div>';
-    html += '<div class="sub">Задания</div>' + TasksUI.html(ship, ship.star, ship.planet);   // один блок с экраном планеты (js/tasks-ui.js)
-    html += ExchangeUI.html(tbl, ship, ship.star, ship.planet);   // общая биржа станций (js/exchange-ui.js) — на торговой станции
-    html += (nc.station ? '<div class="sub">Склад этой станции</div>' : '') + '<div class="list">' + Q.map(q => {
-      const have = (ship.cargo || {})[q.key] || 0;
-      const nSell = Math.min(have, q.buyQty), nBuy = Math.min(q.sellQty, Math.floor(free), Math.floor(wallet / Math.max(1e-9, q.ask)));
-      const what = (q.buyQty > 0 ? 'берёт ' + n0(q.buyQty) + ' по ' + n0(Math.round(q.bid)) : 'не берёт') + ' · ' +
-        (q.make ? 'банк сделает ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : q.sellQty > 0 ? 'даёт ' + n0(q.sellQty) + ' по ' + n0(Math.round(q.ask)) : 'не даёт');
-      return `<div class="tr${q.buyQty > 0 || q.sellQty > 0 ? '' : ' zero'}"><span>${esc(resName(q.key))}<i> ${what}</i></span>` +
-        `<b>${n0(have)}</b><input type="number" min="0" step="1" value="${Math.max(0, Math.floor(nSell || nBuy))}" data-q="trade:${esc(q.key)}">` +
-        `<button data-tsell="${esc(q.key)}" ${nSell > 0 ? '' : 'disabled'}>Продать</button>` +
-        `<button data-tbuy="${esc(q.key)}" ${nBuy > 0 ? '' : 'disabled'}>Купить</button></div>`;
-    }).join('');
-    html += '</div>' + rentHtml(nc) + '<div class="list">';
-    html += paxRow(nc) + '</div>';
-    $('sh-store').innerHTML = html;
-  }
   // КОЛОНИСТЫ НА БИРЖЕ КОЛОНИИ NPC — в обе стороны (Colony.paxQuote — она продаёт безработных, Colony.paxBid — покупает на
   // свободные рабочие места); одна строка и на бирже, и в разделе «Колонисты» трюма. Количество — из поля своей строки.
   function paxRow(nc) {
@@ -400,35 +380,26 @@
       `<b>${n0(ship.pax || 0)}</b><input type="number" min="0" step="1" value="${Math.max(0, nS || nP)}">` +
       `<button data-tsell="pax" ${nS > 0 ? '' : 'disabled'}>Продать</button><button data-tbuy="pax" ${nP > 0 ? '' : 'disabled'}>Купить</button></div>`;
   }
-  // АРЕНДА СКЛАДА И ЗАКАЗ ПРОИЗВОДСТВА у колонии NPC (Colony.rentPut/rentTake/jobQuote/jobPlace; своих расчётов нет)
-  function rentHtml(nc) {
-    const H = (nc.held || {}).player, J = Colony.jobQuote(nc, surfOf());
-    let h = `<div class="sub">Склад колонии внаём · ${Math.round(Colony.RENT.DAY * 100)} % ценности добра в сутки, платится при выдаче</div><div class="list">`;
-    const goods = H ? Object.keys(H.goods).filter(k => H.goods[k] >= 1) : [];
-    h += goods.length ? goods.map(k => `<div class="tr"><span>${esc(resName(k))}</span><b>${n0(H.goods[k])}</b>` +
-        `<input type="number" min="0" step="1" value="${Math.floor(H.goods[k])}" data-q="rent:${esc(k)}"><button data-rtake="${esc(k)}">Забрать</button></div>`).join('') +
-      `<div class="note">Долг за хранение: ${n0(Math.ceil(H.debt || 0))} крипты</div>`
-      : '<div class="note">Вашего добра здесь нет.</div>';
-    const cargo = Object.keys(ship.cargo || {}).filter(k => ship.cargo[k] >= 1);
-    if (cargo.length) h += `<div class="tr"><span>Сдать из трюма</span><select id="rent-key">${cargo.map(k => `<option value="${esc(k)}">${esc(resName(k))} · ${n0(ship.cargo[k])}</option>`).join('')}</select>` +
-      `<input type="number" min="0" step="1" value="0" id="rent-n"><button data-rput="1">На склад</button></div>`;
-    h += '</div>';
-    if (J) {
-      h += `<div class="sub">Заказ производству · ${J.lvl ? 'уровень ' + J.lvl + ', свободно ' + n0(J.freePerDay) + ' шт. в сутки' : 'производства нет'}` +
-        ` · работа ${Math.round(Colony.RENT.JOB * 100)} % цены компонента, сырьё по рецепту — из трюма, готовое — на склад внаём</div>`;
-      if (J.lvl && J.freePerDay > 0) {
-        const opts = [];
-        for (const c of COMPONENTS) for (let t = 1; t <= J.lvl; t++) opts.push(`<option value="${c.key}:${t}">${esc(Colony.compName(c.key, t) || c.key + t)} · ${n0(Math.round(J.fee(c.key, t)))} за шт.</option>`);
-        h += `<div class="list"><div class="tr"><span>Компонент</span><select id="job-key">${opts.join('')}</select>` +
-          `<input type="number" min="0" step="1" value="100" id="job-n"><button data-job="1">Заказать</button></div></div>`;
-      }
-    }
-    return h;
+  // СКЛАД КОЛОНИИ NPC — ВАШЕ ДОБРО НА ЕЁ СКЛАДЕ, А НЕ БИРЖА (слово пользователя 2026-12-25: «склад колонии должен показывать ресурсы
+  // игрока на этой колонии, а не биржу; это меню перегрузки с корабля на планету и с планеты на корабль, а не альтернативный доступ
+  // к бирже»): аренда склада (Colony.rentPut/rentTake: 1 % ценности в сутки, платится при выдаче) — «→ трюм» здесь, «→ склад» в
+  // колонке трюма; ниже — заказ производству (готовое ложится сюда же). Биржа и задания — на экране планеты, раздел «Биржа».
+  function renderRent(nc) {
+    const gs = World.galaxy().stars[nc.star], H = (nc.held || {}).player, st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st);
+    const goods = H ? Object.keys(H.goods).filter(k => H.goods[k] >= 1).sort((a, b) => H.goods[b] - H.goods[a]) : [];
+    let html = `<div class="sub">Ваш склад у ${nc.station ? esc(nc.name || 'станции') : 'колонии ' + esc(gs ? gs.name : 'NPC')} · хранение ${Math.round(Colony.RENT.DAY * 100)} % ценности в сутки, платится при выдаче</div>`;
+    html += '<div class="list">' + (goods.length ? goods.map(k => moveRow('rent', k, H.goods[k], 'rtake', '→ трюм', free <= 0)).join('')
+      : '<div class="note">Вашего добра здесь нет. Положить — кнопкой «→ склад» в колонке трюма.</div>') + '</div>';
+    if (goods.length) html += `<div class="note">Долг за хранение: ${n0(Math.ceil(H.debt || 0))} крипты — спишется при выдаче.</div>`;
+    if (free <= 0) html += '<div class="note bad">Трюм полон — забирать некуда.</div>';
+    html += '<div class="note">Торговать с колонией — на экране планеты, раздел «Биржа».</div>';
+    // заказ производству — не здесь (слово пользователя 2026-12-25: «заказы производству тоже не тут должны быть»): место — План
+    $('sh-store').innerHTML = html;
   }
   function renderStore() {
     if (!col) {
       const nc = npcHere();
-      if (nc) return renderTrade(nc);
+      if (nc) return renderRent(nc);
       $('sh-store').innerHTML = '<div class="note">Корабль не на планете с колонией — склада рядом нет.</div>';
       return;
     }
@@ -521,6 +492,11 @@
     if (b.dataset.put) {
       const key = b.dataset.put, q = amount('hold', key, (ship.cargo || {})[key] || 0);
       if (q > 0 && col) { const r = Ship.unloadOne(ship, col, key, q); if (r.left > 0) note('Склад принял не всё: ' + n0(r.left) + ' осталось в трюме.'); }
+      else if (q > 0) {                          // колония NPC — на её склад внаём (Colony.rentPut)
+        const nc = npcHere(); if (!nc) return;
+        const r = Colony.rentPut(nc, ship, key, Math.floor(q), 'player');
+        note(r.err ? 'Не вышло: ' + r.err : 'На склад колонии: ' + n0(r.qty) + ' · хранение ' + Math.round(Colony.RENT.DAY * 100) + ' % ценности в сутки');
+      }
       return save();
     }
     if (b.dataset.take) {

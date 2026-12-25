@@ -4354,18 +4354,23 @@ const Colony = (() => {
     const queued = (col.jobs || []).reduce((a, j) => a + (j.n - j.done), 0);
     return { lvl, perTick: per, freePerDay: Math.max(0, Math.floor(per * (1 - load) * COL.DAY_TICKS - queued)), queued, fee: (mat, tier) => compValue(mat, tier) * RENT.JOB };
   }
-  // Сдать заказ: n штук компонента mat/tier; рецепт целиком из трюма, плата за работу сразу.
+  // Сдать заказ: n штук компонента mat/tier; рецепт — с СКЛАДА ЗАКАЗЧИКА У ЭТОЙ КОЛОНИИ (аренда, col.held) и из трюма корабля
+  // (слово пользователя 2026-12-25: «заказать любые производства, доступные колонии, чтоб арендовать свободные мощности для своих нужд
+  // на свои ресурсы на складе планеты и в трюме корабля»): сперва склад, потом трюм; плата за работу сразу. ship — null: только склад.
   function jobPlace(col, surf, ship, mat, tier, n, owner, purse) {
     purse = purse || playerPurse;
     const Q = jobQuote(col, surf); if (!Q) return { err: 'заказ — только у чужой колонии' };
     if (!(Q.lvl >= tier)) return { err: Q.lvl ? 'производство ' + Q.lvl + ' ур. не делает ' + tier + ' ур.' : 'производства нет' };
-    const mix = compCost(mat, tier), out = outOf(mat, tier), C = ship.cargo || {}, wallet = purse.get();
+    const mix = compCost(mat, tier), out = outOf(mat, tier), C = (ship && ship.cargo) || {}, wallet = purse.get();
+    const G = ((col.held || {})[owner] || {}).goods || {}, have = k => (G[k] || 0) + (C[k] || 0);
     let bt = Math.ceil(n / out);
-    for (const k in mix) bt = Math.min(bt, Math.floor((C[k] || 0) / mix[k]));
+    for (const k in mix) bt = Math.min(bt, Math.floor(have(k) / mix[k]));
     bt = Math.min(bt, Math.floor(Q.freePerDay * 3 / out), Math.floor(wallet / (Q.fee(mat, tier) * out)));   // не больше трёх суток свободной мощности
-    if (!(bt > 0)) return { err: !Q.freePerDay ? 'свободной мощности нет' : wallet < Q.fee(mat, tier) * out ? 'не хватает денег на работу' : 'в трюме нет сырья по рецепту' };
+    if (!(bt > 0)) return { err: !Q.freePerDay ? 'свободной мощности нет' : wallet < Q.fee(mat, tier) * out ? 'не хватает денег на работу' : 'нет сырья по рецепту — ни на складе у колонии, ни в трюме' };
     const raw = {};
-    for (const k in mix) { raw[k] = mix[k] * bt; C[k] -= raw[k]; if (C[k] <= 1e-9) delete C[k]; }
+    for (const k in mix) { raw[k] = mix[k] * bt; let need = raw[k];
+      const g = Math.min(need, G[k] || 0); if (g > 0) { G[k] -= g; need -= g; if (G[k] <= 1e-9) delete G[k]; }   // склад заказчика — первым
+      if (need > 0) { C[k] -= need; if (C[k] <= 1e-9) delete C[k]; } }
     const fee = Q.fee(mat, tier) * bt * out; purse.set(wallet - fee); col.crypto = (col.crypto || 0) + fee;
     (col.jobs = col.jobs || []).push({ owner, mat, tier, n: bt * out, done: 0, raw });
     note(col, 'Заказ производству: ' + (bt * out) + ' ' + compKey(mat, tier) + ' для ' + owner);
