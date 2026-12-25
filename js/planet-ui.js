@@ -312,6 +312,18 @@ const PlanetUI = (() => {
   // зданий на планете, и даже если их ноль, пиши ноль»). Нулевая строка приглушена: список полный,
   // но глаз цепляется за то, что построено. Рядом с числом — уровни, если здание улучшено.
   // Своих списков не заводим: здания берутся из COL_BUILDINGS, живые — у Colony.live.
+  // ГДЕ ЗДАНИЯ ВИДА kind — список гексов, наименее эффективные первыми (слово пользователя 2026-12-25): стоящие → по добыче за такт
+  // в ценности (RESOURCE_VALUE; у зданий без добычи — 0) → по уровню; стройки и улучшения — в конце. Данные — Colony.hexInfo.
+  let bJump = { kind: null, idx: 0 };
+  function bldFind(col, kind) {
+    const rows = Colony.live(col).filter(b => b.kind === kind).map(b => {
+      const I = (Colony.hexInfo(col, ctxRef.surf, b.q, b.r) || []).find(x => x.kind === kind) || {};
+      let v = 0; for (const k in I.mine || {}) v += (I.mine[k] || 0) * (RESOURCE_VALUE[k] || 0);
+      return { q: b.q, r: b.r, key: [I.working ? 1 : 0, v, b.lvl || 1] };
+    }).sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2]);
+    for (const st of Colony.sites(col)) if (st.kind === kind) rows.push({ q: st.q, r: st.r });
+    return rows;
+  }
   function panelBuildings() {
     const col = shownCol();   // своя колония или чужая на этом теле (только смотреть)
     if (!col) return '<div class="ph">Здания на ' + (ctxRef.planet.station ? 'станции' : 'планете') + '</div><div class="note">Колонии здесь нет.</div>';
@@ -328,7 +340,9 @@ const PlanetUI = (() => {
         const up = S.filter(st => st.kind === B.key && st.upgrade);
         const best = own.concat(up).reduce((m, st) => Math.max(m, Colony.siteDone(st)), -1);
         const mark = own.length ? '+' + own.length : up.length ? '↑' + up.length : '';
-        return '<span' + (mine.length || mark ? '' : ' class="zero"') + '>' + B.name + '</span>' +
+        // щелчок по имени — к гексу здания этого вида, ещё раз — к следующему (наименее эффективные первыми, bldFind)
+        const n = mine.length + own.length + up.length, at = bJump.kind === B.key && n ? ' ' + (bJump.idx + 1) + '/' + n : '';
+        return '<span' + (mine.length || mark ? ' class="bfind" data-bfind="' + B.key + '" title="Показать на планете: сначала наименее эффективные, ещё раз — следующее"' : ' class="zero"') + '>' + B.name + (at ? '<i class="go">' + at + '</i>' : '') + '</span>' +
           '<span class="v">' + mine.length + (mark ? '<i class="go">' + mark + '</i>' : '') + '</span>' +
           '<span class="' + (mark ? 'go' : mine.length ? 'ok' : 'zero') + '">' +
           (mark ? Math.round(best * 100) + ' %' : mine.length && lv !== '1' ? 'ур. ' + lv : '·') + '</span>';
@@ -1008,7 +1022,7 @@ const PlanetUI = (() => {
       // Вкладки живут в НИЖНЕЙ ЛЕНТЕ (#vtabs), а не в панели: после переноса их перестало
       // ловить, и разделы не переключались.
       // Панели по углам, окно гекса и окно раздела слушаются здесь же.
-      const b = e.target.closest('#vtabs [data-view],[data-go],[data-shipto],[data-shipview],[data-raze],' +
+      const b = e.target.closest('#vtabs [data-view],[data-go],[data-shipto],[data-shipview],[data-bfind],[data-raze],' +
         '#sect-body [data-task],#sect-body [data-ex],#sect-body [data-tsell],#sect-body [data-tbuy],#sect-body [data-act],#sect-body [data-open],#sect-body [data-ship],#sect-body [data-pick],' +
         '#sect-body [data-order],#sect-body [data-take],#sect-body [data-put],#sect-body [data-rgo],' +
         '#sect-body [data-rtarget],#sect-body [data-upg],#sect-body [data-shut],' +
@@ -1042,6 +1056,12 @@ const PlanetUI = (() => {
         return;
       }
       if (b.dataset.shipview) { location.href = 'ship.html?ship=' + b.dataset.shipview + '&view=1'; return; }   // чужой — только смотреть
+      if (b.dataset.bfind) {                    // здание в списке — к его гексу, ещё раз — к следующему (bldFind)
+        const C = shownCol(), k = b.dataset.bfind, L = C ? bldFind(C, k) : []; if (!L.length) return;
+        bJump = bJump.kind === k ? { kind: k, idx: (bJump.idx + 1) % L.length } : { kind: k, idx: 0 };
+        const p = L[bJump.idx]; if (window.PlanetGlobe) PlanetGlobe.focus(p.q, p.r); else render();
+        return;
+      }
       if (b.dataset.shipto) {                   // щелчок по кораблю — его МЕНЮ (ship.html, План §0д)
         World.setActive(+b.dataset.shipto);
         location.href = 'ship.html?ship=' + b.dataset.shipto; return;

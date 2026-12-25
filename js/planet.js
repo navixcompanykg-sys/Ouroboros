@@ -353,6 +353,10 @@
     layer = b.dataset.l; renderLayers();
     if (typeof PlanetUI !== 'undefined') PlanetUI.render();
   });
+  // К ГЕКСУ ЗДАНИЯ (слово пользователя 2026-12-25: «щелчок по шахтам должен показывать, где они на планете, как это делается с
+  // гексами с ресурсами; сначала показываются наименее эффективные»; «не только по шахтам — по всем зданиям»): панель зданий
+  // (planet-ui) выбирает гекс, здесь — доворот шара и выделение, как у кнопки ресурса.
+  window.PlanetGlobe = { focus(q, r) { const h = surf.hexes.find(x => x.q === q && x.r === r); if (!h) return; selected = h; faceHex(h); if (typeof PlanetUI !== 'undefined') PlanetUI.render(); } };
   // Повернуть шар так, чтобы нужный гекс смотрел на зрителя, и выделить его.
   function jumpTo(key) {
     const free = freeHexes(key);

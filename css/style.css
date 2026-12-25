@@ -365,6 +365,9 @@ body.planet .shp .fl { font-size: 10.5px; color: var(--muted); }
 /* склад: сырьё и компоненты A/B/C, рядом недостача на содержание */
 body.planet .wh { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 8px; font-size: 12.5px; }
 body.planet .wh .v { font-variant-numeric: tabular-nums; }
+body.planet .wh .bfind { cursor: pointer; }   /* здание — щелчок показывает его на шаре (planet-ui bldFind) */
+body.planet .wh .bfind:hover { color: #fff; text-decoration: underline dotted; }
+body.planet .wh .bfind i.go { font-style: normal; margin-left: 4px; font-size: 11px; }
 body.planet .wh .need { color: #f0883e; font-variant-numeric: tabular-nums; min-width: 46px; text-align: right; }
 body.planet .wh .ok { color: var(--muted); }
 
