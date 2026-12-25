@@ -4670,14 +4670,26 @@ const Colony = (() => {
     const tot = D.reduce((a, x) => a + x.dur, 0), got = D.reduce((a, x) => a + Math.min(x.dur, M[x.key] || 0), 0), dead = got >= tot - 1e-6;
     const was = ship.deckDead || [], lost = D.filter(x => (M[x.key] || 0) >= x.dur - 1e-6 && !was.includes(x.key)).map(x => x.key);
     if (lost.length) ship.deckDead = was.concat(lost);
-    if (dead) Object.assign(ship, { dead: true, deadWhy: why || 'корабль разрушен', route: null, mine: null });
-    return { deck: first, dmg: amount - left, left: Math.max(0, tot - got), total: tot, dead, lost };
+    const cit = citadelLost(ship);
+    if (dead || cit) Object.assign(ship, { deadAt: Date.now(), dead: true, deadWhy: dead ? (why || 'корабль разрушен') : 'разрушена цитадель — экипаж погиб (' + (why || 'удар') + ')', route: null, mine: null });
+    return { deck: first, dmg: amount - left, left: Math.max(0, tot - got), total: tot, dead: dead || cit, citadel: cit, lost };
+  }
+  // РАЗРУШЕНА ЦИТАДЕЛЬ — КОРАБЛЬ ПОГИБ (слово пользователя 2026-12-26: «если центральная палуба уничтожена, корабль должен был погибнуть, и в
+  // таком случае там бы появился маячок SOS»): цитадель — палуба сектора CITADEL_SECTOR (жизнеобеспечение и радар экипажа). Погибший стоит
+  // на месте с маячком (ship.sos), его видно на карте. wreckCheck — для прежних сохранений, где цитадель уже разрушена, а корабль жив.
+  const citadelLost = ship => (ship.deckDead || []).some(k => { const [r, c] = k.split(':').map(Number); return deckSector(r, c) === CITADEL_SECTOR; });
+  function wreckCheck(ship) {
+    if (!ship || ship.dead || !citadelLost(ship)) return false;
+    Object.assign(ship, { deadAt: Date.now(), dead: true, deadWhy: 'разрушена цитадель — экипаж погиб', route: null, mine: null });
+    return true;
   }
   // Ремонт: компоненты модулей каждой повреждённой палубы в доле её урона; ставит космодром колонии, у которой корабль сел — своя
   // колония — со склада сверх брони, работа даром; колония NPC — сверх её брони, цена × (1 + YARD_K), как перестройка.
-  function repairQuote(ship, col) {
+  // deck — ремонт одной палубы («ряд:столбец», слово пользователя 2026-12-26: «нет кнопки ремонта палубы при её выделении, и ремонтировать
+  // всё»); без него — весь корабль. total — прочность того, что чиним (палубы или корабля целиком).
+  function repairQuote(ship, col, deck) {
     const M = ship.deckDmg || {}, cost = {}; let dmg = 0, tot = 0;
-    for (const x of deckDurs(ship)) { tot += x.dur; const v = Math.min(x.dur, M[x.key] || 0); if (!(v > 0) || !(x.dur > 0)) continue; dmg += v;
+    for (const x of deckDurs(ship)) { if (deck && x.key !== deck) continue; tot += x.dur; const v = Math.min(x.dur, M[x.key] || 0); if (!(v > 0) || !(x.dur > 0)) continue; dmg += v;
       for (const m of x.mods) { const c = partComp(modKey(m)), t = modTier(m); for (const k in c) if (c[k]) add(cost, k + t, c[k] * v / x.dur); } }
     for (const k in cost) cost[k] = Math.ceil(cost[k] - 1e-9);
     const out = { cost, dmg, total: tot, value: valueOfComps(cost), price: 0 };
@@ -4690,12 +4702,13 @@ const Colony = (() => {
     if (short.length) return Object.assign(out, { err: 'на складе колонии не хватает: ' + short.map(k => compName(k.slice(0, -1), +k.slice(-1)) || k).join(', '), short });
     return Object.assign(out, { ok: true });
   }
-  function repairDo(ship, col, purse) {
-    const q = repairQuote(ship, col); if (!q.ok) return q;
+  function repairDo(ship, col, purse, deck) {
+    const q = repairQuote(ship, col, deck); if (!q.ok) return q;
     if (q.price > 0) { const w = purse.get(); if (w < q.price) return Object.assign(q, { ok: false, err: 'не хватает денег: нужно ' + q.price }); purse.set(w - q.price); col.crypto = (col.crypto || 0) + q.price; }
     for (const k in q.cost) col.comp[k] -= q.cost[k];
-    ship.deckDmg = {}; delete ship.deckDead;
-    note(col, 'Ремонт корабля ' + (ship.name || ship.design) + ': прочность ' + Math.round(q.dmg) + ' восстановлена');
+    if (deck) { delete (ship.deckDmg || {})[deck]; ship.deckDead = (ship.deckDead || []).filter(k => k !== deck); if (!ship.deckDead.length) delete ship.deckDead; }
+    else { ship.deckDmg = {}; delete ship.deckDead; }
+    note(col, 'Ремонт корабля ' + (ship.name || ship.design) + (deck ? ', палуба ' + deck : '') + ': прочность ' + Math.round(q.dmg) + ' восстановлена');
     return q;
   }
   // ── ПЕРЕСТРОЙКА КОРАБЛЕЙ NPC (слово пользователя 2026-12-25: «научи NPC улучшать корабли и переделывать их, если смена задачи этого
@@ -8302,7 +8315,7 @@ const Colony = (() => {
     shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
     selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
-    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, deckDurs, collideDmg, shipDamage, repairQuote, repairDo, usePurse, riskDays, RISK, keepDays };
+    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, deckDurs, collideDmg, shipDamage, repairQuote, repairDo, wreckCheck, citadelLost, usePurse, riskDays, RISK, keepDays };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9370,7 +9383,7 @@ function paxCap(design) { return designModules(design).filter(k => k === 'coloni
 const START_TRADER_DRILLS = 100, START_TRADER_JUMPS = 4;
 const START_LOAD = { regolith: 300, hydrogen: 600, food: 200, equip1: 100, pax: 10 };
 function ensureStart(ship) {
-  if (ship.seeded || ship.id !== 1) return false;
+  if (ship.seeded || (ship.id !== 1 && !ship.fresh)) return false;   // fresh — стартовый корабль нового старта (World.restart)
   ship.seeded = true;
   ship.cargo = ship.cargo || {};
   // СТАРТ ТОРГОВЦЕМ: колонистов нет (колониальный модуль пустой, слово пользователя), складского запаса колонии нет;

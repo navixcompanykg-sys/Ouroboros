@@ -616,3 +616,14 @@ body.map:has(:is(#card, #pt-card, #nb-card):not([hidden])) #hint { visibility: h
 #hz-feed .hz-row { background: rgba(20, 24, 34, .86); border-left: 3px solid #e0a23a; color: #f2e6d0; padding: 6px 10px; border-radius: 6px; font-size: 13px; transition: opacity .8s; }
 #hz-feed .hz-row.bad { border-left-color: #ff5a46; color: #ffd6cf; }
 #hz-feed .hz-row.out { opacity: 0; }
+
+/* Погибший корабль на экране корабля: причина и выбор другого корабля флота */
+.dead-box { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 4px; }
+.dead-box > b { color: #ff6a5a; font-size: 16px; width: 100%; }
+.dead-box > div { width: 100%; }
+
+/* Угроза на курсе — под скоростью: манёвр и огонь */
+#g-warn { color: #ffcf6a; font-size: 12px; margin-top: 2px; animation: gwarn 0.8s ease-in-out infinite alternate; }
+#g-warn[hidden] { display: none; }
+#g-warn b { color: #fff; }
+@keyframes gwarn { from { opacity: 0.65; } to { opacity: 1; } }

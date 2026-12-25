@@ -801,7 +801,7 @@
     const list = $('c-list'); list.hidden = !L.length;
     list.innerHTML = L.map(T => { const st = gal.stars[T.go.star], b = sysBody(generateSystem(st), T.go.planet);
       return `<button class="li task" data-id="${st.id}"><b>${nf(T.left * T.price)} крипты</b>${name(T.key)} — ${nf(T.left)} по ${nf(T.price)}` +
-        `<span>${T.ex ? 'любая торговая станция, ближайшая: ' : T.st ? 'примет любая торговая станция, заказчик: ' : T.haul ? T.why + ': взять груз под залог ' + nf(T.left * T.dep) + ' и довезти до ' + (sysBody(generateSystem(gal.stars[T.star]), T.planet) || {}).name + ', взять: ' : T.leg2 ? 'второй этап: взять груз на торговой станции (залог ' + nf(T.left * T.dep) + ') и довезти в ' : ''}${b ? b.name : st.name}${T.d > 0 ? ' · ' + fmt(T.d) + ' кпк' : ' · здесь'}</span><span>${T.why}${T.leg1 ? ' · или первый этап: на любую торговую станцию по ' + nf(T.leg1) : ''}</span></button>`; }).join('');
+        `<span>${T.ex ? 'любая торговая станция, ближайшая: ' : T.st ? 'примет любая торговая станция, ' + (T.n > 1 ? 'заказчиков ' + T.n + ' — сданное поровну, ближняя: ' : 'заказчик: ') : T.haul ? T.why + ': взять груз под залог ' + nf(T.left * T.dep) + ' и довезти до ' + (sysBody(generateSystem(gal.stars[T.star]), T.planet) || {}).name + ', взять: ' : T.leg2 ? 'второй этап: взять груз на торговой станции (залог ' + nf(T.left * T.dep) + ') и довезти в ' : ''}${b ? b.name : st.name}${T.d > 0 ? ' · ' + fmt(T.d) + ' кпк' : ' · здесь'}</span><span>${T.why}${T.leg1 ? ' · или первый этап: на любую торговую станцию по ' + nf(T.leg1) : ''}</span></button>`; }).join('');
   }
   setInterval(() => { if (showTasks && !selected && !selSector) { const y = $('c-list').scrollTop; renderTasks(); $('c-list').scrollTop = y; } }, 5000);
   function renderCard() {

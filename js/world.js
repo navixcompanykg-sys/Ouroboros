@@ -331,12 +331,53 @@ const World = (() => {
     const e = m[key] = m[key] || {}; e[id] = (e[id] || 0) + q; save();
   }
 
+  // ОСТАНКИ И ГРУЗ В КОСМОСЕ (слова пользователя 2026-12-26: «груз из трюма будет висеть в космосе сундуком, который можно двойным щелчком мыши
+  // подобрать, как и антиматерию»; «сундуки лежат лишь час, как и погибшие корабли, потом исчезают»). Сундук — {id, star, planet, x, y, goods,
+  // t}: x, y — место в системе (если известно), иначе — у тела planet. Живёт WRECK_MS от t.
+  const WRECK_MS = 3600000;
+  function lootList(star, now = Date.now()) {
+    const L = state.loot || [], keep = L.filter(x => now - (x.t || 0) < WRECK_MS);
+    if (keep.length !== L.length) { state.loot = keep; save(); }
+    return star == null ? keep : keep.filter(x => x.star === star);
+  }
+  function lootAdd(x) {
+    const L = state.loot = state.loot || [];
+    x.id = x.id || 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); x.t = x.t || Date.now();
+    L.push(x); save(); return x;
+  }
+  function lootTake(id, got) {
+    const L = state.loot || [], x = L.find(y => y.id === id); if (!x) return;
+    for (const k in got) { x.goods[k] = (x.goods[k] || 0) - got[k]; if (!(x.goods[k] > 1e-9)) delete x.goods[k]; }
+    if (!Object.keys(x.goods).length) state.loot = L.filter(y => y !== x);
+    save();
+  }
+  // НОВЫЙ СТАРТ (слова пользователя 2026-12-26: «игрок бы начал заново в новой системе внутри того же мира»; «что сохраняется — ничего, старт
+  // как с нуля»; «где начинать — у одной из автономных колоний рандомно»): живых кораблей нет — мир (колонии NPC, торговцы) остаётся, у игрока
+  // всё с нуля: колонии, флот, кошелёк, склады внаём и заказы у колоний NPC; стартовый корабль — у случайной колонии NPC, на орбите.
+  // Погибшие корабли прежнего флота остаются в мире останками (state.wrecks) — их час ещё могут разобрать.
+  function restart() {
+    const L = typeof npcList === 'function' ? npcList() : (state.npc || []), e = L.length ? L[Math.floor(Math.random() * L.length)] : null;
+    state.wrecks = (state.wrecks || []).concat((state.fleet || []).filter(s => s.dead && !s.scrapped && !s.stolen));
+    state.col = {};
+    for (const x of L) { const c = x.col || x; if (c.held) delete c.held.player; if (Array.isArray(c.jobs)) c.jobs = c.jobs.filter(j => j.owner !== 'player'); }
+    state.crypto = PLAYER_START_CRYPTO; state.trader = true;
+    state.travel = null; state.arrival = null;
+    if (e) state.star = e.star;
+    const planet = e ? e.planet : startPlanetIndex(state.star);
+    const id = Math.max(0, ...(state.fleet || []).map(s => s.id || 0), ...(state.wrecks || []).map(s => s.id || 0)) + 1;
+    state.fleet = [{ id, fresh: true, design: PLAYER_START_DESIGN, star: state.star, planet, landed: false, fuel: 1, cargo: {}, food: null, pax: 0, mine: null, seen: {} }];
+    state.active = id; state.ship = { planet, landed: false };
+    save();
+    return { star: state.star, planet };
+  }
+
   return {
     // ОБЩИЙ КОШЕЛЁК ИГРОКА (ТЗ §8.31) — в хранилище (state.crypto), а не только в колониях: у торговца колоний нет.
     // Старые сохранения без state.crypto: undefined → кошелёк заводит первая колония (Colony.wallet), как раньше.
     get crypto() { return state.crypto; },
     set crypto(v) { state.crypto = v; },
-    hexLog, amTaken, amTake, planetOwner, towSync, isTrader: () => { fleet(); return !!state.trader; },
+    hexLog, amTaken, amTake, planetOwner, towSync, lootList, lootAdd, lootTake, restart, WRECK_MS,
+    fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
     hitAt, setHitAt, hitLeft,
