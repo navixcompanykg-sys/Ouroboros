@@ -5,10 +5,13 @@
 // В снимок входят только ключи ИГРЫ (GAME_KEYS): мир, сборки кораблей, оповещения. Настройки (клавиши, вид камеры, режим полёта)
 // и таблицы (parts, prices — они и так в data/) не входят: загрузка игры их не трогает.
 const Saves = (() => {
+  const wall = () => new Date().getTime();   // настенное время: Date.now у мира из прогона сдвинут (world.js, state.clock)
   const GAME_KEYS = ['ouro.v3', 'ouro.v3.ships', 'ouro.v3.alerts'];
   const SLOTS = ['auto', '1', '2', '3'];
   const AUTO_MS = 10 * 60 * 1000, LAST = 'ouro.v3.autosaveAt';   // время последнего автосохранения — общее для всех экранов
-  const file = slot => 'data/save-' + slot + '.json';
+  // ГОТОВЫЕ МИРЫ — лежат в проекте (data/world-*.json, собирает tools/run2save.js): только загрузка, поверх них не пишем. Читаются по нажатию — файлы большие.
+  const WORLDS = [{ slot: 'world-d40', name: 'Мир на 40-е сутки', note: '12 колоний и 12 торговцев с торговлей и станциями; вы — торговец с 1 000 крипты' }];
+  const file = slot => WORLDS.some(w => w.slot === slot) ? 'data/' + slot + '.json' : 'data/save-' + slot + '.json';
   // Короткая сводка для списка: мир, кошелёк, корабли, колонии — из снимка мира, без генерации галактики
   function summary(raw) {
     let s = {}; try { s = JSON.parse(raw || '{}') || {}; } catch (_) { s = {}; }
@@ -18,9 +21,10 @@ const Saves = (() => {
   function snapshot() {
     if (typeof World !== 'undefined' && World.save) World.save();   // память страницы — в хранилище, потом снимок
     const keys = {}; for (const k of GAME_KEYS) { const v = localStorage.getItem(k); if (v != null) keys[k] = v; }
-    return { v: 1, at: Date.now(), title: summary(keys['ouro.v3']), keys };
+    return { v: 1, at: wall(), title: summary(keys['ouro.v3']), keys };
   }
   async function write(slot) {
+    if (!SLOTS.includes(slot)) throw new Error('готовый мир не перезаписывается');
     const S = snapshot(), r = await fetch(file(slot), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(S) });
     if (!r.ok) throw new Error('сервер не записал: ' + r.status);
     if (slot === 'auto') try { localStorage.setItem(LAST, String(S.at)); } catch (_) { /* нет хранилища */ }
@@ -35,14 +39,14 @@ const Saves = (() => {
     if (!S || !S.keys || !S.keys['ouro.v3']) throw new Error('в сохранении нет мира');
     for (const k of GAME_KEYS) localStorage.removeItem(k);
     for (const k in S.keys) if (GAME_KEYS.includes(k)) localStorage.setItem(k, S.keys[k]);
-    try { localStorage.setItem(LAST, String(Date.now())); } catch (_) { /* нет хранилища */ }   // отсчёт автосохранения — с загрузки
+    try { localStorage.setItem(LAST, String(wall())); } catch (_) { /* нет хранилища */ }   // отсчёт автосохранения — с загрузки
   }
   // АВТОСОХРАНЕНИЕ: раз в AUTO_MS поверх data/save-auto.json; проверка каждые 30 с. Первый экран после запуска отсчёт только начинает.
   function autosave() {
     const last = () => { try { return +localStorage.getItem(LAST) || 0; } catch (_) { return 0; } };
-    if (!last()) try { localStorage.setItem(LAST, String(Date.now())); } catch (_) { return; }
-    const tick = () => { if (Date.now() - last() >= AUTO_MS && localStorage.getItem('ouro.v3')) write('auto').catch(() => { /* сервер не ответил — следующая попытка через 30 с */ }); };
+    if (!last()) try { localStorage.setItem(LAST, String(wall())); } catch (_) { return; }
+    const tick = () => { if (wall() - last() >= AUTO_MS && localStorage.getItem('ouro.v3')) write('auto').catch(() => { /* сервер не ответил — следующая попытка через 30 с */ }); };
     setInterval(tick, 30000);
   }
-  return { SLOTS, AUTO_MS, write, read, list, apply, autosave, summary };
+  return { SLOTS, WORLDS, AUTO_MS, write, read, list, apply, autosave, summary };
 })();

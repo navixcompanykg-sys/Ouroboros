@@ -28,6 +28,7 @@
   <h2 id="s-title">Сохранить игру</h2>
   <div class="sub" id="s-sub"></div>
   <div class="glass keys" id="s-list"></div>
+  <label class="k-row" id="s-filebox"><span>Из файла<br><small class="muted">сохранение, лежащее в любой папке</small></span><input type="file" id="s-file" accept=".json,application/json" style="max-width:55%"></label>
   <div class="warn" id="s-msg" role="status"></div>
   <button id="s-back" class="primary">Назад в меню</button>
 </div>
@@ -83,21 +84,31 @@
   // СОХРАНЕНИЕ И ЗАГРУЗКА: mode 'save' — слоты 1–3 (автосохранение только видно), 'load' — все, где есть снимок
   let sMode = 'save';
   const when = t => new Date(t).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const slotName = s => s === 'auto' ? 'Автосохранение' : 'Слот ' + s;
+  const slotName = s => { const w = Saves.WORLDS.find(x => x.slot === s); return w ? w.name : s === 'auto' ? 'Автосохранение' : 'Слот ' + s; };
   async function drawSaves() {
     $('s-title').textContent = sMode === 'save' ? 'Сохранить игру' : 'Загрузить игру';
     $('s-sub').textContent = sMode === 'save' ? 'Выберите слот — сохранение запишется поверх. Автосохранение — само, раз в 10 минут.' : 'Выберите сохранение. Текущая игра будет заменена.';
+    $('s-filebox').hidden = sMode === 'save';
     $('s-list').innerHTML = '<div class="muted small-text">Читаю сохранения…</div>';
     const L = await Saves.list();
     $('s-list').innerHTML = L.map(({ slot, save }) => {
       const can = sMode === 'save' ? slot !== 'auto' : !!save;
       return `<div class="k-row"><span>${slotName(slot)}<br><small class="muted">${save ? when(save.at) + ' · ' + save.title : 'пусто'}</small></span>` +
         `<button data-slot="${slot}" ${can ? '' : 'disabled'}>${sMode === 'save' ? (save ? 'Записать поверх' : 'Сохранить') : 'Загрузить'}</button></div>`;
-    }).join('');
+    }).join('') + (sMode === 'load' ? Saves.WORLDS.map(w => `<div class="k-row"><span>${w.name}<br><small class="muted">готовый мир · ${w.note}</small></span><button data-slot="${w.slot}">Загрузить</button></div>`).join('') : '');
   }
   const showSaves = mode => { sMode = mode; $('s-msg').textContent = ''; $('m-main').hidden = true; $('m-saves').hidden = false; drawSaves(); scrollTo(0, 0); };
   $('b-save').onclick = () => showSaves('save');
   $('b-load').onclick = () => showSaves('load');
+  // Загрузка из файла: сохранение игры, лежащее где угодно (мир из прогона — tools/run2save.js)
+  $('s-file').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      const S = JSON.parse(await f.text()); if (!S || !S.keys || !S.keys['ouro.v3']) throw new Error('это не сохранение игры');
+      if (!confirm('Загрузить «' + f.name + '» (' + S.title + ')? Несохранённая текущая игра пропадёт.')) return;
+      Saves.apply(S); location.href = 'index.html';
+    } catch (err) { $('s-msg').textContent = 'Не вышло: ' + (err && err.message || err); }
+  };
   $('s-back').onclick = () => { $('m-saves').hidden = true; $('m-main').hidden = false; };
   $('s-list').onclick = async e => {
     const b = e.target.closest('[data-slot]'); if (!b || b.disabled) return;
@@ -107,8 +118,9 @@
         const old = await Saves.read(slot); if (old && !confirm(slotName(slot) + ': записать поверх сохранения от ' + when(old.at) + '?')) return;
         await Saves.write(slot); $('s-msg').textContent = 'Сохранено: ' + slotName(slot); drawSaves();
       } else {
-        const S = await Saves.read(slot); if (!S) return;
-        if (!confirm('Загрузить «' + slotName(slot) + '» от ' + when(S.at) + '? Несохранённая текущая игра пропадёт.')) return;
+        const S = await Saves.read(slot); if (!S) throw new Error('файл сохранения не читается');
+        const own = !Saves.WORLDS.some(w => w.slot === slot);
+        if (!confirm('Загрузить «' + slotName(slot) + '»' + (own ? ' от ' + when(S.at) : '') + '? Несохранённая текущая игра пропадёт.')) return;
         Saves.apply(S); location.href = 'index.html';
       }
     } catch (err) { $('s-msg').textContent = 'Не вышло: ' + (err && err.message || err); }
