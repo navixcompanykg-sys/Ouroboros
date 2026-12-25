@@ -859,27 +859,31 @@ const PlanetUI = (() => {
   // доступные колонии, чтоб арендовать свободные мощности для своих нужд на свои ресурсы на складе планеты и в трюме корабля»): мощность и
   // цена работы — Colony.jobQuote, заказ — Colony.jobPlace (сырьё — со склада внаём, потом из трюма), готовое — на ваш склад у колонии.
   let jobMsg = '';
+  // Три здания, что принимают заказы (Colony.jobKind): производство — компоненты, кроме пищи и энергии; ферма — пища; генератор — батареи
+  const JOB_UI = [['prod', 'Производство', 'компоненты'], ['farm', 'Ферма', 'пища'], ['gen', 'Генератор', 'батареи']];
   function jobView(F) {
-    const J = Colony.jobQuote(F.col, ctxRef.surf), ship = World.active();
-    const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
-    let h = '<h4>Производство — <span style="color:' + F.color + '">' + F.who + '</span></h4>';
-    if (!J || !J.lvl) return h + '<div class="note">У этой колонии нет производства — заказать нечего.</div>';
-    h += '<div class="sub">Производство ' + J.lvl + ' ур. · свободно ' + n0(J.freePerDay) + ' шт. в сутки · в очереди ' + n0(J.queued) +
-      ' · работа ' + Math.round(Colony.RENT.JOB * 100) + ' % цены компонента</div>' + (jobMsg ? '<div class="note">' + esc(jobMsg) + '</div>' : '') +
-      '<div class="note">Сырьё по рецепту — с вашего склада у этой колонии, затем из трюма ' + (here ? 'корабля' : '(корабль должен сесть здесь)') + '. Готовое ложится на ваш склад у колонии — забрать кнопкой «→ трюм» в меню корабля.</div>';
+    const ship = World.active(), here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
+    let h = '<h4>Заказ производствам — <span style="color:' + F.color + '">' + F.who + '</span></h4>' + (jobMsg ? '<div class="note">' + esc(jobMsg) + '</div>' : '') +
+      '<div class="note">Сырьё по рецепту — с вашего склада у этой колонии, затем из трюма ' + (here ? 'корабля' : '(корабль должен сесть здесь)') + '. Работают свободные мощности — после работы самой колонии. Работа — ' + Math.round(Colony.RENT.JOB * 100) + ' % цены. Готовое ложится на ваш склад у колонии — забрать кнопкой «→ трюм» в меню корабля.</div>';
     const mine = (F.col.jobs || []).filter(j => j.owner === 'player');
     if (mine.length) h += '<div class="sect"><div class="rg-h">Ваши заказы</div>' + mine.map(j => kv(Colony.compName(j.mat, j.tier), n0(j.done) + ' из ' + n0(j.n))).join('') + '</div>';
     const G = ((F.col.held || {}).player || {}).goods || {}, C = here ? (ship.cargo || {}) : {};
-    h += '<div class="sect"><div class="rg-h">Заказать</div>';
-    for (const m of COMPONENTS) for (let t = 1; t <= J.lvl; t++) {
-      const mix = Colony.compCost(m.key, t), out = (typeof compOut === 'function' ? compOut(m.key, t) : 1) || 1;   // выход партии (data.js)
-      const can = Object.keys(mix).reduce((a, k) => Math.min(a, Math.floor(((G[k] || 0) + (C[k] || 0)) / mix[k])), Infinity) * out;
-      const rec = Object.keys(mix).map(k => resName(k) + ' ' + mix[k] + ' (есть ' + n0((G[k] || 0) + (C[k] || 0)) + ')').join(', ');
-      h += '<div class="trade-row' + (can > 0 ? '' : ' zero') + '"><span>' + esc(Colony.compName(m.key, t)) + ' <i style="opacity:.7">' + esc(rec) + ' → ' + out + ' шт. · работа ' + n0(Math.round(J.fee(m.key, t) * out)) + ' за партию</i></span>' +
-        '<b>' + n0(isFinite(can) ? can : 0) + '</b><input type="number" min="0" step="1" style="width:70px" value="' + Math.max(0, Math.min(isFinite(can) ? can : 0, J.freePerDay)) + '" data-q="job:' + m.key + t + '">' +
-        '<button data-job="' + m.key + ':' + t + '" ' + (can > 0 && J.freePerDay > 0 ? '' : 'disabled') + '>Заказать</button></div>';
+    let any = false;
+    for (const [kind, title, what] of JOB_UI) {
+      const J = Colony.jobQuote(F.col, ctxRef.surf, kind); if (!J || !J.lvl) continue; any = true;
+      h += '<div class="sect"><div class="rg-h">' + title + ' ' + J.lvl + ' ур. · ' + what + ' · свободно ' + n0(J.freePerDay) + ' шт. в сутки · в очереди ' + n0(J.queued) + '</div>';
+      for (const m of COMPONENTS) { if (Colony.jobKind(m.key) !== kind) continue;
+        for (let t = 1; t <= J.lvl; t++) {
+          const R = Colony.jobRecipe(F.col, kind, m.key, t, J.lvl), mix = R.mix, out = R.out;
+          const can = Object.keys(mix).reduce((a, k) => Math.min(a, Math.floor(((G[k] || 0) + (C[k] || 0)) / mix[k])), Infinity) * out;
+          const rec = Object.keys(mix).map(k => resName(k) + ' ' + mix[k] + ' (есть ' + n0((G[k] || 0) + (C[k] || 0)) + ')').join(', ');
+          h += '<div class="trade-row' + (can > 0 ? '' : ' zero') + '"><span>' + esc(Colony.compName(m.key, t)) + ' <i style="opacity:.7">' + esc(rec) + ' → ' + out + ' шт. · работа ' + n0(Math.round(J.fee(m.key, t) * out)) + ' за партию</i></span>' +
+            '<b title="сколько выйдет из вашего сырья">' + n0(isFinite(can) ? can : 0) + '</b><input type="number" min="0" step="1" style="width:70px" value="' + Math.max(0, Math.min(isFinite(can) ? can : 0, J.freePerDay)) + '" data-q="job:' + m.key + t + '">' +
+            '<button data-job="' + m.key + ':' + t + '" ' + (can > 0 && J.freePerDay > 0 ? '' : 'disabled') + '>Заказать</button></div>';
+        } }
+      h += '</div>';
     }
-    return h + '</div>';
+    return any ? h : h + '<div class="note">У этой колонии нет ни производства, ни фермы, ни генератора — заказать нечего.</div>';
   }
   function prodView() {
     if (!col) { const F = foreign(); return F && F.col.npc ? jobView(F) : '<h4>Производство</h4><div class="note">Колонии нет.</div>'; }

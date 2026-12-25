@@ -933,6 +933,8 @@ const Colony = (() => {
       }
     }
     col.energy = Math.min(cap, col.energy || 0);
+    // ЗАКАЗЫ ГЕНЕРАТОРУ (2026-12-25): оставшиеся за такт батареи из GEN_MAKE × уровень — заказам со стороны (jobsRun)
+    { const capG = gens.reduce((a, g) => a + COL.GEN_MAKE * (g.lvl || 1), 0), lv = gens.reduce((a, g) => Math.max(a, g.lvl || 1), 0); jobsRun(col, 'gen', Math.max(0, capG - made), lv); }
     return { made, burned, got };
   }
 
@@ -2237,6 +2239,8 @@ const Colony = (() => {
     // заселять новый купол (пищи хватает).
     const full = stockT() >= target;
     col.farmTight = (col.farmTight == null ? 1 : col.farmTight) * (1 - 1 / COL.DAY_TICKS) + (full ? 0 : 1 / COL.DAY_TICKS);   // без истории — «тесно»
+    // ЗАКАЗЫ ФЕРМЕ (2026-12-25): оставшиеся за такт сборки — заказам со стороны (jobsRun), выход — по старшей ферме
+    { const lv = L.filter(b => b.kind === 'farm' && manned.has(b) && !b.off).reduce((a, b) => Math.max(a, b.lvl || 1), 0); if (lv) jobsRun(col, 'farm', ops, lv); }
     return { ops: ops0, made, rawOps, sets, stock: stockT(), full, wasteOps };
   }
   // Такт куполов: ферма, кормление по очереди, голод, рост. Состояние для интерфейса — col.domes.
@@ -4344,24 +4348,46 @@ const Colony = (() => {
     add(ship.cargo = ship.cargo || {}, key, n);
     return { qty: n, paid: debt };
   }
-  // Сколько свободной мощности у производств колонии (за такт, по уровню) — для предложения заказа.
-  function jobQuote(col, surf) {
-    if (!col || !col.npc) return null;
-    const prs = live(col).filter(b => b.kind === 'prod' && !b.off);
-    const lvl = prs.reduce((a, b) => Math.max(a, b.lvl), 0);
-    const load = Math.min(1, col.order && col.order.kind === 'comp' ? (col.prodLoad || 0) : 0);
-    const per = prs.reduce((a, b) => a + (COL.PROD_RATE[b.lvl] || COL.PROD_RATE[1]), 0) * (isShift(col) ? COL.SHIFT_K * shiftFoodK(col) : 1);
-    const queued = (col.jobs || []).reduce((a, j) => a + (j.n - j.done), 0);
-    return { lvl, perTick: per, freePerDay: Math.max(0, Math.floor(per * (1 - load) * COL.DAY_TICKS - queued)), queued, fee: (mat, tier) => compValue(mat, tier) * RENT.JOB };
+  // ЗАКАЗЫ ЗДАНИЯМ ЧУЖОЙ КОЛОНИИ (слова пользователя 2026-12-13, 2026-12-25: «заказать любые производства, доступные колонии»;
+  // «генератору и ферме тоже нужно заказов функционал»): производство — компоненты, ферма — пища, генератор — батареи. Вид заказа — по
+  // материалу (jobKind); рецепт и выход партии — те же, что у самой колонии (jobRecipe: производство и генератор — compCost/outOf,
+  // ферма — foodMix и выход по уровню фермы FARM_FOOD_YIELD); работает только СВОБОДНАЯ мощность — что осталось за такт после своей
+  // работы колонии (производство — b.freeCap, ферма — оставшиеся сборки, генератор — оставшиеся батареи из GEN_MAKE × уровень;
+  // col.jobFree — последний такт, им меряется предложение). Готовое — на склад заказчика у колонии (col.held).
+  const JOB_BLD = { prod: 'prod', farm: 'farm', gen: 'gen' };
+  const jobKind = mat => mat === 'food' ? 'farm' : mat === 'energy' ? 'gen' : 'prod';
+  const jobLvl = (col, kind) => live(col).filter(b => b.kind === JOB_BLD[kind] && !b.off).reduce((a, b) => Math.max(a, b.lvl || 1), 0);
+  function jobRecipe(col, kind, mat, tier, lvl) {
+    if (kind === 'farm') { const R = foodMix(tier), Y = FARM_FOOD_YIELD[tier] || [1]; return { mix: Object.assign({}, R.raw, R.comp), out: Y[Math.max(1, Math.min(Y.length, lvl || 1)) - 1] || 1 }; }
+    return { mix: compCost(mat, tier), out: outOf(mat, tier) };
   }
-  // Сдать заказ: n штук компонента mat/tier; рецепт — с СКЛАДА ЗАКАЗЧИКА У ЭТОЙ КОЛОНИИ (аренда, col.held) и из трюма корабля
-  // (слово пользователя 2026-12-25: «заказать любые производства, доступные колонии, чтоб арендовать свободные мощности для своих нужд
-  // на свои ресурсы на складе планеты и в трюме корабля»): сперва склад, потом трюм; плата за работу сразу. ship — null: только склад.
+  // Сколько свободной мощности у здания вида kind (за такт, по уровню) — для предложения заказа.
+  function jobQuote(col, surf, kind) {
+    if (!col || !col.npc) return null;
+    kind = kind || 'prod';
+    const lvl = jobLvl(col, kind), queued = (col.jobs || []).filter(j => (j.kind || 'prod') === kind).reduce((a, j) => a + (j.n - j.done), 0);
+    const fee = (mat, tier) => compValue(mat, tier) * RENT.JOB;
+    if (kind === 'prod') {
+      const prs = live(col).filter(b => b.kind === 'prod' && !b.off);
+      const load = Math.min(1, col.order && col.order.kind === 'comp' ? (col.prodLoad || 0) : 0);
+      const per = prs.reduce((a, b) => a + (COL.PROD_RATE[b.lvl] || COL.PROD_RATE[1]), 0) * (isShift(col) ? COL.SHIFT_K * shiftFoodK(col) : 1);
+      return { kind, lvl, perTick: per, freePerDay: Math.max(0, Math.floor(per * (1 - load) * COL.DAY_TICKS - queued)), queued, fee };
+    }
+    // ферма — сборок за такт (FARM_OPS × уровень), выход — пищи 1 ур. на сборку; генератор — батарей за такт (GEN_MAKE × уровень)
+    const per = live(col).filter(b => b.kind === JOB_BLD[kind] && !b.off).reduce((a, b) => a + (kind === 'farm' ? COL.FARM_OPS : COL.GEN_MAKE) * (b.lvl || 1), 0);
+    const free = (col.jobFree || {})[kind] != null ? col.jobFree[kind] : per;
+    const unit = kind === 'farm' ? jobRecipe(col, kind, 'food', 1, lvl).out : 1;
+    return { kind, lvl, perTick: per, freePerDay: Math.max(0, Math.floor(free * unit * COL.DAY_TICKS - queued)), queued, fee };
+  }
+  // Сдать заказ: n штук mat/tier; рецепт — с СКЛАДА ЗАКАЗЧИКА У ЭТОЙ КОЛОНИИ (аренда, col.held) и из трюма корабля
+  // (слово пользователя 2026-12-25: «на свои ресурсы на складе планеты и в трюме корабля»): сперва склад, потом трюм; плата за работу
+  // сразу. ship — null: только склад.
   function jobPlace(col, surf, ship, mat, tier, n, owner, purse) {
     purse = purse || playerPurse;
-    const Q = jobQuote(col, surf); if (!Q) return { err: 'заказ — только у чужой колонии' };
-    if (!(Q.lvl >= tier)) return { err: Q.lvl ? 'производство ' + Q.lvl + ' ур. не делает ' + tier + ' ур.' : 'производства нет' };
-    const mix = compCost(mat, tier), out = outOf(mat, tier), C = (ship && ship.cargo) || {}, wallet = purse.get();
+    const kind = jobKind(mat), Q = jobQuote(col, surf, kind); if (!Q) return { err: 'заказ — только у чужой колонии' };
+    const name = { prod: 'производство', farm: 'ферма', gen: 'генератор' }[kind];
+    if (!(Q.lvl >= tier)) return { err: Q.lvl ? name + ' ' + Q.lvl + ' ур. не делает ' + tier + ' ур.' : 'у колонии нет: ' + name };
+    const R = jobRecipe(col, kind, mat, tier, Q.lvl), mix = R.mix, out = R.out, C = (ship && ship.cargo) || {}, wallet = purse.get();
     const G = ((col.held || {})[owner] || {}).goods || {}, have = k => (G[k] || 0) + (C[k] || 0);
     let bt = Math.ceil(n / out);
     for (const k in mix) bt = Math.min(bt, Math.floor(have(k) / mix[k]));
@@ -4372,14 +4398,26 @@ const Colony = (() => {
       const g = Math.min(need, G[k] || 0); if (g > 0) { G[k] -= g; need -= g; if (G[k] <= 1e-9) delete G[k]; }   // склад заказчика — первым
       if (need > 0) { C[k] -= need; if (C[k] <= 1e-9) delete C[k]; } }
     const fee = Q.fee(mat, tier) * bt * out; purse.set(wallet - fee); col.crypto = (col.crypto || 0) + fee;
-    (col.jobs = col.jobs || []).push({ owner, mat, tier, n: bt * out, done: 0, raw });
-    note(col, 'Заказ производству: ' + (bt * out) + ' ' + compKey(mat, tier) + ' для ' + owner);
+    (col.jobs = col.jobs || []).push({ kind, owner, mat, tier, n: bt * out, done: 0, raw, lvl: Q.lvl });
+    note(col, 'Заказ (' + name + '): ' + (bt * out) + ' ' + compKey(mat, tier) + ' для ' + owner);
     return { qty: bt * out, fee, raw };
   }
-  // Работа по заказам свободной мощностью (после своего заказа колонии).
+  // Заказы вида kind, которые уже нечем продолжать (сделано всё или сырья на партию нет), — закрыть: остаток сырья — заказчику
+  function jobsFinish(col, kind) {
+    col.jobs = (col.jobs || []).filter(j => {
+      if ((j.kind || 'prod') !== kind) return true;
+      const R = jobRecipe(col, kind, j.mat, j.tier, j.lvl), more = j.done < j.n && Object.keys(R.mix).every(k => (j.raw[k] || 0) >= R.mix[k] - 1e-9);
+      if (more) return true;
+      for (const k in j.raw) if (j.raw[k] > 1e-9) add(heldOf(col, j.owner).goods, k, j.raw[k]);
+      note(col, 'Заказ выполнен: ' + j.done + ' ' + compKey(j.mat, j.tier) + ' для ' + j.owner);
+      return false;
+    });
+  }
+  // Работа по заказам производству свободной мощностью (после своего заказа колонии, b.freeCap).
   function jobsStep(col, prs) {
-    if (!(col.jobs || []).length) return;
+    if (!(col.jobs || []).some(j => (j.kind || 'prod') === 'prod')) return;
     for (const j of col.jobs) {
+      if ((j.kind || 'prod') !== 'prod') continue;
       const out = outOf(j.mat, j.tier), mix = compCost(j.mat, j.tier);
       for (const b of prs) {
         if (j.tier > b.lvl || !(b.freeCap >= out)) continue;
@@ -4392,13 +4430,24 @@ const Colony = (() => {
         add(heldOf(col, j.owner).goods, compKey(j.mat, j.tier), bt * out);
       }
     }
-    col.jobs = col.jobs.filter(j => {
-      const mix = compCost(j.mat, j.tier), more = j.done < j.n && Object.keys(mix).every(k => (j.raw[k] || 0) >= mix[k] - 1e-9);
-      if (more) return true;
-      for (const k in j.raw) if (j.raw[k] > 1e-9) add(heldOf(col, j.owner).goods, k, j.raw[k]);   // остаток сырья — заказчику
-      note(col, 'Заказ выполнен: ' + j.done + ' ' + compKey(j.mat, j.tier) + ' для ' + j.owner);
-      return false;
-    });
+    jobsFinish(col, 'prod');
+  }
+  // Работа по заказам ферме и генератору: free — что осталось за такт (ферма — сборок, генератор — батарей), lvl — старшее здание.
+  // Ферма: сборка = партия рецепта пищи, выход — по уровню фермы; генератор: партия = outOf батарей, тратит столько же из free.
+  function jobsRun(col, kind, free, lvl) {
+    (col.jobFree = col.jobFree || {})[kind] = Math.max(0, free);   // мерка предложения (jobQuote)
+    if (!(free >= 1) || !(col.jobs || []).some(j => j.kind === kind)) return;
+    for (const j of col.jobs) {
+      if (j.kind !== kind || j.tier > lvl || !(free >= 1)) continue;
+      const R = jobRecipe(col, kind, j.mat, j.tier, lvl), per = kind === 'farm' ? 1 : R.out;
+      let bt = Math.min(Math.floor(free / per), Math.ceil((j.n - j.done) / R.out));
+      for (const k in R.mix) bt = Math.min(bt, Math.floor((j.raw[k] || 0) / R.mix[k]));
+      if (!(bt > 0)) continue;
+      for (const k in R.mix) j.raw[k] -= R.mix[k] * bt;
+      free -= bt * per; j.done += bt * R.out; j.lvl = lvl;
+      add(heldOf(col, j.owner).goods, compKey(j.mat, j.tier), bt * R.out);
+    }
+    jobsFinish(col, kind);
   }
 
   // ПРОДАЖА КОЛОНИСТОВ ТОРГОВЦУ/ИГРОКУ (2026-12-13, выбор пользователя «покупать у колоний» — рабочие вахты торговца).
@@ -8071,7 +8120,7 @@ const Colony = (() => {
     return { kind: it.kind, hex, why: 'модуль станции' };
   }
   return { fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
-    shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace,
+    shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind,
     blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     spillSoon, capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
