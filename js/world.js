@@ -14,6 +14,13 @@ const World = (() => {
   const seed = (parseInt(qs.get('g') || state.g || '1', 10) >>> 0) || 1;
   if (state.g !== seed) state = { g: seed }; // другая галактика — прежнее положение корабля не годится
 
+  // ЧАСЫ МИРА ИЗ ПРОГОНА (tools/run2save.js): мир прогона живёт с нулевого такта, игра — по настенным часам. Все времена мира (такты,
+  // рейсы, лоты) остаются как были, а «сейчас» этой страницы сдвигается: при первой загрузке мир продолжается ровно с того момента,
+  // на котором прогон кончился (state.clockAt), дальше идёт вместе с настоящим временем (state.clock — сдвиг). Обычных игр не касается.
+  { const real = Date.now.bind(Date);
+    if (state.clockAt != null) { state.clock = real() - state.clockAt; delete state.clockAt; save(); }
+    if (state.clock) { const d = state.clock; Date.now = () => real() - d; } }
+
   let gal = null;
   const galaxy = () => gal || (gal = generateGalaxy(seed));
 

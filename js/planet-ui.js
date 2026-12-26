@@ -1129,7 +1129,7 @@ const PlanetUI = (() => {
         else if (b.dataset.go === 'takeoff') location.href = World.systemUrl(ctxRef.gstar.id) + '&takeoff=1';
         return;
       }
-      if (b.dataset.shipview) { location.href = 'ship.html?ship=' + b.dataset.shipview + '&view=1'; return; }   // чужой — только смотреть
+      if (b.dataset.shipview) { location.href = 'ship.html?ship=' + b.dataset.shipview + '&view=1&at=' + ctxRef.gstar.id + ':' + ctxRef.planet.index; return; }   // чужой — только смотреть
       if (b.dataset.bfind) {                    // здание в списке — к его гексу, ещё раз — к следующему (bldFind)
         const C = shownCol(), k = b.dataset.bfind, L = C ? bldFind(C, k) : []; if (!L.length) return;
         bJump = bJump.kind === k ? { kind: k, idx: (bJump.idx + 1) % L.length } : { kind: k, idx: 0 };

@@ -29,7 +29,9 @@
   let RO = null;   // { owner, color } — чужой корабль
   function pickShip() {
     if (qs.get('view') === '1' && Number.isFinite(fromUrl) && typeof Npc !== 'undefined' && Npc.shipsView) {
-      const v = Npc.shipsView(Date.now()).find(x => x.kind !== 'own' && x.ship.id === fromUrl);
+      // номера кораблей у разных колоний мира из прогона повторяются (tools/run2save.js) — сперва тот, что стоит на той же планете (?at=)
+      const all = Npc.shipsView(Date.now()).filter(x => x.kind !== 'own' && x.ship.id === fromUrl);
+      const v = all.find(x => x.ship.star + ':' + x.ship.planet === qs.get('at')) || all[0];
       if (v) { RO = { owner: v.owner, color: (Npc.shipColor && Npc.shipColor(v)) || '#f0883e' }; return v.ship; }
     }
     const f = World.fleet();

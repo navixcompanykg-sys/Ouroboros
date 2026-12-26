@@ -2431,13 +2431,14 @@ const Routes = (() => {
     const upkeep = Colony.shipUpkeep(mine.length + 1) * COL.DAY_TICKS; let ship1 = null;
     for (const nm of new Set([Colony.shipDesignFor(col, { role: 'miner' })].concat(MINER_BUILDS))) { const d = findDesign(nm); if (!d || d.name !== nm) continue;
       const w = wayOf(Object.assign({ id: -7, design: nm }, base)); if (!w) continue;
-      const o = { how: 'ship', name: 'новый корабль «' + nm + '» (' + powerName(nm) + ')', no: fuelLack(col, nm, w.est, w.burn), design: nm, stop: w.stop, tg: w.tg, qty: w.est[k], capex: valueOfComps(shipCost(null, d)), opex: w.cost, fix: upkeep, first: (shipBuildTicks(d) * TICK / 1000 + w.sec) / 86400, cap: w.cap };
+      const o = { how: 'ship', name: 'новый корабль «' + nm + '» (' + powerName(nm) + ')', no: col.station && !Colony.live(col).some(b => b.kind === 'port') ? 'нет космодрома' : fuelLack(col, nm, w.est, w.burn), design: nm, stop: w.stop, tg: w.tg, qty: w.est[k], capex: valueOfComps(shipCost(null, d)), opex: w.cost, fix: upkeep, first: (shipBuildTicks(d) * TICK / 1000 + w.sec) / 86400, cap: w.cap };
       opts.push(o); if (!ship1 || o.capex < ship1.capex) ship1 = o; }
     // вахта на маршруте: снабженец без своей вахты там уже копает — шахта и рабочий на лучшем гексе, корабль остаётся к ней приписан
-    const homeSurf = env.surface(col.star, col.planet), noPax = homeSurf && Colony.freePop(col, homeSurf) >= 1 ? null : 'нет свободного жителя';
+    const homeSurf = env.surface(col.star, col.planet), noPax = col.station || homeSurf && Colony.freePop(col, homeSurf) >= 1 ? null : 'нет свободного жителя';
     const cost1 = kind => valueOfRaw(Colony.kitCost([{ kind }])), day1 = kind => { const N = Colony.subNeed([kind], 1); let v = 0; for (const q in N) v += N[q] * (RESOURCE_VALUE[q] != null ? RESOURCE_VALUE[q] : compValue(q.slice(0, -1), +q.slice(-1))); return v; };
     const spots = new Set();
-    for (const ship of mine) { const r = ship.route; if (!r || r.target !== 'line' || r.stop || r.nextLine) continue; const seenAt = r.line.seen || {};
+    const buyOnly = col.station && k === 'regolith';   // реголит станции — только покупкой (слово пользователя 2026-12-24)
+    if (!buyOnly) for (const ship of mine) { const r = ship.route; if (!r || r.target !== 'line' || r.stop || r.nextLine) continue; const seenAt = r.line.seen || {};
       for (const x of r.line.stops) { const at = x.star + ':' + x.planet; if (x.plan || x.extra || !seenAt[at] || spots.has(at)) continue; spots.add(at);
         const sf = env.surface(x.star, x.planet); if (!sf || sf.field || env.colony(x.star, x.planet) || Colony.foreign(Colony.colOwner(col), x.star, x.planet)) continue;
         const h = sf.hexes.filter(y => (y.res[k] || 0) > 0).sort((a, b) => b.res[k] - a.res[k])[0], kind = h && Object.keys(COL_MINES).find(m => mineKeys(m, h).includes(k)); if (!kind) continue;
@@ -2447,7 +2448,7 @@ const Routes = (() => {
           qty: got, capex: cost1(kind), opex: day1(kind), first: loop + 0.5 }); } }
     // ещё шахта на своей вахте, где это сырьё есть
     let bestG = null;
-    for (const x of col.subs || []) { if (x.station) continue; const c = env.colony(x.star, x.planet), sf = c && env.surface(x.star, x.planet); if (!c || !sf || sf.field || (c.pendingKit || []).length || !(c.pop > 0) || c.star !== x.star) continue;
+    if (!buyOnly) for (const x of col.subs || []) { if (x.station) continue; const c = env.colony(x.star, x.planet), sf = c && env.surface(x.star, x.planet); if (!c || !sf || sf.field || (c.pendingKit || []).length || !(c.pop > 0) || c.star !== x.star) continue;
       if (c.grown && ((c.minedNow || {})[k] > 0 || (c.want || []).includes(k))) continue;   // выросшая строит сама — по заказу
       for (const h of sf.hexes) { if (!((h.res[k] || 0) > 0) || c.buildings.some(b => !b.dead && b.q === h.q && b.r === h.r)) continue;
         const kind = Object.keys(COL_MINES).find(m => mineKeys(m, h).includes(k)), got = kind ? (Colony.mineOutput(h, kind, 1)[k] || 0) * COL.DAY_TICKS * COL.SHIFT_K : 0; if (!(got > 0) || bestG && bestG.qty >= got) continue;
@@ -2459,6 +2460,7 @@ const Routes = (() => {
   // ИСПОЛНЕНИЕ выбранного: круг меняется дома (nextLine), вахта получает заказ на шахту. Новый корабль строит fleetPlan (col.rawWant), дело он берёт в rawJob.
   function rawApply(col, env) {
     for (const k in col.rawAsk || {}) { const P = col.rawAsk[k].pick; if (!P || P.done) continue;
+      if (P.how === 'grow' && col.station) continue;   // набор вахте станция копит сама (npc.js stationDig)
       if (P.how === 'grow') { const c = env.colony(P.star, P.planet), x = (col.subs || []).find(y => y.star === P.star && y.planet === P.planet); P.done = true; if (!c || !x || (c.pendingKit || []).length) continue;
         if (!c.grown) c.pendingKit = [Object.assign({}, P.site)];   // набор и рабочего привезёт корабль вахты (subAsk, subCrew)
         for (const y of [c, x]) if (!(y.want || []).includes(k)) y.want = (y.want || []).concat(k); }
