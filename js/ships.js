@@ -440,7 +440,7 @@ function designPlaced(d) {
     let free = deckSlots(r, c);
     for (const x of mods || []) {
       const key = modKey(x); if (!key || !SHIP_PART[key]) continue;
-      const tier = modTier(x), size = partSlotSize(tier);
+      const tier = modTier(x), size = partSlotSize(tier, key);   // ангар — 4 слота при любом уровне
       if (size > free) continue;
       free -= size;
       out.push({ key, tier, size, deck: [r, c] });
@@ -954,6 +954,29 @@ const SHIP_LIBRARY = [
     [1, 3, ['gun_energy@2', 'life_support', 'cargo']],
     [1, 4, ['gun_kinetic', 'gun_kinetic', 'life_support', 'armor']],
     [2, 3, ['life_support', 'radar', 'battery', 'battery', 'gun_kinetic', 'gun_kinetic']]] },
+  // НОСИТЕЛИ (ТЗ §10.6; слово пользователя 2026-12-26: «4 звено ангарное с небольшим числом орудий»): корпус Лучевого Рейдера Скоростного
+  // (реактор 3, четыре двигателя), ангары, две кинетики для своей защиты, щит, аккумуляторы, трюм под боепитание аппаратов.
+  { name: "Носитель Истребителей", kind: 'military', battle: true, range: 'far', task: 'два ангара 1 ур. — 8 истребителей (ПВО и охота на аппараты)', preset: true, decks: [
+    [2, 2, ['reactor_atomic@3']],
+    [3, 3, ['engine', 'engine', 'engine', 'engine']],
+    [3, 4, ['hangar']],
+    [1, 4, ['hangar']],
+    [1, 3, ['life_support', 'cargo', 'gun_kinetic', 'gun_kinetic']],
+    [2, 3, ['life_support', 'radar', 'battery', 'battery', 'shield', 'armor']]] },
+  { name: "Носитель Штурмовой", kind: 'military', battle: true, range: 'far', task: 'два ангара 2 ур. — 6 штурмовиков (кружат и бьют очередями)', preset: true, decks: [
+    [2, 2, ['reactor_atomic@3']],
+    [3, 3, ['engine', 'engine', 'engine', 'engine']],
+    [3, 4, ['hangar@2']],
+    [1, 4, ['hangar@2']],
+    [1, 3, ['life_support', 'cargo', 'gun_kinetic', 'gun_kinetic']],
+    [2, 3, ['life_support', 'radar', 'battery', 'battery', 'shield', 'armor']]] },
+  { name: "Носитель Торпедный", kind: 'military', battle: true, range: 'far', task: 'два ангара 3 ур. — 4 бомбардировщика (по 2 торпеды)', preset: true, decks: [
+    [2, 2, ['reactor_atomic@3']],
+    [3, 3, ['engine', 'engine', 'engine', 'engine']],
+    [3, 4, ['hangar@3']],
+    [1, 4, ['hangar@3']],
+    [1, 3, ['life_support', 'cargo', 'cargo', 'gun_kinetic']],
+    [2, 3, ['life_support', 'radar', 'battery', 'battery', 'shield', 'gun_kinetic']]] },
   { name: "Щитоносец Скоростной", kind: 'military', battle: true, range: 'far', task: 'танк: щиты и броня 2 ур., реактор 3 кормит четыре двигателя', preset: true, decks: [
     [2, 2, ['reactor_atomic@3']],
     [3, 3, ['engine', 'engine', 'engine', 'engine']],

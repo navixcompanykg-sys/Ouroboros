@@ -27,7 +27,7 @@
     const cap = deckSlots(dk[0], dk[1]);
     let used = 0;
     for (const x of dk[2] || []) { const k = modKey(x); if (!SHIP_PART[k]) continue;
-      const s = partSlotSize(modTier(x)); if (used + s > cap) continue; used += s; }
+      const s = partSlotSize(modTier(x), modKey(x)); if (used + s > cap) continue; used += s; }
     return { cap, used, free: cap - used };
   }
   // Палуба целиком занята двигателями — условие установки двигателя кормовее (v2 canPlaceEngine).
@@ -137,7 +137,7 @@
     const mods = (dk[2] || []).filter(x => SHIP_PART[modKey(x)]);
     let html = `<h3>Палуба ${r + 1}·${c + 1} — ${SECTOR_NAMES[sec]} · слотов занято ${u.used} из ${u.cap}</h3>`;
     const tierOpts = (key, t) => [1, 2, 3].map(x => {
-      const size = partSlotSize(x), fits = size <= u.free + partSlotSize(t);
+      const size = partSlotSize(x, key), fits = size <= u.free + partSlotSize(t, key);
       return `<option value="${x}"${x === t ? ' selected' : ''}${fits ? '' : ' disabled'}>${x} ур. · ${size} слот${size > 1 ? 'а' : ''} · ${partMass(key, x)} т</option>`;
     }).join('');
     mods.forEach((x, i) => {

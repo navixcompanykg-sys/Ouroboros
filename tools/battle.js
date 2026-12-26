@@ -237,7 +237,7 @@ function calibrate() {
   };
   const run = () => {
     while (running < jobs && next < seeds.length) { const k = seeds[next++]; running++;
-      cp.execFile(process.execPath, [__filename, '--ai', '--json', '--seed=' + k, '--sec=' + sec].concat(['wings', 'fleet', 'sep', 'laserK', 'kinK', 'misK', 'shieldK'].filter(k => arg(k)).map(k => '--' + k + '=' + arg(k))), { maxBuffer: 1 << 24 }, (err, out) => {
+      cp.execFile(process.execPath, [__filename, '--ai', '--json', '--seed=' + k, '--sec=' + sec].concat(['wings', 'fleet', 'sep', 'laserK', 'kinK', 'misK', 'shieldK', 'name'].filter(k => arg(k)).map(k => '--' + k + '=' + arg(k))), { maxBuffer: 1 << 24 }, (err, out) => {
         running--; try { res.push(JSON.parse(out.trim().split('\n').pop())); } catch (e) { console.log('зерно ' + k + ': ошибка ' + (err ? err.message : out.slice(0, 300))); }
         if (next < seeds.length) run(); else if (!running) done(); }); }
   };
@@ -248,8 +248,8 @@ function calibrate() {
 // зёрнам: параметры оружия и сборок, ход боя, итоги по сборкам и по оружию, причины гибели. Пишет docs/Замеры/<дата>-бой-данные.txt.
 function shipRecs(B2) {
   const hp = s => s.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0), hp0 = s => s.decks.reduce((a, d) => a + d.dur, 0);
-  return B2.ships.map(s => ({ d: s.design, side: s.side, wing: s.wing, end: s.dead ? 'погиб' : s.fled ? 'ушёл' : 'жив', why: s.dead ? s.deadWhy : s.fled ? s.fledWhy : '',
-    t: s.dead ? s.deadT : s.fled ? s.fledT : B2.t, hp: hp(s), hp0: hp0(s), st: s.stats, sh: s.shields.reduce((a, h) => a + h.charge, 0), sh0: s.shields.reduce((a, h) => a + h.cap, 0) }));
+  return B2.ships.map(s => ({ craft: s.craft ? s.craft.type : 0, parent: s.craft ? s.craft.parent : 0, id: s.id, d: s.design, side: s.side, wing: s.wing, end: s.dead ? 'погиб' : s.fled ? 'ушёл' : 'жив', why: s.dead ? s.deadWhy : s.fled ? s.fledWhy : '',
+    killer: s.killedBy ? (B2.ships[s.killedBy - 1] || {}).design : null, t: s.dead ? s.deadT : s.fled ? s.fledT : B2.t, hp: hp(s), hp0: hp0(s), st: s.stats, sh: s.shields.reduce((a, h) => a + h.charge, 0), sh0: s.shields.reduce((a, h) => a + h.cap, 0) }));
 }
 function writeReport(res, argsLine) {
   const L = [], P = (...x) => L.push(x.join('')), pad = (x, n) => String(x).padEnd(n), lp = (x, n) => String(x).padStart(n);
@@ -397,10 +397,31 @@ function writeReport(res, argsLine) {
   const PB = {}; for (const r of res) for (const p of r.press) { const b = Math.round(p.t / 30) * 30; if (b <= 0) continue; PB[b] = (PB[b] || 0) + p.n; }
   P('     ', Object.keys(PB).map(Number).sort((a, b) => a - b).slice(0, 20).map(b => 'к ' + b + ' с: ' + n1(PB[b] / res.length)).join(' · '));
   P('');
+  // ---------- ангары (этап 10) ----------
+  if (res.some(r => r.ships.some(x => x.craft))) {
+    P('15. АНГАРЫ (сумма по зёрнам; стоимость — partPrice, аппараты — половина цены ангара, слово пользователя: «50 % стоимости ангара — это его корабли»)');
+    const price = (key, t) => G.partPrice(key, t) || 0, HP = t => price('hangar', t), CK = G.CRAFT_KIND;
+    for (const k of [0, 1]) {
+      const SS = res.flatMap(r => r.ships.filter(x => x.side === k)); if (!SS.some(x => x.craft)) { P('   сторона ', k ? 'Б' : 'А', ': ангаров нет'); continue; }
+      const dmgOf = x => (x.st.dmgDecks || 0) + (x.st.dmgShield || 0), all = SS.reduce((a, x) => a + dmgOf(x), 0), cr = SS.filter(x => x.craft), crD = cr.reduce((a, x) => a + dmgOf(x), 0);
+      let gunCost = 0, hangCost = 0;
+      for (const x of SS.filter(x => !x.craft)) for (const p of G.designPlaced(G.findDesign(x.d))) { if (/^gun_/.test(p.key)) gunCost += price(p.key, p.tier); else if (p.key === 'hangar') hangCost += price('hangar', p.tier); }
+      const lost = cr.filter(x => x.end === 'погиб'), lostCost = lost.reduce((a, x) => a + 0.5 * HP(x.craft) / CK[x.craft].n, 0);
+      const ammo = cr.reduce((a, x) => a + (x.st.ammoUsed || 0), 0), ammoAll = SS.reduce((a, x) => a + (x.st.ammoUsed || 0), 0);
+      P('   сторона ', k ? 'Б' : 'А', ': урон аппаратов ', Math.round(crD / res.length), ' за бой — ', pc(crD, all), ' урона стороны; ангары — ', pc(hangCost, hangCost + gunCost), ' цены оружия стороны (',
+        Math.round(hangCost / res.length), ' из ', Math.round((hangCost + gunCost) / res.length), ' крипты за бой); потеряно аппаратов ', lost.length, ' из ', cr.length, ' на ', Math.round(lostCost / res.length), ' крипты за бой; боеприпасов аппаратами ', pc(ammo, ammoAll), ' расхода стороны');
+      for (const t of [1, 2, 3]) { const c = cr.filter(x => x.craft === t); if (!c.length) continue; const w = {}; for (const x of c) for (const [, v] of Object.entries(x.st.w || {})) for (const [kk, vv] of Object.entries(v)) w[kk] = (w[kk] || 0) + vv;
+        P('     ', pad(CK[t].name, 15), ' в бою ', lp(c.length, 4), ', погибло ', lp(c.filter(x => x.end === 'погиб').length, 4), ', вылетов-возвратов ', lp(c.reduce((a, x) => a + (x.st.sorties || 0), 0), 4), ', урон ', lp(Math.round(c.reduce((a, x) => a + dmgOf(x), 0)), 6),
+          ', убито кораблей ', c.reduce((a, x) => a + (x.st.kills || 0), 0), ', нажатий ', w.shots || 0, ', попаданий ', (w.hits || 0) + (w.nearHits || 0), ', сбито ракет ', c.reduce((a, x) => a + (x.st.missilesShot || 0), 0), ', увернулись от лучей ', c.reduce((a, x) => a + (x.st.evaded || 0), 0)); }
+    }
+    const aaC = res.reduce((a, r) => a + r.ships.filter(x => !x.craft).reduce((b, x) => b + Object.values(x.st.w || {}).reduce((c2, w) => c2 + (w.craftEvade || 0), 0), 0), 0);
+    P('   ПВО по аппаратам: лучи промахнулись (аппарат увернулся) ', aaC, ' раз');
+    P('');
+  }
   P('8. ДОПУЩЕНИЯ, НА КОТОРЫХ СТОИТ БОЙ (числа — battle-sim.js BattleSim.AI / PLACE, ships.js, data.js)');
   P('   ИИ: ', JSON.stringify(S.AI));
   P('   расстановка: ', JSON.stringify(S.PLACE), '; ракета попадает (оценка ИИ) — 0,35; щит подзаряжается избытком выработки, на тяге — только если хватает сверх двигателей');
-  const out = path.join(ROOT, 'docs', 'Замеры', new Date().toLocaleDateString('sv') + '-бой-данные' + (arg('wings') ? '-' + arg('wings') : '') + '.txt');
+  const out = path.join(ROOT, 'docs', 'Замеры', new Date().toLocaleDateString('sv') + '-бой-данные' + (arg('wings') ? '-' + arg('wings') : '') + (arg('name') ? '-' + arg('name') : '') + '.txt');
   fs.writeFileSync(out, L.join('\n') + '\n');
   console.log(L.join('\n')); console.log('\nзаписано: ' + path.relative(ROOT, out));
 }

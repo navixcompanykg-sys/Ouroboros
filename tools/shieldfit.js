@@ -24,7 +24,7 @@ const SACRIFICE = {
 };
 const SHIELDS_MAX = decks => decks >= 12 ? 3 : decks >= 6 ? 2 : 1;
 const slotsOf = (r, c) => G.deckSector(r, c) === G.CITADEL_SECTOR ? G.CITADEL_SLOTS : G.DECK_SLOTS;
-const used = mods => mods.reduce((a, m) => a + G.partSlotSize(G.modTier(m)), 0);
+const used = mods => mods.reduce((a, m) => a + G.partSlotSize(G.modTier(m), G.modKey(m)), 0);
 const NAMES = { cargo: 'трюм', miner: 'шахтёр', colonist: 'колониальный', gun_kinetic: 'кинетика', gun_energy: 'лучевое', gun_missile: 'ракеты' };
 const swap = {}, rows = [];
 for (const L of G.SHIP_LIBRARY) {

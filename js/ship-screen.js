@@ -66,7 +66,7 @@
     let used = 0;
     for (const x of mods) {
       const k = modKey(x); if (!SHIP_PART[k]) continue;
-      const s = partSlotSize(modTier(x)); if (used + s > cap) continue; used += s;
+      const s = partSlotSize(modTier(x), modKey(x)); if (used + s > cap) continue; used += s;
     }
     return { cap, used, free: cap - used };
   }
@@ -173,12 +173,12 @@
       (RO || !(dmg > 0) ? '' : deckRepairBtn(selDeck));
     if (RO || ship.refit) {                       // чужой корабль или идёт перестройка: модули списком, без правки
       el.innerHTML = html + (RO ? '' : refitHtml()) + (live.length ? live.map((x, i) => `<div class="slot"><span>${i + 1}</span><div class="lock">${esc(SHIP_PART[modKey(x)].name)}` +
-        ` · ${modTier(x)} ур. · ${partSlotSize(modTier(x))} слот${partSlotSize(modTier(x)) > 1 ? 'а' : ''} · ${partMass(modKey(x), modTier(x))} т</div></div>`).join('')
+        ` · ${modTier(x)} ур. · ${partSlotSize(modTier(x), modKey(x))} слот${partSlotSize(modTier(x), modKey(x)) > 1 ? 'а' : ''} · ${partMass(modKey(x), modTier(x))} т</div></div>`).join('')
         : '<div class="note">Палуба пуста.</div>');
       return;
     }
     const tierOpts = (key, t) => [1, 2, 3].map(x => {
-      const size = partSlotSize(x), fits = size <= u.free + partSlotSize(t);
+      const size = partSlotSize(x, key), fits = size <= u.free + partSlotSize(t, key);
       return `<option value="${x}"${x === t ? ' selected' : ''}${fits ? '' : ' disabled'}>` +
         `${x} ур. · ${size} слот${size > 1 ? 'а' : ''} · ${partMass(key, x)} т</option>`;
     }).join('');
