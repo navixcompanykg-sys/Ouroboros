@@ -40,28 +40,33 @@ const GunFx = (() => {
     const o = opts || {}, vel = o.vel || { x: 0, y: 0 };
     const dx = to.x - from.x, dy = to.y - from.y, d = hyp(dx, dy) || 1;
     const range = o.range != null ? o.range : (gunRange(gun, tier) || d);
-    const sh = { gun, tier, A, range, from: { x: from.x, y: from.y }, to, t: 0,
+    // o.track() — цель {x, y, h, vx, vy, vh} сейчас, o.src() — стрелок {x, y, h, vx, vy}: с ними кинетика целится на упреждение при пуске
+    // каждого снаряда очереди, а ракета доворачивает на точку встречи (leadPoint, data.js).
+    const sh = { gun, tier, A, range, from: { x: from.x, y: from.y }, to, t: 0, track: o.track || null, src: o.src || null,
       color: gunColor(tier), parts: [], flashes: [], booms: [], frags: [] };
     const muzzle = gunSpeed(gun, tier);
     if (A.kind === 'burst') {
       const gap = A.shots > 1 ? A.time / (A.shots - 1) : 0;
       for (let i = 0; i < A.shots; i++) {
         // Разлёт: каждый снаряд целится не в саму цель, а рядом — поперёк линии огня.
-        const off = (Math.random() * 2 - 1) * A.spread * d;
+        const k = (Math.random() * 2 - 1), off = k * GUN_SPREAD[tier - 1] * d;   // разброс — по уровню (GUN_SPREAD)
         const ax = dx - dy / d * off, ay = dy + dx / d * off, ad = hyp(ax, ay) || 1;
         const ux = ax / ad, uy = ay / ad;
         // Наследование: к дульной скорости прибавляется скорость корабля ПО НАПРАВЛЕНИЮ СТРЕЛЬБЫ.
         const own = vel.x * ux + vel.y * uy;
         const v = Math.max(muzzle * 0.05, muzzle + own);
-        sh.parts.push({ at: i * gap, x: from.x, y: from.y, live: false, done: false,
+        sh.parts.push({ at: i * gap, x: from.x, y: from.y, live: false, done: false, k,
           vx: ux * v, vy: uy * v, aim: { x: from.x + ax, y: from.y + ay } });
       }
     } else if (A.kind === 'missile') {
       // Стартовый курс отклонён от прямой на ±arc — отсюда дуга; дальше доворот turn рад/с.
       const side = Math.random() < 0.5 ? -1 : 1;
       const a0 = Math.atan2(dy, dx) + side * A.arc, lv = (A.launch || 0) * SHIP_LIGHT;
+      // пусковой толчок — к цели, а дуга — только разворот носа: толчок вдоль дуги давал боковой снос, который ракета потом не гасила
+      // (замер 2026-12-26: мимо даже неподвижной цели на 1 000–1 500 ед.)
+      const ad = Math.atan2(dy, dx);
       sh.parts.push({ at: 0, x: from.x, y: from.y, a: a0, live: false, done: false, trail: [],
-        vx: vel.x + Math.cos(a0) * lv, vy: vel.y + Math.sin(a0) * lv });
+        vx: vel.x + Math.cos(ad) * lv, vy: vel.y + Math.sin(ad) * lv });
     } else {
       // Луч: ничего не летит, движется только фронт света.
       sh.parts.push({ at: 0, live: true, done: false, head: 0, arrive: d / muzzle });
@@ -69,6 +74,16 @@ const GunFx = (() => {
     return sh;
   }
 
+  // Снаряд очереди уходит из нынешнего места стрелка в точку встречи с целью (с тем же разлётом k поперёк линии огня).
+  function relead(sh, p) {
+    const S = sh.src(), T = sh.track(); if (!S || !T) return;
+    const L = leadPoint(S, { x: S.vx || 0, y: S.vy || 0, h: 0 }, T, { x: T.vx || 0, y: T.vy || 0, h: T.vh || 0 }, leadKinetic(sh.gun, sh.tier, { x: S.vx || 0, y: S.vy || 0 }));
+    const dx = L.x - S.x, dy = L.y - S.y, d = hyp(dx, dy) || 1, off = (p.k || 0) * GUN_SPREAD[sh.tier - 1] * d;
+    const ax = dx - dy / d * off, ay = dy + dx / d * off, ad = hyp(ax, ay) || 1, ux = ax / ad, uy = ay / ad;
+    const muzzle = gunSpeed(sh.gun, sh.tier), v = Math.max(muzzle * 0.05, muzzle + (S.vx || 0) * ux + (S.vy || 0) * uy);
+    p.x = S.x; p.y = S.y; p.vx = ux * v; p.vy = uy * v; p.aim = { x: S.x + ax, y: S.y + ay };
+    sh.from = { x: S.x, y: S.y };
+  }
   // dt — игровые секунды. Возвращает false, когда выстрел отыграл целиком.
   function step(sh, dt) {
     if (!sh) return false;
@@ -87,6 +102,7 @@ const GunFx = (() => {
     }
     for (const p of sh.parts) {
       if (p.done || sh.t < p.at) continue;
+      if (!p.live && A.kind === 'burst' && sh.track && sh.src) relead(sh, p);   // турель ведёт цель: каждый снаряд — по свежему упреждению
       p.live = true;
       if (A.kind === 'burst') {
         p.x += p.vx * dt; p.y += p.vy * dt;
@@ -98,12 +114,19 @@ const GunFx = (() => {
         }
       } else if (A.kind === 'missile') {
         // Доворот на цель с ограничением turn рад/с — «корректирует курс по мере движения».
-        const want = Math.atan2(tgt.y - p.y, tgt.x - p.x);
+        let gx = tgt.x, gy = tgt.y;
+        const T = sh.track && sh.track();
+        if (T) { const L = leadPoint({ x: p.x, y: p.y }, { x: p.vx, y: p.vy }, T, { x: T.vx || 0, y: T.vy || 0, h: T.vh || 0 }, leadMissile(hyp(p.vx, p.vy))); gx = L.x; gy = L.y; }
+        // рулит на нужную скорость (к точке встречи с нынешней скоростью), а не носом на цель: иначе боковой снос от стартовой дуги
+        // не гасится и ракета проскакивает мимо (замер 2026-12-26: мимо даже неподвижной цели на 1 500 ед.)
+        const gd = hyp(gx - p.x, gy - p.y) || 1, vs = Math.max(hyp(p.vx, p.vy), missileAccel() * 0.5);
+        const dvx = (gx - p.x) / gd * vs - p.vx, dvy = (gy - p.y) / gd * vs - p.vy;
+        const want = hyp(dvx, dvy) > 1e-6 ? Math.atan2(dvy, dvx) : Math.atan2(gy - p.y, gx - p.x);
         const diff = ((want - p.a + Math.PI) % TAU + TAU) % TAU - Math.PI;
-        const lim = A.turn * dt;
+        const lim = MISSILE_TURN[sh.tier - 1] * dt;   // предел поворота — по уровню (MISSILE_TURN)
         p.a += Math.max(-lim, Math.min(lim, diff));
         // Разгон от скорости корабля до скорости света со средним ускорением игры.
-        const acc = missileAccel() * dt;
+        const acc = missileAccel() * dt * Math.max(0, Math.cos(diff)) ** 2;   // тянет, когда нос смотрит, куда нужно (как корабли)
         p.vx += Math.cos(p.a) * acc; p.vy += Math.sin(p.a) * acc;
         const v = hyp(p.vx, p.vy);
         if (v > SHIP_LIGHT) { p.vx *= SHIP_LIGHT / v; p.vy *= SHIP_LIGHT / v; }
@@ -229,5 +252,11 @@ const GunFx = (() => {
     c.restore();
   }
 
-  return { fire, step, draw };
+  // Оборвать снаряд или ракету на месте (камень, детонация в потоке, сбита): кинетика — вспышка с осколками, ракета — огненный шар.
+  function pop(sh, p) {
+    if (!p || p.done) return;
+    p.done = true; p.endT = sh.t;
+    if (sh.A.kind === 'burst') burst(sh, p.x, p.y, hyp(p.vx || 0, p.vy || 0)); else sh.booms.push({ t: 0, x: p.x, y: p.y });
+  }
+  return { fire, step, draw, pop };
 })();

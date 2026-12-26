@@ -202,7 +202,7 @@
     `бьют самые дальние в игре ракеты 1 уровня; радар 2 уровня покрывает систему целиком (её радиус — ` +
     `6 единиц шкалы), 3 уровня — с запасом за край. <b>Планетарная батарея</b> бьёт лазером на ` +
     `${BATTERY_RANGE_K} (${f(batteryRange() / AU)} а. е.); здание пока не работает, задано только число.<br>` +
-    `<b>Перезарядка — ${GUN_RELOAD} с</b> на все орудия (временно: настоящим механизмом будет перегрев).<br>` +
+    `<b>Перезарядка после выстрела:</b> кинетика ${gunReload('gun_kinetic')} с после очереди (смена магазина), луч ${gunReload('gun_energy')} с зарядки, ракеты ${gunReload('gun_missile')} с (временно: настоящим механизмом будет перегрев).<br>` +
     `<b>Урон за попадание не менялся</b> — коридоры «сколько попаданий выводит модуль из строя» ` +
     `(кинетическое ${GUN_HITS.gun_kinetic.join('…')}, энергетическое ${GUN_HITS.gun_energy.join('…')}, ` +
     `ракеты ${GUN_HITS.gun_missile.join('…')}) считаются по ОДНОМУ попаданию, а очередь — это 12 попаданий подряд.<br>` +
@@ -264,7 +264,7 @@
       shots = shots.filter(sh => { const live = GunFx.step(sh, dt); GunFx.draw(c, sh, map); return live; });
       // Сам повторяет через перезарядку — чтобы цикл «выстрел — перезарядка» был виден.
       wait += dt;
-      if (!shots.length && wait > GUN_RELOAD) { wait = 0; fire(); }
+      if (!shots.length && wait > gunReload(gun)) { wait = 0; fire(); }
       requestAnimationFrame(frame);
     };
     for (const b of document.querySelectorAll('.gunfx-bar button[data-gun]'))

@@ -18,6 +18,30 @@ const Scene3D = (() => {
   const NEAR = { cap: 1400, step: 20, cells: 18 };   // камни у корабля: шаг решётки, мировые ед.; клеток в каждую сторону (ДОПУЩЕНИЯ)
 
   // Высота корабля по числу палуб: 1 палуба — выше всех, 22 — ниже всех.
+  // КАМЕНЬ НА ЛИНИИ ЛУЧА (слова пользователя 2026-12-26: «астероиды могут мешать попаданию лучами… от лучей они не рушатся»; «камни останутся
+  // только для лучей» — кинетике и ракетам камни не мешают: снаряд задевает камень на 200 ед. в ≈ 1 % случаев, а считать это пришлось бы каждый
+  // кадр для сотен снарядов; луч же проверяется раз в импульс). Первый камень полей на отрезке a→b (с высотой), к которому линия ближе размера
+  // камня. Возврат {rk, k} — камень и доля пути до него; null — чисто.
+  function rockOnSeg(planets, t, ax, ay, ah, bx, by, bh) {
+    const L = Math.hypot(bx - ax, by - ay), n = Math.max(1, Math.min(200, Math.ceil(L / (NEAR.step * 0.5)))); let best = null;
+    for (const p of planets || []) {
+      if (p.type !== 'asteroid' || !p.sectors) continue;
+      const hw = (p.beltHalfWidth || 1) + NEAR.step * 2, ra = Math.hypot(ax, ay), rb = Math.hypot(bx, by);
+      if (Math.min(ra, rb) > p.a + hw + L || Math.max(ra, rb) < p.a - hw - L) continue;
+      for (let i = 0; i <= n; i++) {
+        const tx = ax + (bx - ax) * i / n, ty = ay + (by - ay) * i / n;
+        if (Math.abs(Math.hypot(tx, ty) - p.a) > hw) continue;
+        rocksAround(p, tx, ty, t, 1, rk => {
+          const vx = bx - ax, vy = by - ay, vh = bh - ah, LL = vx * vx + vy * vy + vh * vh;
+          const k = LL > 0 ? Math.max(0, Math.min(1, ((rk.x - ax) * vx + (rk.y - ay) * vy + (rk.h - ah) * vh) / LL)) : 0;
+          if (Math.hypot(ax + vx * k - rk.x, ay + vy * k - rk.y, ah + vh * k - rk.h) <= rk.size * 0.7 && (!best || k < best.k)) best = { rk: Object.assign({ p }, rk), k };
+        });
+      }
+    }
+    return best;
+  }
+  // Длина корпуса, мировые ед. — одна мерка на рисунок (hull) и расчёты без экрана (ядро боя): клетки вдоль + нос и срез кормы.
+  const hullLen = design => (shipSpan(design).w + SHIP_ART.nose + SHIP_ART.tail) * CELL;
   function shipHeight(design) {
     const n = design && design.decks && design.decks.length ? design.decks.length : 1;
     return LAYER.small - (LAYER.small - LAYER.big) * Math.min(1, (n - 1) / (LAYER.maxDecks - 1));
@@ -129,7 +153,7 @@ const Scene3D = (() => {
     };
     const slab = (k, y0, y1) => { const g = new THREE.ExtrudeGeometry(cells.map(p => outline(p, k)), { depth: y1 - y0, bevelEnabled: false }); g.rotateX(Math.PI / 2); g.translate(0, y1, 0); g.scale(CELL, CELL, CELL); return g; };
     const parts = [slab(1, -0.22, 0.22), slab(0.55, 0.22, 0.42)];
-    const H = { parts, edges: parts.map(g => new THREE.EdgesGeometry(g, 25)), len: (span.w + SHIP_ART.nose + SHIP_ART.tail) * CELL, tail: -(span.w / 2 + SHIP_ART.tail) * CELL };
+    const H = { parts, edges: parts.map(g => new THREE.EdgesGeometry(g, 25)), len: hullLen(design), tail: -(span.w / 2 + SHIP_ART.tail) * CELL };
     hulls.set(key, H);
     return H;
   }
@@ -346,7 +370,7 @@ const Scene3D = (() => {
 
     const M4 = new THREE.Matrix4(), P3 = new THREE.Vector3(), S3 = new THREE.Vector3(), Q4 = new THREE.Quaternion(), E3 = new THREE.Euler();
     // Один кадр. o: { t, pos(b), radPx(b) — радиус тела на экране, selected, hover, mine — выделенный и свой сектор,
-    //   moons(p) — видны ли луны, ships: [{ id, design, style, x, y, h, heading, scale, stretch, va, thrust }], dust(add) }
+    //   moons(p) — видны ли луны, ships: [{ id, design, style, x, y, h, heading, pitch, roll, scale, stretch, va, thrust }], dust(add) }
     function render(o) {
       const w = world; if (!w) return;
       paintNext(1);
@@ -392,7 +416,7 @@ const Scene3D = (() => {
         const key = s.id + '|' + (s.design && s.design.name) + '|' + ((s.design && s.design.decks) || []).length + s.style.fill; seen.add(key);
         let m = w.ships.get(key); if (!m) { m = makeShip(s.design, s.style); w.ships.set(key, m); w.root.add(m.outer); }
         const k = Math.max(1, (s.minPx || SHIP_MIN_PX) / (m.len * scaleAt(s.x, s.y, s.h))) * (s.scale || 1), va = s.stretch ? s.va : 0, e = s.stretch || 0;
-        m.outer.position.set(s.x, s.h, s.y); m.outer.rotation.y = -va; m.outer.scale.set(k * (1 + 2 * e), k * (1 - 0.45 * e), k * (1 - 0.45 * e)); m.inner.rotation.y = -(s.heading - va);
+        m.outer.position.set(s.x, s.h, s.y); m.outer.rotation.y = -va; m.outer.scale.set(k * (1 + 2 * e), k * (1 - 0.45 * e), k * (1 - 0.45 * e)); m.inner.rotation.order = 'YZX'; m.inner.rotation.set(s.roll || 0, -(s.heading - va), s.pitch || 0);   // курс, наклон носа, крен
         m.flame.visible = !!s.thrust; if (s.thrust) m.flame.scale.set(0.9 + Math.random() * 0.7, 1, 1);
       }
       for (const [k, m] of w.ships) if (!seen.has(k)) { w.root.remove(m.outer); w.ships.delete(k); }
@@ -413,5 +437,5 @@ const Scene3D = (() => {
     return { resize, setView, project, scaleAt, ground, load, render, placeGrid, view: V, shipLen: d => hull(d).len, info: () => R.info.render };
   }
 
-  return { create, shipHeight, LAYER, SHIP_MIN_PX, rocksAround, NEAR };
+  return { create, shipHeight, hullLen, rockOnSeg, ROCK_H, LAYER, SHIP_MIN_PX, rocksAround, NEAR };
 })();

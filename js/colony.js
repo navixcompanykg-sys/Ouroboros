@@ -9261,7 +9261,8 @@ function paxCap(design) { return designModules(design).filter(k => k === 'coloni
 //   Буры 100 — как в START_LOAD. Товар 2 580 — по весам START_FILL (реголит 20, вода, водород, биомасса по 2).
 // СТАРТ ТОРГОВЦЕМ — ТОЛЬКО НЕОБХОДИМОЕ (слово пользователя 2026-12-25): буры 100 и пища на два рейса туда и обратно до ближайшей
 // звезды (4 скачка, ensureStart); полутрюм с батареями и товаром снят.
-const START_TRADER_DRILLS = 100, START_TRADER_JUMPS = 4;
+// Боеприпас кинетики на старте — START_TRADER_AMMO «Оружия» 1 ур. (слово пользователя 2026-12-26: «примерно 50 боеприпасов на старте»).
+const START_TRADER_DRILLS = 100, START_TRADER_JUMPS = 4, START_TRADER_AMMO = 50;
 const START_LOAD = { regolith: 300, hydrogen: 600, food: 200, equip1: 100, pax: 10 };
 function ensureStart(ship) {
   if (ship.seeded || (ship.id !== 1 && !ship.fresh)) return false;   // fresh — стартовый корабль нового старта (World.restart)
@@ -9276,6 +9277,7 @@ function ensureStart(ship) {
     const g = World.galaxy().stars, me = g[ship.star]; let d = 0;
     if (me) { d = Infinity; for (const s of g) if (s !== me) d = Math.min(d, Math.hypot(s.x - me.x, s.y - me.y)); if (!isFinite(d)) d = 0; }
     Colony.add(ship.cargo, 'equip1', START_TRADER_DRILLS);
+    Colony.add(ship.cargo, 'weapon1', START_TRADER_AMMO);
     const food = Math.ceil(START_TRADER_JUMPS * Ship.jumpFood(ship, d)); if (food > 0) Colony.add(ship.cargo, 'food', food);
     ship.pax = 0; World.save(); return true;
   }

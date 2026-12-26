@@ -493,7 +493,7 @@
     // планируем торможение по пути, который останется ПОСЛЕ разворота, иначе догоняем график на полной тяге.
     const lead = f.heading == null ? 0 : (1 - Math.cos(Math.atan2(Math.sin(f.heading - Math.atan2(-rvy, -rvx)), Math.cos(f.heading - Math.atan2(-rvy, -rvx))))) / 2 * (Math.PI / (f.turnW || TURN_RATE) + 2 * (f.turnSpin || 0));
     const remainAhead = Math.max(0, remain - rv0 * lead);
-    const vWant = Math.min(f.maxSpeed, f.cruise ?? Infinity, brakeSpeed(remainAhead, a0, AP_BRAKE), remain * 1.2 + 0.5);
+    const vWant = Math.min(f.maxSpeed, f.cruise ?? Infinity, f.vSlow ?? Infinity, brakeSpeed(remainAhead, a0, AP_BRAKE), remain * 1.2 + 0.5);
     const aMax = accelAt(f.accel, rv0);
     // Нужная тяга: к желаемой скорости за кадр, за вычетом гравитации.
     const wx = (tvx + ux * vWant - f.vx) / dt - g.x, wy = (tvy + uy * vWant - f.vy) / dt - g.y;
@@ -748,6 +748,7 @@
   }
   // Тяга за кадр в ручном режиме (k — нажатые действия (js/keys.js)); возвращает, была ли тяга.
   function manualStep(s, dt) {
+    if (s.edgeAP) return;                                // край системы под запретом выхода — ведёт автопилот (edgeStep)
     const k = manKeys, can = s.fuel > 0 && s.accel > 0 && !Ship.sosOf(World.active()) && !World.active().dead;
     turnHold(s, (k.turnR ? 1 : 0) - (k.turnL ? 1 : 0), dt, s.turnW ?? TURN_RATE, s.turnSpin ?? 0);   // против часовой — Q (ось y экрана вниз); инерция от массы
     const v0 = Math.hypot(s.vx, s.vy), a = can ? accelAt(s.accel, v0) * dt : 0;
@@ -766,7 +767,7 @@
     if (used > 0) { useFuel(used * s.accel / accelAt(s.accel, v0)); s.thrust = true; }
   }
   // СТРЕЛЬБА В БОЕВОМ РЕЖИМЕ (слово пользователя 2026-12-19: «клавиша R включает ручное управление… это боевой режим; в нём щелчок
-  // мыши по объекту вызывает стрельбу по нему»). Бьют ВСЕ орудия корабля (designPlaced), каждое — не чаще GUN_RELOAD с (игровых);
+  // мыши по объекту вызывает стрельбу по нему»). Бьют ВСЕ орудия корабля (designPlaced), каждое — после своего выстрела и перезарядки gunCycle (игровые с);
   // выстрел — GunFx (вид, скорость, дальность из data.js), цель — живая точка (`at()` объекта), ракеты доворачивают за ней.
   // Урона нет: боя в игре ещё нет (ТЗ §5.5, План §0г) — только выстрел.
   // РАСХОД (слово пользователя 2026-12-19: «не забудь о расходе снарядов в трюме и энергии»): боеприпас — компонент «Оружие»
@@ -776,25 +777,17 @@
   const shots = [], gunReady = {};
   // СЕКТОРЫ ОБСТРЕЛА (слово пользователя 2026-12-19: «у разных орудий разная дальность и сектор обстрела в зависимости от
   // расположения на корабле»). Палуба орудия — в осях силуэта (как shipCells: столбец — к носу, строка — поперёк, от центра рамки
-  // палуб): полусфера GUN_HALF в сторону от центра корабля, орудие в центре — вперёд, как носовое (ДОПУЩЕНИЕ: числа в ТЗ нет).
-  const GUN_HALF = Math.PI / 2;
+  // палуб): сектор в сторону от центра корабля, орудие в центре — вперёд, как носовое; ширина — по виду орудия (GUN_ARC: кинетика 180°,
+  // луч 90°, ракеты 360°, ТЗ §10.2), расчёт — gunMounts (ships.js).
   let gunsKey = '', gunsList = [];
   function shipGuns() {
     const W = World.active(), d = shipDesign(W); if (!d || !d.decks) return [];
     const key = d.name + '|' + JSON.stringify(d.decks); if (key === gunsKey) return gunsList;
-    let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
-    for (const [r, c] of d.decks) { minC = Math.min(minC, c); maxC = Math.max(maxC, c); minR = Math.min(minR, r); maxR = Math.max(maxR, r); }
-    const cx = (minC + maxC) / 2, cy = (minR + maxR) / 2;
     gunsKey = key;
-    gunsList = designPlaced(d).filter(m => GUN_ANIM[m.key]).map((g, i) => {
-      // ЦЕНТРАЛЬНАЯ ПАЛУБА СТРЕЛЯЕТ КАК НОСОВАЯ (слово пользователя 2026-12-19: «центральная палуба относится ко всем, но с точки
-      // зрения огня она идёт как носовая») — полусфера вперёд по курсу.
-      const lx = g.deck[1] - cx, ly = g.deck[0] - cy, mid = Math.hypot(lx, ly) < 0.5;
-      return Object.assign({}, g, { id: g.key + ':' + i, full: false, dir: mid ? 0 : Math.atan2(ly, lx), half: GUN_HALF, range: gunRange(g.key, g.tier) });
-    });
+    gunsList = gunMounts(d);   // направление и сектор по виду орудия — ships.js (общее с ядром боя)
     return gunsList;
   }
-  const gunReadyK = g => Math.max(0, Math.min(1, 1 - ((gunReady[g.id] || 0) - simT) / GUN_RELOAD));   // 1 — готово
+  const gunReadyK = g => Math.max(0, Math.min(1, 1 - ((gunReady[g.id] || 0) - simT) / gunCycle(g.key)));   // 1 — готово
   // ВКЛ/ВЫКЛ И АВТООГОНЬ ПО ОРУДИЮ (слово пользователя 2026-12-19: «нажимая на орудия, можно отключить или включить их, а также включить
   // и выключить автоогонь»). Хранится на корабль (localStorage ouro.v3.guns.<номер>): { off: {id: true}, auto: {id: true} }.
   // Автоогонь — по выделенной цели (pick), как только орудие готово, цель в его секторе и на дальности.
@@ -808,15 +801,29 @@
   function gunPrefsSave() { const p = gunPrefs(); try { localStorage.setItem(p.k, JSON.stringify({ off: p.off, auto: p.auto, prio: p.prio })); } catch (_) { /* приватный режим */ } }
   const inSector = (g, x, y) => g.full || Math.abs((d => Math.atan2(Math.sin(d), Math.cos(d)))(Math.atan2(y - ship.y, x - ship.x) - (ship.heading || 0) - g.dir)) <= g.half;
   // opts.only(g) — какими орудиями (автоогонь — одним), opts.quiet — без сообщения.
+  // Скорость цели — для упреждения (leadPoint, data.js): корабль NPC — по его пути (npcTrack), камень поля — по обращению пояса, планета и
+  // станция — по орбите; прочее — стоит.
+  function targetVel(T) {
+    if (T.vel) return T.vel();
+    if (T.rk) { const an = T.rk.a0 + T.rk.p.omega * 0.9 * simT, w = T.rk.r * T.rk.p.omega * 0.9; return { x: -Math.sin(an) * w, y: Math.cos(an) * w }; }
+    if (T.key.slice(0, 2) === 'sh') { const k = npcTrack(+T.key.slice(2), simT); return k ? { x: k.vx, y: k.vy } : { x: 0, y: 0 }; }
+    return { x: 0, y: 0 };
+  }
+  const trackOf = T => () => { const p = T.at(); if (!p) return null; const v = targetVel(T); return { x: p.x, y: p.y, h: targetH(T), vx: v.x, vy: v.y, vh: 0 }; };
+  const srcOf = () => ({ x: ship.x, y: ship.y, h: shipH(), vx: ship.vx, vy: ship.vy });
+  // КАМНИ РАЗБИВАЕТ ТОЛЬКО КИНЕТИКА (слово пользователя 2026-12-26: «так как лучи не уничтожают камни, нужно это делать только кинетическим
+  // оружием с расходом боеприпасов»): по астероиду стреляют лишь кинетические орудия (очередь — «Оружие» из трюма), лучи и ракеты молчат.
   function fireAt(T, opts = {}) {
-    const W = World.active(), P = gunPrefs(), guns = shipGuns().filter(g => !P.off[g.id] && (!opts.only || opts.only(g)));
+    const W = World.active(), P = gunPrefs(), guns = shipGuns().filter(g => !P.off[g.id] && (!opts.only || opts.only(g)) && (!T.rk || g.key === 'gun_kinetic'));
     if (!shipGuns().length) { say('Орудий нет — на корабле нет оружия (конструктор: кинетическое, энергетическое, ракеты)'); return; }
+    if (T.rk && !shipGuns().some(g => g.key === 'gun_kinetic')) { if (!opts.quiet) say('Астероид разбивает только кинетическое орудие — его на корабле нет'); return 0; }
     const p0 = T.at(); if (!p0) return;
     const aim = { x: p0.x, y: p0.y, at: T.at, h: targetH(T) }, Tk = shipTank(W), C = W.cargo = W.cargo || {};
     let n = 0, ammo = 0, energy = 0, cellsUsed = 0; const why = new Set();
     guns.forEach(g => {
-      const id = g.id; if (simT < (gunReady[id] || 0)) { why.add('перезарядка ' + GUN_RELOAD + ' с'); return; }
+      const id = g.id; if (simT < (gunReady[id] || 0)) { why.add('перезарядка ' + gunReload(g.key) + ' с'); return; }
       if (!inSector(g, p0.x, p0.y)) { why.add('цель вне сектора обстрела'); return; }
+      if (Math.hypot(p0.x - ship.x, p0.y - ship.y) > g.range) { why.add('цель дальше дальности'); return; }
       const A = GUN_ANIM[g.key], per = GUN_AMMO[g.key] || 0, cells = GUN_CELL[g.key] || 0, ck = 'energy' + g.tier;
       let ak = null;
       if (per > 0) {                                                 // «Оружие» на нажатие (очередь целиком / ракета)
@@ -826,15 +833,17 @@
       if (cells > 0 && (C[ck] || 0) < cells) { why.add('нет энергоблока ' + g.tier + ' ур. для ракеты'); return; }
       const E = ((PART_ENERGY_VALUE[g.key] || [])[g.tier - 1] || 0) * (A.time || 0);
       if (E > 0 && Tk && shipEnergy(W, Tk) < E) { why.add('не хватает энергии'); return; }
-      const sh = GunFx.fire(g.key, g.tier, { x: ship.x, y: ship.y }, aim, { vel: { x: ship.vx, y: ship.vy } });
+      let to = aim;
+      if (g.key === 'gun_energy') { const r = Scene3D.rockOnSeg(sys.planets, simT, ship.x, ship.y, shipH(), p0.x, p0.y, aim.h || shipH()); if (r) to = { x: ship.x + (p0.x - ship.x) * r.k, y: ship.y + (p0.y - ship.y) * r.k, h: aim.h }; }   // луч обрывается на камне (камень цел)
+      const sh = GunFx.fire(g.key, g.tier, { x: ship.x, y: ship.y }, to, { vel: { x: ship.vx, y: ship.vy }, track: to === aim ? trackOf(T) : null, src: srcOf });   // упреждение — gunfx
       if (!sh) return;
       if (ak) { C[ak] -= per; ammo += per; if (C[ak] <= 1e-9) delete C[ak]; }
       if (cells > 0) { C[ck] -= cells; cellsUsed += cells; if (C[ck] <= 1e-9) delete C[ck]; }
       if (E > 0 && Tk) { useFuel(E / Tk.full * ship.fuelMax); energy += E; }
-      shots.push(sh); gunReady[id] = simT + GUN_RELOAD; n++;
+      shots.push(sh); gunReady[id] = simT + gunCycle(g.key); n++;
       if (T.rk) rockKill.push({ rk: T.rk, t: simT + (typeof gunFlightTime === 'function' ? gunFlightTime(g.key, g.tier, Math.hypot(p0.x - ship.x, p0.y - ship.y)) : 0.5) });
     });
-    if (n) World.save();
+    if (n) { takeHit(); World.save(); }   // свой выстрел тоже закрывает посадку и выход на COMBAT_LOCK_T (слово пользователя 2026-12-26: «после получения урона или выстрела»)
     if (opts.quiet) return n;
     if (!guns.length) { say('Все орудия выключены — включите щелчком по орудию вверху'); return 0; }
     say(n ? (T.rk ? 'Огонь по астероиду: орудий ' + n : 'Огонь по цели «' + T.name + '»: орудий ' + n) + (ammo ? ', «Оружия» ' + ammo : '') + (cellsUsed ? ', энергоблоков ' + cellsUsed : '') + (energy ? ', энергии ' + Math.round(energy) : '') +
@@ -878,7 +887,7 @@
     const ammo = [1, 2, 3].map(t => C['weapon' + t] || 0).reduce((a, b) => a + b, 0);
     box.innerHTML = !G.length ? '<span class="gg-none">орудий нет</span>' : G.map(g => {
       const k = gunReadyK(g), off = !!P.off[g.id], col = gunColor(g.tier).body;
-      const st = off ? 'выкл' : k >= 1 ? 'готово' : 'перезарядка ' + (GUN_RELOAD * (1 - k)).toFixed(1).replace('.', ',') + ' с';
+      const st = off ? 'выкл' : k >= 1 ? 'готово' : 'перезарядка ' + (gunCycle(g.key) * (1 - k)).toFixed(1).replace('.', ',') + ' с';
       return `<span class="gg${off ? ' off' : ''}"><button data-gun="${g.id}" title="Левый щелчок — включить / выключить; правый — меню орудия" style="border-color:${col}">` +
         `<b style="color:${col}">${GUN_SHORT[g.key] || g.key} ${g.tier}</b> <i>${st}</i>${P.auto[g.id] ? ' <em>А</em>' : ''}</button></span>`;
     }).join('') + `<span class="gg-ammo" title="«Оружие» в трюме (все уровни)">боеприпас ${ammo}</span>`;
@@ -895,7 +904,7 @@
       ['Попаданий за нажатие', A.hits],
       ['Дальность', f(g.range / AU) + ' а. е.'],
       ['Скорость', g.key === 'gun_missile' ? 'разгон до c' : f(gunSpeed(g.key, g.tier) / SHIP_LIGHT * 100, 0) + ' % c'],
-      ['Перезарядка', GUN_RELOAD + ' с'],
+      ['Перезарядка', gunReload(g.key) + ' с после выстрела'],
       ['Сектор', side + (g.full ? '' : ', 180°')],
       ['Расход', [GUN_AMMO[g.key] ? GUN_AMMO[g.key] + ' «Оружие»' : '', GUN_CELL[g.key] ? GUN_CELL[g.key] + ' энергоблок ' + g.tier + ' ур.' : '', en * (A.time || 0) ? 'энергия ' + f(en * (A.time || 0), 0) : ''].filter(Boolean).join(' + ') || '—'],
     ];
@@ -905,11 +914,30 @@
       '<div class="gm-row"><span>Приоритет целей</span><select data-gm="prio">' + PRIO.map(([k, n]) => `<option value="${k}"${(P.prio[g.id] || 'pick') === k ? ' selected' : ''}>${n}</option>`).join('') + '</select></div>';
     box.hidden = false;
   }
+  // ПОТОКИ НА ПУТИ ВЫСТРЕЛА — и в полёте, не только в бою (слова пользователя 2026-12-26: «частиц потоки так же наносят урон ракете»;
+  // «на кинетику поток частиц влияет случайно детонацией части снарядов от плотности потока, на лучи — никак»; «анимацию детонации
+  // кинетических зарядов не забудь»; камни полей мешают только лучам — «исключи их, чтоб не тратить зря вычисления», «камни останутся только для
+  // лучей»: луч обрывается на камне, камень цел): снаряд кинетики в потоке рвётся с
+  // вероятностью 1 − e^(−путь × плотность ÷ заложенная ÷ SHELL_MFP); ракета в потоке теряет здоровье (missileHp) с
+  // уроном потока; лучи поток не трогает. Те же числа, что у ядра боя (js/battle-sim.js).
+  const SHELL_MFP = 400;
   function stepShots(dt) {
     for (let i = shots.length - 1; i >= 0; i--) {
       const sh = shots[i], a = sh.to && sh.to.at && sh.to.at();   // цель движется — точка прицела за ней
       if (a) { sh.to.x = a.x; sh.to.y = a.y; }
-      if (!GunFx.step(sh, dt)) shots.splice(i, 1);
+      const before = sh.parts.map(p => ({ x: p.x, y: p.y, live: p.live, done: p.done }));
+      if (!GunFx.step(sh, dt)) { shots.splice(i, 1); continue; }
+      const h = shipH();
+      sh.parts.forEach((p, j) => {
+        const b = before[j]; if (!p.live || p.done || b.done || p.x == null || b.x == null) return;
+        if (sh.A.kind === 'burst') {
+          const q = Streams.dps(sys.streams, simT, p.x, p.y, 0) / Streams.DPS;
+          if (q > 0 && Math.random() < 1 - Math.exp(-Math.hypot(p.x - b.x, p.y - b.y) * q / SHELL_MFP)) GunFx.pop(sh, p);
+        } else if (sh.A.kind === 'missile') {
+          if (p.hp == null) p.hp = missileHp(sh.tier);
+          p.hp -= Streams.dps(sys.streams, simT, p.x, p.y, 0) * dt; if (p.hp <= 0) GunFx.pop(sh, p);
+        }
+      });
     }
   }
   // ДУГИ ОБСТРЕЛА вокруг корабля в бою: на дальности каждого орудия — его сектор (цвет уровня, gunColor); ЯРКОСТЬ ГРАНИЦЫ — готовность
@@ -1282,6 +1310,7 @@
       if (throttle) { // ручная тяга на маршруте; автопилот продолжит с новой крейсерской скоростью
         manualThrust(s, dt); s.x += s.vx * dt; s.y += s.vy * dt; return;
       }
+      if (streamGuard(s, dt)) { propagate(s, dt, MU_SUN * sys.star.mass); s.thrust = false; s.th = 0; return; }   // поток — щитом к нему, по инерции
       const before = s.fuelUsed || 0;
       const ev = flightStep(s, simT, dt);
       useFuel((s.fuelUsed || 0) - before);
@@ -1458,7 +1487,8 @@
     drawOverlay(c);
     const P = shipPose(), hid = ship.hidden > 0 || shipVeiled() || onGround(ship.state === 'landed', ship.planet), list = npcMesh.slice(), beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
     const st = beta > 0.2 && ['flying', 'warpout', 'coast', 'adrift'].includes(ship.state) ? Math.min(1, ((beta - 0.2) / 0.78) ** 2) : 0;   // вытягивание от скорости — как на карте
-    if (!hid) list.push({ id: 'me', minPx: ME_PX, scale: landScale(), design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust });
+    const pitch = Math.max(-1, Math.min(1, (ship.dodgeV || 0) / dodgeVmax(Math.hypot(ship.vx, ship.vy)))) * DODGE.PITCH, roll = Math.max(-1, Math.min(1, (ship.wTurn || 0) / Math.max(0.05, ship.turnW || TURN_RATE))) * DODGE.ROLL;
+    if (!hid) list.push({ id: 'me', minPx: ME_PX, scale: landScale(), design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, pitch, roll, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust });
     S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, stations: stMesh, dust: dust3, broken: brokenKeys });
     jumpFx.forEach(drawFx); drawNear(); drawHazFx();
   }
@@ -1695,54 +1725,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     ctx.restore();
   }
 
-  // ---------- Метеорные потоки: ленты вдоль орбиты ----------
-  // Таблица положений по средней аномалии M (ORB_K точек за оборот) — считается один раз на орбиту:
-  // тысячам частиц не нужно каждый кадр решать уравнение Кеплера, берём из таблицы с интерполяцией.
-  const ORB_K = 1024;
-  function orbitTable(o) {
-    if (o.tab) return o.tab;
-    const tab = new Float64Array(ORB_K * 2);
-    let per = 0;
-    for (let k = 0; k < ORB_K; k++) {
-      const p = keplerPos({ ...o, m0: 2 * Math.PI * k / ORB_K, n: 0, dir: 1 }, 0);
-      tab[2 * k] = p.x; tab[2 * k + 1] = p.y;
-      if (k) per += Math.hypot(p.x - tab[2 * k - 2], p.y - tab[2 * k - 1]);
-    }
-    o.perimeter = per + Math.hypot(tab[0] - tab[2 * ORB_K - 2], tab[1] - tab[2 * ORB_K - 1]);
-    return (o.tab = tab);
-  }
-  // Точка и касательная орбиты при средней аномалии M.
-  function orbitAt(tab, M) {
-    let f = (M / (2 * Math.PI)) % 1; if (f < 0) f += 1;
-    const x = f * ORB_K, i = Math.floor(x) % ORB_K, j = (i + 1) % ORB_K, u = x - Math.floor(x);
-    const px = tab[2 * i] + (tab[2 * j] - tab[2 * i]) * u, py = tab[2 * i + 1] + (tab[2 * j + 1] - tab[2 * i + 1]) * u;
-    let tx = tab[2 * j] - tab[2 * i], ty = tab[2 * j + 1] - tab[2 * i + 1]; const tl = Math.hypot(tx, ty) || 1;
-    return { x: px, y: py, tx: tx / tl, ty: ty / tl };
-  }
-  // Частицы ленты — из seed потока (детерминированы). dM — сдвиг по средней аномалии от «головы»
-  // (комета-родитель / m0), больше — позади по движению. Ядро (35%) — кучно у головы, остальные —
-  // по всей дуге. lat — сдвиг поперёк ленты: у молодых — 2–4 узкие нитки, у старых — одна широкая.
-  // rate — течение вдоль ленты: частицы отстают от головы на 50–100% её орбитальной скорости (o.n), как
-  // пыль от кометы; раньше было «доля ленты в секунду» — в десятки раз быстрее самой ленты и у звезды
-  // (где по Кеплеру всё растянуто) частицы мчались. С переносом в начало дуги.
-  // Число — по площади ленты при плотности STREAM_DENSITY (как у прежних облаков), не больше STREAM_MAX.
-  const STREAM_DENSITY = 65 / (Math.PI * 2.2 * 27.5 * 27.5), STREAM_MAX = 1500, STREAM_MIN = 150;
-  function streamParts(o) {
-    orbitTable(o);
-    const rng = mulberry32(hashSeed(o.seed));
-    const g = () => (rng() + rng() + rng() - 1.5) / 1.5; // ≈ нормальное, −1…1
-    const span = 2 * Math.PI * o.arc, ring = o.arc > 0.95;
-    o.lo = ring ? -span / 2 : -span * 0.8; o.hi = ring ? span / 2 : span * 0.2;
-    const len = o.perimeter * o.arc;
-    const n = Math.max(STREAM_MIN, Math.min(STREAM_MAX, Math.round(STREAM_DENSITY * len * 2 * o.width)));
-    return Array.from({ length: n }, () => {
-      const core = rng() < 0.35;
-      const dM = core ? -Math.abs(g()) * span * 0.12 : o.lo + rng() * (o.hi - o.lo);
-      const k = Math.floor(rng() * o.strands);
-      const lat = o.strands > 1 ? (k - (o.strands - 1) / 2) * o.width * 0.7 + g() * o.width * 0.18 : g() * o.width * 0.6;
-      return { dM, lat, rate: -(0.5 + rng() * 0.5) * o.n, core, s: 0.6 + rng(), ph: rng() * 6.28 };
-    });
-  }
+  // Метеорные потоки — общий модуль js/streams.js (частицы нужны и ядру боя: урон кораблям и ракетам).
+  const eachStream = (o, skip, fn) => Streams.each(o, simT, skip, fn), STREAM_DENSITY = Streams.DENSITY;
 
   // ХВОСТЫ КОМЕТЫ в мировых координатах — один расчёт на оба вида. z — масштаб, при котором хвост не короче 18 px.
   // Два хвоста, как у настоящих комет (пользователь заметил «хвост по направлению движения»):
@@ -1765,24 +1749,6 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       { p, m: at(ux * L * 0.55, uy * L * 0.55), q: at(ux * L * 1.1, uy * L * 1.1), W0: 1 / z, W1: L * 0.07, parts: tp.ion, rgb: [150, 205, 255], k, streak: 1.4 },
       { p, m: at(-vx * Ld * 0.55, -vy * Ld * 0.55), q: at(dx * Ld, dy * Ld), W0: 2 / z, W1: Ld * (0.22 + 0.2 * k), parts: tp.dust, rgb: [255, 228, 185], k, streak: 1 }] };
   }
-  // Частицы метеорного потока: fn(x, y, прозрачность, частица) — один расчёт на оба вида.
-  function eachStream(o, skip, fn) {
-    const parts = o.parts || (o.parts = streamParts(o)), tab = o.tab;
-    const Mh = o.m0 + o.dir * o.n * simT, span = o.hi - o.lo;
-    for (let i = 0; i < parts.length; i += skip) {
-      const q = parts[i];
-      // Сдвиг от головы течёт вдоль ленты и переносится в начало дуги.
-      let dM = q.dM + q.rate * simT;
-      dM = o.lo + (((dM - o.lo) % span) + span) % span;
-      const P = orbitAt(tab, Mh - o.dir * dM);                  // позади головы — против движения
-      const widen = 0.6 + 0.8 * Math.min(1, Math.abs(dM) / (span * 0.5)); // к хвосту ленты шире
-      const edge = Math.min(1, (dM - o.lo) / (span * 0.08), (o.hi - dM) / (span * 0.05)); // концы дуги гаснут
-      const tw = 0.55 + 0.45 * Math.sin(simT * 2 + q.ph);                                   // мерцание
-      const a = (q.core ? 0.8 : 0.45) * (0.5 + 0.5 * tw) * Math.max(0, edge);
-      if (a > 0.02) fn(P.x - P.ty * q.lat * widen, P.y + P.tx * q.lat * widen, a, q);
-    }
-  }
-
   // Кометы и метеорные потоки (gen.js generateSmallBodies, keplerPos): кеплеровы орбиты вокруг звезды.
   // Комета — бледная орбита, ядро с комой и хвост от звезды: у звезды длинный и яркий, дальше
   // ~40 а. е. хвоста нет. Поток метеоров — облако частиц, вытянутое вдоль орбиты.
@@ -2726,7 +2692,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       return { key: 'sh' + id, name, at: () => { const k = npcTrack(id, simT); return k || null; },
         open: () => { const k = npcTrack(id, simT); if (k) openPoint({ x: k.x, y: k.y, follow: id }, name, v.owner || ''); } };
     }
-    if (pHit) return { key: 'p' + pHit.index, name: pHit.name, at: () => planetPos(pHit, simT), r: () => planetScreenR(pHit),
+    if (pHit) return { key: 'p' + pHit.index, name: pHit.name, at: () => planetPos(pHit, simT), vel: () => { const a = planetPos(pHit, simT), b = planetPos(pHit, simT + 0.1); return { x: (b.x - a.x) / 0.1, y: (b.y - a.y) / 0.1 }; }, r: () => planetScreenR(pHit),
       open: () => { selected = pHit; pt = null; renderPt(); renderCard(true); } };   // карточка: как лететь — кнопками в ней
     const w = toWorld(sx, sy, lineH());   // пустое место — на слое корабля
     // Точку внутри звезды выносим на границу запретной зоны.
@@ -2739,7 +2705,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   }
   function handleTap(sx, sy) {
     const T = tapTarget(sx, sy), now = performance.now();
-    if (ship.state === 'manual') { pick = T; fireAt(T); return; }   // боевой режим (R): щелчок — огонь по объекту
+    if (ship.state === 'manual') { if (T.key !== 'pt') pick = T; return; }   // боевой режим (R): щелчок — выбор цели; огонь — кнопками мыши и Пробелом (manualFire)
     const dbl = lastTap && lastTap.key === T.key && now - lastTap.t < DBL_MS && Math.hypot(sx - lastTap.x, sy - lastTap.y) < DBL_PX;
     const act = T.key === 'pt' || T.key.slice(0, 2) === 'am' || T.key.slice(0, 2) === 'lt';   // двойной щелчок — действие, а не окно
     if (!act && pick && pick.key === T.key && (selected || pt)) return;   // окно этого объекта уже открыто — выбранную в нём скорость не сбрасывать
@@ -2984,6 +2950,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   const fmtT = t => !isFinite(t) ? '—' : t < 120 ? `${Math.round(t)} с` : `${(t / 60).toFixed(1).replace('.', ',')} мин`;
   const fuelPct = dv => {
     if (!isFinite(ship.fuelMax)) return isFinite(dv) ? 'не тратится (реактор)' : '∞';
+    if (!(ship.fuelMax > 0)) return isFinite(dv) && dv > 0 ? '∞' : '0%';   // бака нет (разрушен корабль) — не делить 0 на 0
     const p = dv / ship.fuelMax * 100;
     return (p < 0.01 ? '<0,01' : p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.round(p)).toString().replace('.', ',') + '%';
   };
@@ -3006,8 +2973,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     }
     { let w = document.getElementById('g-warn');
       if (!w) { w = document.createElement('div'); w.id = 'g-warn'; $('g-speed').after(w); }
-      w.hidden = !threat;
-      if (threat) w.innerHTML = '⚠ Астероид на курсе через ' + threatT.toFixed(1).replace('.', ',') + ' с · <b>' + Keys.of('dodge') + '</b> — манёвр · держите <b>' + Keys.of('fire') + '</b> — сбить'; }
+      // ТАЙМЕР ЗАПРЕТА (слово пользователя 2026-12-26: «где-то нужно расположить таймер, который показывает, сколько времени кораблю нельзя садиться
+      // куда-либо и покидать систему после получения урона или выстрела»): своя строка под скоростью, пока идёт запрет.
+      let L = document.getElementById('g-lock'); if (!L) { L = document.createElement('div'); L.id = 'g-lock'; w.after(L); }
+      const left = Combat.lockLeft(ship, simT); L.hidden = !(left > 0);
+      if (left > 0) L.textContent = '🔒 Посадка и выход из системы — через ' + (left < 1 ? left.toFixed(1).replace('.', ',') : Math.ceil(left)) + ' с';
+      w.hidden = !threat && !ship.edgeAP;
+      if (ship.edgeAP) w.innerHTML = '⟲ Автопилот — край системы: разворот' + (left > 0 ? ' (выход закрыт ещё ' + Math.ceil(left) + ' с)' : '');
+      else if (threat) w.innerHTML = '⚠ Астероид на курсе через ' + threatT.toFixed(1).replace('.', ',') + ' с · <b>' + Keys.of('dodge') + '</b> — манёвр · держите <b>' + Keys.of('fire') + '</b> — сбить'; }
     $('g-speed').innerHTML = `<span>Скорость</span><b>${Math.round(kms).toLocaleString('ru-RU')} км/с</b>` +
       `<i>${pc >= 0.1 ? pc.toFixed(pc < 10 ? 1 : 0).replace('.', ',') + '% c' : '&lt;0,1% c'}</i>`;
     $('g-fuel').innerHTML = `<span>Топливо</span><b>${isFinite(ship.fuelMax) ? fuelPct(ship.fuel) : 'реактор'}</b>`;
@@ -3238,7 +3211,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // Метеорный поток — урон в секунду (слово пользователя 2026-12-25: «небольшой урон порядка 5 в секунду»; «у нас потоки разной плотности,
   // это стоит учесть»): STREAM_DPS — при плотности STREAM_DENSITY (её заложено в ленты, streamParts), дальше — пропорционально числу
   // частиц в круге STREAM_PROBE ед. вокруг корабля: голова и жилы потока бьют сильнее, разреженный хвост и длинная лента — слабее.
-  const STREAM_DPS = 5, STREAM_PROBE = 30;
+  const STREAM_DPS = Streams.DPS, STREAM_PROBE = Streams.PROBE;
   const rockK = sz => 0.8 + 0.6 * Math.max(0, Math.min(1, (sz - 0.3) / 2.4));   // крупнее камень — больнее: ×0,8…1,4 → 3–5 ударов
   function hzFeed(text, bad) {
     let el = document.getElementById('hz-feed');
@@ -3250,6 +3223,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   function hzHit(dmg, seed, why, x, y, h, quiet) {
     const a = World.active(); if (!a || a.dead) return;
     const r = Colony.shipDamage(a, dmg, seed, why); if (!r) return;
+    takeHit();                                                            // урон закрывает посадку и выход на COMBAT_LOCK_T
     hzFx.push({ t: simT, x, y, h, txt: '−' + Math.round(r.dmg), kind: 'num' });
     for (const k of r.lost || []) { const [rr, cc] = k.split(':').map(Number);
       hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); }
@@ -3268,12 +3242,51 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // чтоб сменить высоту полёта, и после того как пробел будет отпущен, корабль вернётся на прежнюю; и чтоб сигнал появлялся „манёвр — нажмите
   // пробел“ вверху под скоростью, или „зажмите F, чтоб сбить“ — тогда корабль откроет огонь по астероиду (расходует боезапас); и вообще
   // сделать по этой кнопке огонь по выделенной цели. Астероид на пути автоматом должен выделяться»). Пробел держат — корабль поднимается на
-  // DODGE.H над своим слоем (скорость DODGE.V), отпустили — возвращается. Угроза — камень, который корабль на нынешнем курсе и высоте
+  // DODGE.H над своим слоем, отпустили — возвращается. Угроза — камень, который корабль на нынешнем курсе и высоте
   // заденет в ближайшие DODGE.LOOK секунд (тот же генератор камней и та же мерка касания, что у удара). F держат — огонь по выделенной цели
   // всеми орудиями, готовыми к выстрелу (fireAt: сектор, перезарядка, боезапас). Камень, по которому стреляли, рассыпается, когда до него
   // долетит первый снаряд (gunFlightTime). Числа — допущения.
-  const DODGE = { H: 9, V: 18, LOOK: 4 };
+  // МАНЁВР F (уточнение пользователя 2026-12-26: «корабль случайно снижается или повышается по высоте, стремясь к ближайшему краю доступных
+  // высот, пока кнопка держится, и когда достигает его — идёт к противоположному краю; а если кнопку отпустить — возвращается на свою
+  // нормальную»; «но надо не забывать накренять»; «чтоб было понятно, вверх корабль уходит или вниз»): доступные высоты — толща камней полей
+  // (Scene3D.ROCK_H); при нажатии — к ближнему краю (поровну — случайно), у края — к противоположному, отпустили — домой; скорость и разгон
+  // по высоте — dodgeStep (ships.js): от скорости корабля и его тяги.
+  // Нос по ходу задирается или опускается (pitch), на повороте корабль кренится (roll); над кораблём — ▲ или ▼.
+  const DODGE = { LOOK: 4, PITCH: 0.35, ROLL: 0.5 };
+  // ГАСИТЬ СКОРОСТЬ НА МАНЁВРЕ (слово пользователя 2026-12-26: «для уворачивания от астероидов при манёвре надо гасить скорость, чтоб успеть
+  // увернуться»): F держат, камень на пути, а по высоте до него не уйти (dodgeTime дольше, чем лететь до камня) — корабль сбрасывает ход до
+  // скорости, на которой успевает (вертикальный предел тоже падает со скоростью — ищется несколькими приближениями). Ручной полёт и дрейф —
+  // маневровыми против скорости, как тормоз S (топливо — так же); автопилот — пределом скорости (ship.vSlow → vWant в flightStep).
+  function dodgeBrake(best, sh, sr, v, ux, uy, dt) {
+    const rk = best.rk, need = rk.size * 0.7 + sr + 1, dir = ship.dodgeDir || 1;
+    const dh = dir > 0 ? rk.h + need - sh : sh - (rk.h - need); if (!(dh > 0)) return;
+    const dist = best.t * v, vh = (ship.dodgeV || 0) * dir;
+    if (dodgeTime(dh, vh, v, ship.accel) <= best.t) return;
+    let vs = v; for (let i = 0; i < 4; i++) vs = Math.min(v, dist / Math.max(1e-3, dodgeTime(dh, vh, vs, ship.accel)));
+    if (ship.state === 'flying') { ship.vSlow = vs; return; }
+    if (!['manual', 'adrift', 'coast'].includes(ship.state) || !(ship.fuel > 0) || !(ship.accel > 0)) return;
+    const aNow = accelAt(ship.accel, v), b = Math.min(aNow * dt, v - vs); if (!(b > 0)) return;
+    ship.vx -= ux * b; ship.vy -= uy * b; useFuel(b * ship.accel / aNow); ship.thrust = true;
+  }
   let dodgeKey = null, fireKey = null, threat = null, threatT = 0;
+  // РУЧНОЙ ОГОНЬ В БОЕВОМ РЕЖИМЕ (слово пользователя 2026-12-26: «в ручном режиме стрельбы левая кнопка мыши — все кинетические орудия, которые
+  // достают до цели и не в перезарядке, открывают огонь; правая кнопка мыши — все лазерные орудия; пробел — ракетные; огонь ведётся туда, куда
+  // указывает стрелка мыши»): держат — стреляют, как только орудие готово (fireAt: сектор, дальность, перезарядка, боезапас). Правая кнопка,
+  // которую тянут, по-прежнему вращает камеру (огонь — только пока мышь стоит). Цель — объект под курсором, иначе точка под курсором на высоте
+  // корабля. Вне боевого режима Пробел — огонь всеми по выделенной цели. Автоогонь орудий — переключатели вверху, как и был.
+  let lmb = false, rmb = false, rmbMoved = 0, curX = 0, curY = 0;
+  cvs.addEventListener('pointermove', e => { const r = cvs.getBoundingClientRect(); curX = e.clientX - r.left; curY = e.clientY - r.top; if (rmb) rmbMoved += Math.abs(e.movementX || 0) + Math.abs(e.movementY || 0); });
+  cvs.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') return; const r = cvs.getBoundingClientRect(); curX = e.clientX - r.left; curY = e.clientY - r.top;
+    if (e.button === 0 && !e.ctrlKey) lmb = true; if (e.button === 2) { rmb = true; rmbMoved = 0; } });
+  addEventListener('pointerup', e => { if (e.button === 0) lmb = false; if (e.button === 2) rmb = false; });
+  addEventListener('blur', () => { lmb = rmb = false; });
+  function manualFire() {
+    if (ship.state !== 'manual') { lmb = rmb = false; if (fireKey && pick) fireAt(pick, { quiet: true }); return; }
+    const kinds = []; if (lmb) kinds.push('gun_kinetic'); if (rmb && rmbMoved < 6) kinds.push('gun_energy'); if (fireKey) kinds.push('gun_missile');
+    if (!kinds.length) return;
+    const T = tapTarget(curX, curY); if (!T) return;
+    fireAt(T, { only: g => kinds.includes(g.key), quiet: true });
+  }
   const rockKill = [];
   const rockAt = rk => { const an = rk.a0 + rk.p.omega * 0.9 * simT; return { x: Math.cos(an) * rk.r, y: Math.sin(an) * rk.r }; };
   const rockTarget = rk => ({ key: 'rk' + rk.key, name: 'Астероид', rk, at: () => brokenKeys.has(rk.key) ? null : rockAt(rk), r: () => Math.max(6, rk.size * kAt(rockAt(rk).x, rockAt(rk).y, rk.h)) });
@@ -3284,13 +3297,16 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (pick && pick.rk === rk) pick = null;
   }
   function threatStep(dt, a) {
-    ship.dodge = Math.max(0, Math.min(DODGE.H, (ship.dodge || 0) + (dodgeKey ? 1 : -1) * DODGE.V * dt));
+    { const h0 = a ? Scene3D.shipHeight(shipDesign(a)) + (view3.lift || 0) : 0, [lo, hi] = Scene3D.ROCK_H;
+      if (dt > 0) dodgeStep(ship, !!(dodgeKey || ship.edgeAP), Math.hypot(ship.vx, ship.vy), ship.accel, dt, lo - h0, hi - h0); }   // правило — ships.js
+    ship.vSlow = null;
     for (let i = rockKill.length - 1; i >= 0; i--) if (simT >= rockKill[i].t) { breakRock(rockKill[i].rk); rockKill.splice(i, 1); }
-    if (fireKey && pick) fireAt(pick, { quiet: true });
+    manualFire();
     threat = null;
     if (!a || a.dead || HZ_FREE.has(ship.state) || ship.hidden > 0) return;
     const v = Math.hypot(ship.vx, ship.vy); if (v < 0.5) return;
     const d = shipDesign(a), sh = Scene3D.shipHeight(d) + (view3.lift || 0) + (ship.dodge || 0), sr = S3.shipLen(d) / 2;
+    shieldTick(a, dt);
     const reach = Math.min(v * DODGE.LOOK, Scene3D.NEAR.step * Scene3D.NEAR.cells), n = Math.min(40, Math.ceil(reach / 6)), ux = ship.vx / v, uy = ship.vy / v;
     let best = null;
     for (const p of sys.planets) {
@@ -3306,10 +3322,97 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     }
     if (!best) return;
     threat = best; threatT = best.t;
+    if (dodgeKey && !ship.edgeAP) dodgeBrake(best, sh, sr, v, ux, uy, dt);
     if (!pick || pick.rk) { if (!pick || pick.rk.key !== best.rk.key) pick = rockTarget(best.rk); }   // камень на пути выделяется сам (свою цель игрока не сбиваем)
   }
+  // РАЗВОРОТ У КРАЯ СИСТЕМЫ (слова пользователя 2026-12-26: «когда корабль упирается в край системы, а покинуть её нельзя из-за запрета по таймеру
+  // после получения урона, нужно сделать разворотный манёвр с изменением высоты»; «для игрока тоже на время автопилотом нужно его делать, даже если
+  // управление ручное, и писать вверху под скоростью „автопилот — край системы“»): корабль у края (EDGE.IN радиуса), уходит наружу, выход закрыт
+  // (Combat.locked) — автопилот берёт управление: нос внутрь системы, полная тяга до скорости внутрь, по высоте — тот же манёвр, что F (туда-обратно
+  // по толще); внутри EDGE.OUT радиуса и уже летит внутрь — отпускает (ручное — снова у игрока). Числа — допущения.
+  const EDGE = { IN: 0.97, OUT: 0.9 };
+  const EDGE_FREE = new Set(['flying', 'adrift', 'manual', 'mstop', 'coast']);
+  function edgeStep(dt) {
+    const s = ship, r = Math.hypot(s.x, s.y) || 1, out = (s.x * s.vx + s.y * s.vy) / r;
+    if (!EDGE_FREE.has(s.state) || !(dt > 0)) { s.edgeAP = null; return; }
+    if (!s.edgeAP) {
+      if (!(r > sys.radius * EDGE.IN && out > 0 && Combat.locked(s, simT))) return;
+      if (s.state === 'flying' || s.state === 'coast') { s.state = 'adrift'; s.eco = null; s.target = null; s.planet = null; }
+      s.edgeAP = { t: simT }; say('Автопилот — край системы: выход закрыт после попадания, разворот');
+    }
+    if (r < sys.radius * EDGE.OUT || (out < -Math.max(5, s.accel) && !Combat.locked(s, simT))) { s.edgeAP = null; say(s.state === 'manual' ? 'Разворот закончен — управление снова ваше' : 'Разворот закончен'); return; }
+    const ix = -s.x / r, iy = -s.y / r, want = Math.max(s.accel * 2, Math.hypot(s.vx, s.vy) * 0.5);
+    const dvx = ix * want - s.vx, dvy = iy * want - s.vy;
+    turnTo(Math.atan2(dvy, dvx), dt);
+    const hx = Math.cos(s.heading), hy = Math.sin(s.heading), need = Math.hypot(dvx, dvy), c = need > 1e-9 ? (dvx * hx + dvy * hy) / need : 0;
+    if (c > 0.5 && s.fuel > 0) { const a = Math.min(need / dt, accelAt(s.accel, Math.hypot(s.vx, s.vy)) * c * c); s.vx += hx * a * dt; s.vy += hy * a * dt; useFuel(a * dt); s.thrust = true; }
+  }
   let wreckSeen = false;
+  // ЩИТЫ В ПОЛЁТЕ (слова пользователя 2026-12-26: «щит должен защищать от потоков частиц, принимая урон на себя, и тогда перед корабля
+  // светится (должен садить щиты); соответственно щит должен быть с борта, с которого идёт поток частиц»; «светятся только края полукруга
+  // щита», ярче — в стороне удара, к краям — слабее). Правило щитов — ships.js (shieldMounts/shieldTake/shieldRegen), общее с боем. Заряд
+  // живёт у корабля флота (a.shieldQ — по номеру щита), питание — shieldPower (нехватка выработки — щиты только без тяги), энергия — из бака.
+  let shSup = { k: '', v: null }, shOn = true;
+  function shieldList(a) {
+    const d = shipDesign(a), L = shieldMounts(d); a.shieldQ = a.shieldQ || {};
+    for (const h of L) h.charge = a.shieldQ[h.id] != null ? a.shieldQ[h.id] : h.cap;
+    return L;
+  }
+  const shieldOnList = a => shOn ? shieldList(a) : [];                       // выключенный щит удар не держит
+  const shieldSave = (a, L) => { for (const h of L) a.shieldQ[h.id] = h.charge; };
+  function shieldTick(a, dt) {
+    const L = shieldList(a); if (!L.length) { shOn = true; return; }
+    const d = shipDesign(a), key = d.name + '|' + JSON.stringify(d.decks), tbl = typeof partsTable === 'function' ? partsTable() : null;
+    if (shSup.k !== key) shSup = { k: key, v: tbl ? shipTotals(tbl, d, 1, null, 1, 1) : null };
+    const Tk = shipTank(a), store = Tk ? Math.max(0, shipEnergy(a, Tk)) : (a.charge || 0);
+    const P = shieldPower(shSup.v, !!ship.thrust, L, dt, store); shOn = P.on;
+    if (P.fromStore) { if (Tk) useFuel(P.fromStore / Tk.full * ship.fuelMax); else a.charge = Math.max(0, (a.charge || 0) - P.fromStore); }   // щиты из накопленного
+    if (!P.on || L.every(h => h.charge >= h.cap) || P.fromStore) { if (P.fromStore) { shieldRegen(L, dt, P.pool); shieldSave(a, L); } return; }
+    let pool = P.pool;
+    if (Tk) pool = Math.min(pool, Math.max(0, shipEnergy(a, Tk)));
+    const e = shieldRegen(L, dt, pool); if (e > 0 && Tk) useFuel(e / Tk.full * ship.fuelMax);
+    shieldSave(a, L);
+  }
+  // свечение кромки щитов, принявших удар с направления inc (мировой угол, откуда пришёл удар)
+  function shieldGlow(hit, inc, sr, k) { for (const h of hit) hzFx.push({ t: simT, kind: 'shield', a: inc, mid: (ship.heading || 0) + h.mid, span: Math.PI / 2, R: sr * 1.5, k, life: 0.45 }); }
+  let flowDir = null, flowT = -1;
+  // ПРОХОД ПОТОКА НА АВТОПОЛЁТЕ (слова пользователя 2026-12-26: «когда корабль проходит поток частиц на автополёте к цели, лучше отключать
+  // двигатели и поворачиваться щитом к потоку, а пройдя его — восстанавливать направление корабля носом по курсу»; «т. е. перед входом в
+  // поток поворачиваемся щитом к потоку, выключаем двигатели, проходим поток по инерции, врубаем двигатели обратно»). Раз в GUARD.DT с — один
+  // проход по частицам: где курс (по скорости) войдёт в поток за время разворота (π ÷ поворот + 2 раскрутки + GUARD.PAD). Поток впереди или
+  // корабль в нём, щит есть — тяги нет, нос — так, чтобы к потоку смотрел щит с наибольшим зарядом (течение — Streams.flow у точки входа,
+  // против скорости частиц относительно корабля); пройден — автопилот снова ведёт (сам разворачивает нос по курсу). Числа — допущения.
+  const GUARD = { DT: 0.25, PAD: 0.5 };
+  let guard = { t: -1, on: false, inc: 0, said: false };
+  function streamAhead(s, T) {
+    const v = Math.hypot(s.vx, s.vy); if (v < 1) return null;
+    const ux = s.vx / v, uy = s.vy / v, L = v * T, R = STREAM_PROBE; let best = null;
+    for (const o of sys.streams || []) eachStream(o, 1, (x, y) => {
+      const k = (x - s.x) * ux + (y - s.y) * uy; if (k < -R || k > L) return;
+      if (Math.abs(-(x - s.x) * uy + (y - s.y) * ux) > R) return;
+      if (!best || k < best.k) best = { k, x, y }; });
+    return best;
+  }
+  function streamGuard(s, dt) {
+    const a = World.active(); if (!a || a.dead) return false;
+    if (simT - guard.t >= GUARD.DT) {
+      guard.t = simT;
+      const L = shieldList(a).filter(h => !h.dead);
+      const T = Math.PI / Math.max(0.05, s.turnW || TURN_RATE) + 2 * (s.turnSpin || 0) + GUARD.PAD, hit = L.length ? streamAhead(s, T) : null;
+      if (hit) {
+        const px = Math.max(0, hit.k), F = Streams.flow(sys.streams, simT, s.x + s.vx / Math.hypot(s.vx, s.vy) * px, s.y + s.vy / Math.hypot(s.vx, s.vy) * px, STREAM_PROBE);
+        const rx = F.n ? F.vx - s.vx : -s.vx, ry = F.n ? F.vy - s.vy : -s.vy, best = L.reduce((m, h) => (!m || h.charge > m.charge ? h : m), null);
+        guard.inc = Math.atan2(-ry, -rx); guard.mid = best.mid;
+        if (!guard.on && !guard.said) { say('Впереди поток частиц — щит к потоку, двигатели выключены, проходим по инерции'); guard.said = true; }
+        guard.on = true;
+      } else { if (guard.on) say('Поток пройден — двигатели снова ведут по курсу'); guard.on = false; guard.said = false; }
+    }
+    if (!guard.on) return false;
+    turnStep(s, guard.inc - guard.mid, dt, s.turnW ?? TURN_RATE, s.turnSpin ?? 0);
+    return true;
+  }
   function hazardStep(dt) {
+    edgeStep(dt);
     const a = World.active();
     threatStep(dt, a);
     if (!wreckSeen && a) {                        // прежнее сохранение: цитадель разрушена, а корабль числился живым — погиб
@@ -3344,16 +3447,28 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     // частица в пределах полуширины ленты (частицы летят в слое кораблей, высота — как на 3D-карте) — урон STREAM_DPS в секунду,
     // по носу вспышки. Урон копится и снимается раз в секунду, лента слева о нём молчит (цифра над кораблём — есть).
     const dens = streamDensity(ship.x, ship.y, sr), inStream = dens > 0;
+    // откуда бьёт поток: частицы летят на корабль против их скорости относительно корабля (Streams.flow, раз в 0,5 с); щит этого борта
+    // берёт урон на себя и светится кромкой, вспышки — с этого же борта; щита нет или сел — урон в корпус
+    const streamHitNow = () => {
+      const L = shieldOnList(a), sec = sectorOfAngle(flowDir - (ship.heading || 0)), r = shieldTake(L, sec, msAcc);
+      if (r.hit.length) { shieldSave(a, L); hzFx.push({ t: simT, x: ship.x, y: ship.y, h: sh, txt: 'щит −' + Math.max(1, Math.round(r.took)), kind: 'num', blue: true }); }
+      else hzHit(msAcc, ++hzN, 'метеорный поток', ship.x, ship.y, sh, true);
+      msAcc = 0; msAccT = 0;
+    };
     if (inStream) {
       const k = dens / STREAM_DENSITY;
+      if (flowDir == null || simT - flowT > 0.5) { const F = Streams.flow(sys.streams, simT, ship.x, ship.y, STREAM_PROBE + sr), rx = F.n ? F.vx - ship.vx : -ship.vx, ry = F.n ? F.vy - ship.vy : -ship.vy;
+        flowDir = Math.hypot(rx, ry) > 1e-6 ? Math.atan2(-ry, -rx) : (ship.heading || 0); flowT = simT; }
       msAcc += STREAM_DPS * k * dt; msAccT += dt;
       if ((msFlash -= dt) <= 0) {
         msFlash = (0.12 + Math.random() * 0.3) / Math.max(0.3, Math.min(4, k));   // гуще поток — чаще вспышки
-        const v = Math.hypot(ship.vx, ship.vy), ux = v > 1e-6 ? ship.vx / v : Math.cos(ship.heading || 0), uy = v > 1e-6 ? ship.vy / v : Math.sin(ship.heading || 0), sd = (Math.random() - 0.5) * sr;
-        hzFx.push({ t: simT, x: ship.x + ux * sr * 1.1 - uy * sd, y: ship.y + uy * sr * 1.1 + ux * sd, h: sh + (Math.random() - 0.5) * sr * 0.6, kind: 'flash', life: 0.35 });
+        const L = shieldOnList(a), sec = sectorOfAngle(flowDir - (ship.heading || 0)), cov = L.filter(h => !h.dead && h.charge > 1e-9 && h.cover.includes(sec));
+        if (cov.length) shieldGlow(cov, flowDir, sr, Math.min(1, 0.35 + k * 0.25));
+        else { const ux = Math.cos(flowDir), uy = Math.sin(flowDir), sd = (Math.random() - 0.5) * sr;
+          hzFx.push({ t: simT, x: ship.x + ux * sr * 1.1 - uy * sd, y: ship.y + uy * sr * 1.1 + ux * sd, h: sh + (Math.random() - 0.5) * sr * 0.6, kind: 'flash', life: 0.35 }); }
       }
-      if (msAccT >= 1) { hzHit(msAcc, ++hzN, 'метеорный поток', ship.x, ship.y, sh, true); msAcc = 0; msAccT = 0; }
-    } else if (msAcc > 0) { hzHit(msAcc, ++hzN, 'метеорный поток', ship.x, ship.y, sh, true); msAcc = 0; msAccT = 0; }
+      if (msAccT >= 1) streamHitNow();
+    } else { if (msAcc > 0) { if (flowDir == null) flowDir = ship.heading || 0; streamHitNow(); } flowDir = null; }
     if (a.dead) return;
     // кометы: ядро — гибель, пылевой хвост — урон астероида в секунду, газовый (сдуваемый звездой) поток — вдвое меньше
     let rate = 0, why = '';
@@ -3374,12 +3489,15 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   }
   // Плотность метеорных потоков у точки: частиц в круге STREAM_PROBE (+ корпус) на единицу площади; 0 — вне потоков.
   function streamDensity(x0, y0, sr) {
-    const R = STREAM_PROBE + (sr || 0); let n = 0;
-    for (const o of sys.streams || []) eachStream(o, 1, (x, y) => { if (Math.abs(x - x0) < R && Math.abs(y - y0) < R && Math.hypot(x - x0, y - y0) < R) n++; });
-    return n / (Math.PI * R * R);
+    return Streams.density(sys.streams, simT, x0, y0, STREAM_PROBE + (sr || 0));
   }
   // цифра урона всплывает над кораблём и гаснет за 1,5 с; обломки камня разлетаются и гаснут
   function drawHazFx() {
+    if (Math.abs(ship.dodgeV || 0) > 0.5 && !(ship.hidden > 0)) {           // куда уходит манёвр F
+      const s = toScreen(ship.x, ship.y, v3 ? shipH() : 0), up = ship.dodgeV > 0;
+      ctx.save(); ctx.textAlign = 'center'; ctx.font = 'bold 16px sans-serif'; ctx.fillStyle = up ? '#8fe08f' : '#ffb35c';
+      ctx.fillText(up ? '▲' : '▼', s.x + 22, s.y - 6); ctx.font = '11px sans-serif'; ctx.fillText(up ? 'вверх' : 'вниз', s.x + 22, s.y + 8); ctx.restore();
+    }
     for (let i = hzFx.length - 1; i >= 0; i--) if (simT - hzFx[i].t > (hzFx[i].life || 1.5)) hzFx.splice(i, 1);
     if (!hzFx.length) return;
     ctx.save(); ctx.textAlign = 'center'; ctx.font = 'bold 15px sans-serif';
@@ -3389,9 +3507,18 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
         const s = toScreen(f.x, f.y, f.h), R = 4 + age * 14, g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, R * 2);
         g.addColorStop(0, 'rgba(255,255,240,' + al + ')'); g.addColorStop(0.35, 'rgba(255,210,120,' + al * 0.7 + ')'); g.addColorStop(1, 'rgba(255,150,60,0)');
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, R * 2, 0, Math.PI * 2); ctx.fill();
+      } else if (f.kind === 'shield') {        // кромка полукруга щита: ярче в стороне удара, к концам дуги — слабее
+        const H = shipH(), N = 24; ctx.lineWidth = 3; ctx.lineCap = 'round';
+        for (let i = 0; i < N; i++) {
+          const t0 = f.mid - f.span + 2 * f.span * i / N, t1 = t0 + 2 * f.span / N, tm = (t0 + t1) / 2;
+          const off = Math.abs(Math.atan2(Math.sin(tm - f.a), Math.cos(tm - f.a))) / (2 * f.span), q = Math.max(0, 1 - off * 1.6);
+          const A = toScreen(ship.x + Math.cos(t0) * f.R, ship.y + Math.sin(t0) * f.R, H), B2 = toScreen(ship.x + Math.cos(t1) * f.R, ship.y + Math.sin(t1) * f.R, H);
+          ctx.strokeStyle = 'rgba(130,210,255,' + (al * f.k * (0.15 + 0.85 * q * q)) + ')';
+          ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B2.x, B2.y); ctx.stroke();
+        }
       } else if (f.kind === 'num') {
         const s = toScreen(ship.x, ship.y, Scene3D.shipHeight(shipDesign(World.active())));
-        ctx.fillStyle = 'rgba(255,90,70,' + al + ')'; ctx.strokeStyle = 'rgba(0,0,0,' + al * 0.8 + ')'; ctx.lineWidth = 3;
+        ctx.fillStyle = f.blue ? 'rgba(120,200,255,' + al + ')' : 'rgba(255,90,70,' + al + ')'; ctx.strokeStyle = 'rgba(0,0,0,' + al * 0.8 + ')'; ctx.lineWidth = 3;
         ctx.strokeText(f.txt, s.x, s.y - 22 - age * 30); ctx.fillText(f.txt, s.x, s.y - 22 - age * 30);
       } else {
         const s = toScreen(f.x, f.y, f.h), R = 4 + age * 26 * f.v;
@@ -3443,8 +3570,13 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     // __dbg().run(с) — прокрутить время игры вперёд шагами по 0,05 с (проверка долгих полётов).
     nb: () => nbScreens().map(q => ({ name: q.o.s.name, sky: q.sky && [Math.round(q.sky.x), Math.round(q.sky.y)], edge: q.edge && [Math.round(q.edge.x), Math.round(q.edge.y)] })),   // места ближних звёзд на экране
     sdens: (x, y) => streamDensity(x, y, 0) / STREAM_DENSITY,   // плотность потока у точки к заложенной (урон × это)
+    shields: () => { const a = World.active(); return { on: shOn, flowDir, guard, list: shieldList(a).map(h => ({ id: h.id, cover: h.cover, charge: +h.charge.toFixed(2), cap: h.cap })), fx: hzFx.map(f => f.kind) }; },   // щиты в полёте (проверка)
     streamPt: k => { let p = null; eachStream(sys.streams[k || 0], 1, (x, y) => { if (!p) p = { x, y }; }); return p; },   // точка в ленте потока (проверка урона)
     loot: () => lootHere().map(x => ({ id: x.id, goods: x.goods, pos: lootPos(x) })), takeLoot: id => { ship.ltPick = id; },
+    lead: (gun, tier) => { if (!pick) return null; const T = trackOf(pick)(), S = srcOf(); if (!T) return null;   // упреждение по выделенной цели (проверка)
+      const L = leadPoint(S, { x: S.vx, y: S.vy, h: 0 }, T, { x: T.vx, y: T.vy, h: T.vh }, gun === 'gun_missile' ? leadMissile(Math.hypot(S.vx, S.vy)) : leadKinetic(gun, tier, { x: S.vx, y: S.vy }));
+      return { target: T, lead: L, miss: Math.hypot(L.x - T.x, L.y - T.y) }; },
+    mfire: (kinds, wx, wy) => { fireAt({ key: 'pt', name: 'точка', at: () => ({ x: wx, y: wy }) }, { only: g => kinds.includes(g.key) }); return notice; },   // огонь видами орудий по точке (проверка)
     hz: () => ({ threat: threat && { t: +threatT.toFixed(2), key: threat.rk.key }, pick: pick && pick.key, dodge: ship.dodge || 0, kill: rockKill.length, broken: broken.size, dmg: World.active().deckDmg, dead: World.active().deckDead, fx: hzFx.length, per: Colony.collideDmg() }),
     keys: (f, dg) => { fireKey = f ? 'test' : null; dodgeKey = dg ? 'test' : null; },   // держать огонь / манёвр (проверка)
     run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); hazardStep(0.05); lootPickStep(); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; },

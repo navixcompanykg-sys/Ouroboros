@@ -440,14 +440,17 @@ function generateSmallBodies(gstar, star) {
       const c = comets[parent];
       o = { a: c.a, e: c.e, w: c.w, m0: c.m0, dir: c.dir, n: c.n };
     } else {
-      // Доли радиуса системы (при 250 а. е. было 0,4…30 и +2…60 а. е.; сжато вместе с системой).
-      const q = rand(0.4 * AU, 0.12 * R);
-      o = orbit(q, Math.min(R, q + rand(0.4 * AU, 0.24 * R)), 0.15);
+      // ДЛИННЫЕ ОРБИТЫ ПО ВСЕЙ СИСТЕМЕ (слова пользователя 2026-12-26: «потоки… сильно концентрированы у планет и звезды, при этом большая
+      // часть системы пустая»; «задай потокам длинные орбиты»): перицентр — от 0,4 а. е. до STREAM_ORBIT.qMax радиуса, равномерно по площади
+      // (корень броска), апоцентр — дальше на STREAM_ORBIT.span радиуса, не дальше края системы. Бросков столько
+      // же, сколько было, — кометы и остальной мир не сдвигаются.
+      const q = 0.4 * AU + (STREAM_ORBIT.qMax * R - 0.4 * AU) * Math.sqrt(rng());
+      o = orbit(q, Math.min(R, q + rand(STREAM_ORBIT.span[0] * R, STREAM_ORBIT.span[1] * R)), 0.15);
     }
     const age = rng();
     streams.push({
       ...o, parent, age,
-      arc: age < 0.5 ? rand(0.02, 0.08) : rand(0.25, 1),          // доля оборота
+      arc: age < 0.5 ? rand(0.02, 0.08) : rand(STREAM_ORBIT.oldArc[0], STREAM_ORBIT.oldArc[1]),   // доля оборота (старые — не длиннее четверти орбиты)
       width: (age < 0.5 ? rand(20, 60) : rand(60, 200)),            // полуширина, мировые ед.
       strands: age < 0.5 ? 2 + Math.floor(rng() * 3) : 1,
       seed: Math.floor(rng() * 4294967296),

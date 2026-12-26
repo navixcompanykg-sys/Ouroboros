@@ -42,8 +42,7 @@ for (const p of G.SHIP_PARTS) {
 }
 
 console.log('\n3. ПРОЧНОСТЬ: 10 степеней (ТЗ §7.4.1)');
-console.log('   крайние точки — числа пользователя: 1 степень = ' + G.DUR_MIN_HITS + ' выстрела самого слабого');
-console.log('   орудия своего уровня (энергетическое), 10 степень = ' + G.DUR_MAX_HITS + ' выстрела самого мощного (ракеты).');
+console.log('   крайние точки по уровням (DUR_RANGE): ' + G.DUR_RANGE.map((r, i) => (i + 1) + ' ур. ' + r[0] + '…' + r[1]).join(', ') + ' — свои числа, к урону орудий не привязаны.');
 console.log(pad('степень', 10) + TIERS.map(t => padl(t + ' ур.', 8)).join(''));
 for (let g = 1; g <= G.DUR_GRADES; g++)
   console.log(pad(g, 10) + TIERS.map(t => padl(G.partDur(g, t), 8)).join(''));

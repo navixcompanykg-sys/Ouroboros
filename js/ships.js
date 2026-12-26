@@ -230,6 +230,46 @@ function deepThrust() {
 //    перед торможением корабль разворачивается кормой вперёд (~2 с на 180°);
 //  - торможение планируется на AP_BRAKE доли тяги: начинается раньше и мягче, запас остаётся
 //    на разворот и догон графика.
+// СИЛУЭТ КОРАБЛЯ ПО ПАЛУБАМ (перенесено из viewport.js: та же геометрия нужна и без экрана — ядру боя js/battle-sim.js). Столбец сетки —
+// вдоль корпуса (больший — к носу), строка — поперёк; нос в +X. Рисуют viewport.js (drawShipBody) и scene3d.js (hull, hullLen).
+const SHIP_ART = { gap: 0.06, nose: 0.85, tail: 0.35 };   // доли клетки: зазор, вынос носа, срез кормы
+
+// Клетки корпуса в единицах сетки, центр — в середине габарита, +X к носу.
+function shipCells(design) {
+  const d = design && design.decks && design.decks.length ? design : null;
+  if (!d) return [{ x: 0, y: 0, nose: true, tail: true }];
+  let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
+  for (const [r, c] of d.decks) {
+    if (c < minC) minC = c; if (c > maxC) maxC = c;
+    if (r < minR) minR = r; if (r > maxR) maxR = r;
+  }
+  const cx = (minC + maxC) / 2, cy = (minR + maxR) / 2;
+  return d.decks.map(([r, c]) => ({
+    x: c - cx, y: r - cy,
+    nose: c === maxC,                       // передняя палуба — с клином
+    tail: c === minC,                       // задняя — срез под двигатели
+  }));
+}
+
+// Габарит силуэта в клетках: сколько клеток вдоль и поперёк.
+function shipSpan(design) {
+  const cells = shipCells(design);
+  const xs = cells.map(p => p.x), ys = cells.map(p => p.y);
+  return { w: Math.max(...xs) - Math.min(...xs) + 1, h: Math.max(...ys) - Math.min(...ys) + 1 };
+}
+
+// МЕСТА ОРУДИЙ: направление — от центра рамки палуб к палубе орудия (центральная палуба стреляет как носовая — слово пользователя 2026-12-19),
+// половина сектора — по виду орудия (GUN_ARC, ТЗ §10.2), 360° — полная сфера. Одна мерка на экран системы (shipGuns) и ядро боя.
+function gunMounts(design) {
+  const d = design; if (!d || !d.decks) return [];
+  let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
+  for (const [r, c] of d.decks) { minC = Math.min(minC, c); maxC = Math.max(maxC, c); minR = Math.min(minR, r); maxR = Math.max(maxR, r); }
+  const cx = (minC + maxC) / 2, cy = (minR + maxR) / 2;
+  return designPlaced(d).filter(m => GUN_ANIM[m.key]).map((g, i) => {
+    const lx = g.deck[1] - cx, ly = g.deck[0] - cy, mid = Math.hypot(lx, ly) < 0.5, half = GUN_ARC[g.key] != null ? GUN_ARC[g.key] : Math.PI / 2;
+    return Object.assign({}, g, { id: g.key + ':' + i, full: half >= Math.PI - 1e-9, dir: mid ? 0 : Math.atan2(ly, lx), half, range: gunRange(g.key, g.tier) });
+  });
+}
 const AP_BRAKE = 0.5, TURN_RATE = 1.6;
 // ПОВОРОТ — ОТ РАЗГОНА, ИНЕРЦИЯ ПОВОРОТА — ОТ МАССЫ (слова пользователя 2026-12-26: «поворот должен зависеть от ускорения корабля, нужно
 // задать зависимость»; «а от размера должна зависеть инерция поворота и скорость гашения поворота» — «по массе»; «правила единые как для
@@ -255,6 +295,103 @@ function turnHold(o, dir, dt, wMax, spin) {
   const al = wMax / Math.max(0.02, spin || 0), w0 = o.wTurn || 0, want = dir * wMax;
   o.wTurn = w0 + Math.max(-al * dt, Math.min(al * dt, want - w0));
   o.heading += o.wTurn * dt;
+}
+// МАНЁВР ПО ВЫСОТЕ (F у игрока, уклонение ИИ в бою) — одно правило на мир и бой (слова пользователя 2026-12-26: «корабль очень быстро меняет
+// высоту, лучше сделать это не так быстро, а для уворачивания от астероидов при манёвре надо гасить скорость, чтоб успеть увернуться»;
+// «скорость изменения высоты должна зависеть от скорости корабля, а не быть абсолютным значением»; «11 с у тяжёлого и 24 с на месте очень
+// долго… возможно, тоже нужна не прямая зависимость»; «думаю, от 3 до 12 секунд достаточно»). Предел вертикальной скорости растёт с корнем
+// скорости корабля: V0 + K × √скорость, не больше VCAP (на месте — V0, маневровыми); разгон по высоте — A0 + AK × разгон корабля. Вся толща
+// высот (24 ед.) проходится за 3 с (быстрый юркий) … 12 с (тяжёлый на месте). Смысл торможения: медленнее летишь — камень дальше по времени,
+// а предел по высоте падает лишь корнем. Числа — допущения под слова пользователя.
+const DODGE_RULE = { V0: 2.2, K: 0.8, VCAP: 10, A0: 1.5, AK: 0.25 };
+const dodgeVmax = v => Math.min(DODGE_RULE.VCAP, DODGE_RULE.V0 + DODGE_RULE.K * Math.sqrt(Math.abs(v || 0)));
+// Шаг манёвра. o.dodge — смещение от своей высоты, o.dodgeV — вертикальная скорость, o.dodgeDir — направление (±1; 0 — домой).
+// v — скорость корабля, accel — его разгон, lo/hi — пределы смещения (толща высот − своя высота). hold — манёвр идёт (иначе — домой).
+// У края толщи — к противоположному краю.
+function dodgeStep(o, hold, v, accel, dt, lo, hi, rnd = Math.random) {
+  const vm = dodgeVmax(v), a = DODGE_RULE.A0 + DODGE_RULE.AK * Math.max(0, accel || 0), off = o.dodge || 0, w0 = o.dodgeV || 0;
+  let want;
+  if (hold) {
+    if (!o.dodgeDir) { const dn = -lo, up = hi; o.dodgeDir = Math.abs(dn - up) < 1 ? (rnd() < 0.5 ? -1 : 1) : dn < up ? -1 : 1; }
+    if (off >= hi - 1e-6) o.dodgeDir = -1; else if (off <= lo + 1e-6) o.dodgeDir = 1;
+    const edge = o.dodgeDir > 0 ? hi - off : off - lo;                         // успеть остановиться у края
+    want = o.dodgeDir * Math.min(vm, Math.sqrt(2 * a * Math.max(0, edge)));
+  } else { o.dodgeDir = 0; want = -Math.sign(off) * Math.min(vm, Math.sqrt(2 * a * Math.abs(off))); }
+  let w = w0 + Math.max(-a * dt, Math.min(a * dt, want - w0));
+  let n = off + w * dt;
+  if (n > hi) { n = hi; w = 0; } else if (n < lo) { n = lo; w = 0; }
+  if (!hold && Math.sign(n) !== Math.sign(off) && off !== 0) { n = 0; w = 0; }   // дома
+  o.dodge = n; o.dodgeV = w;
+}
+// Время уйти по высоте на dh (с места, с нынешней вертикальной скоростью vh в нужную сторону): разгон a до предела vm, дальше — ровно.
+function dodgeTime(dh, vh, v, accel) {
+  const vm = dodgeVmax(v), a = DODGE_RULE.A0 + DODGE_RULE.AK * Math.max(0, accel || 0), v0 = Math.max(0, Math.min(vm, vh || 0));
+  const t1 = (vm - v0) / a, d1 = v0 * t1 + a * t1 * t1 / 2;
+  if (dh <= d1) return (-v0 + Math.sqrt(v0 * v0 + 2 * a * dh)) / a;
+  return t1 + (dh - d1) / vm;
+}
+// ЩИТЫ — одно правило на мир и бой (ТЗ §10.3; слова пользователя 2026-12-26: щит «20 — 50 — 100»; прикрывает свой сектор и два соседних,
+// щит цитадели — носовой; урон делится поровну между щитами, прикрывающими сектор удара, сверх их заряда — пропадает; «щит должен защищать от
+// потоков частиц, принимая урон на себя… должен садить щиты… щит должен быть с борта, с которого идёт поток частиц»). Гасит: лучи, взрыв
+// ракеты рядом, волну реактора, метеорный поток. Подзаряд — энергией корабля, не быстрее PART_ENERGY_VALUE.shield в секунду; единица заряда
+// стоит PART_CAP_VALUE.shield ÷ ёмкость (полный подзаряд 1 000 / 2 000 / 3 000 — пробно).
+const SHIELD_CAP = [20, 50, 100];
+const SHIELD_KINDS = new Set(['beam', 'blast', 'flak', 'wave', 'stream']);
+const shieldRing = sec => [sec, (sec + 5) % 6, (sec + 1) % 6];
+// ПОДЗАРЯД ЩИТА — ЗА SHIELD_CHARGE_T с ПРИ ПОЛНОЙ ПОДАЧЕ (слова пользователя 2026-12-26: «нужна скорость зарядки щита примерно в 4 секунды
+// при полной подаче энергии»; «чтоб щиты чуть дольше перезаряжались, чем орудия лазерные — иначе можно сделать непробиваемые сборки»; луч —
+// 3 с): полная подача — потребление щита PART_ENERGY_VALUE.shield в секунду, значит единица заряда стоит потребление × 4 ÷ ёмкость.
+const SHIELD_CHARGE_T = 4;
+const shieldUnitE = tier => PART_ENERGY_VALUE.shield[tier - 1] * SHIELD_CHARGE_T / SHIELD_CAP[tier - 1];
+// Сектор по углу удара относительно носа (рад): 0 нос, 1–2 правый борт (носовой, кормовой), 3 корма, 4–5 левый (кормовой, носовой).
+function sectorOfAngle(a) {
+  const d = Math.atan2(Math.sin(a), Math.cos(a)) * 180 / Math.PI;
+  if (Math.abs(d) <= 30) return 0; if (d > 30 && d <= 90) return 1; if (d > 90 && d <= 150) return 2;
+  if (d < -30 && d >= -90) return 5; if (d < -90 && d >= -150) return 4; return 3;
+}
+const SECTOR_MID = [0, 60, 120, 180, -120, -60].map(x => x * Math.PI / 180);   // середина сектора от носа
+// Щиты сборки: { id, deck, tier, cover, cap, mid } — mid — середина прикрытой дуги от носа (свой сектор).
+function shieldMounts(d) {
+  return designPlaced(d).filter(p => p.key === 'shield').map((p, i) => {
+    const sec = deckSector(p.deck[0], p.deck[1]), own = sec === CITADEL_SECTOR ? 0 : sec;
+    return { id: p.deck[0] + ':' + p.deck[1] + ':' + i, deck: p.deck[0] + ':' + p.deck[1], tier: p.tier, cover: shieldRing(own), cap: SHIELD_CAP[p.tier - 1], mid: SECTOR_MID[own] };
+  });
+}
+// Принять урон щитами: list — щиты (с полем charge), sec — сектор удара. Делят поровну; есть хоть один заряженный щит — урон в корпус не идёт
+// (сверх заряда пропадает). Возврат { left (в корпус), took, hit: [щиты, принявшие урон] }.
+function shieldTake(list, sec, dmg) {
+  const H = list.filter(h => !h.dead && h.charge > 1e-9 && h.cover.includes(sec));
+  if (!H.length) return { left: dmg, took: 0, hit: [] };
+  const per = dmg / H.length; let took = 0;
+  for (const h of H) { const t = Math.min(h.charge, per); h.charge -= t; took += t; }
+  return { left: 0, took, hit: H };
+}
+// ПИТАНИЕ ЩИТОВ (слово пользователя 2026-12-26: «если мощности не хватает для щитов, то в полёте они работают только когда не работает
+// двигатель»): потребность щитов — сумма PART_ENERGY_VALUE.shield; выработки (shipTotals.energySupply) хватает на щиты сверх пассивных систем
+// и двигателей — щиты работают всегда, не хватает — только пока двигатель не тянет. Выключенный щит не держит удар и не заряжается.
+// Подзаряд — из избытка выработки над пассивными системами и (на тяге) двигателями. tot — shipTotals корабля, thrusting — двигатель тянет.
+// АККУМУЛЯТОРЫ ДЕРЖАТ ЩИТЫ (слово пользователя 2026-12-26: «щиты можно усилить аккумуляторами, если энергии не хватает, чтоб в бою брать
+// оттуда»): на тяге с нехваткой выработки щиты работают из накопленного store (заряд аккумуляторов и прочих накопителей), пока его хватает —
+// забирают своё потребление (need × dt) на работу и подзаряд; fromStore — сколько взять из накопленного.
+// storeOnly — вся энергия корабля уже сведена в накопленное (ядро боя: выработка сверх двигателей копится в store): щиты берут своё
+// потребление оттуда, сколько есть.
+function shieldPower(tot, thrusting, list, dt, store = 0, storeOnly = false) {
+  const need = list.reduce((a, h) => a + (h.dead ? 0 : PART_ENERGY_VALUE.shield[h.tier - 1]), 0);
+  if (storeOnly) { const e = Math.min(need * dt, Math.max(0, store)); return { on: store > 0, need, pool: e, fromStore: e }; }
+  const sup = (tot && tot.energySupply) || 0, pas = (tot && tot.energyPassive) || 0, drv = (tot && tot.energyDrive) || 0;
+  const enough = sup - pas - drv >= need;
+  if (enough || !thrusting) return { on: true, enough, need, pool: Math.max(0, sup - pas - (thrusting ? drv : 0)) * dt, fromStore: 0 };
+  const e = need * dt;
+  return store >= e ? { on: true, enough, need, pool: e, fromStore: e, battery: true } : { on: false, enough, need, pool: 0, fromStore: 0 };
+}
+// Подзаряд щитов за шаг: pool — энергия, отданная щитам (shieldPower); каждый щит — не быстрее своего потребления
+// PART_ENERGY_VALUE.shield. Возврат — потраченная энергия.
+function shieldRegen(list, dt, pool) {
+  let used = 0;
+  for (const h of list) { if (h.dead || h.charge >= h.cap) continue;
+    const per = shieldUnitE(h.tier), e = Math.min(pool - used, PART_ENERGY_VALUE.shield[h.tier - 1] * dt, (h.cap - h.charge) * per);
+    if (!(e > 0)) continue; h.charge += e / per; used += e; }
+  return used;
 }
 // ВЗЛЁТ (ТЗ §6.0, TAKEOFF в data.js): секунды t и секунды ПОЛНОЙ тяги thrust (весь взлёт — полная тяга).
 // body — тело системы, accel — разгон корабля С ГРУЗОМ (в нём уже мощь двигателей и масса), lift — у
@@ -839,7 +976,11 @@ const SHIP_LIBRARY = [
   // СТАРТ ИГРОКА — ТОРГОВЕЦ (решения пользователя 2026-12-13: «кораблём для дальних перелётов и шахтным оборудованием, как
   // обычный торговец»; «должен содержать колониальный модуль (пока без колонистов), иначе игрок не сможет основать колоний»;
   // класс — «Баржа с реактором 3»). Реактор 3 ур. кормит двигатели — между звёздами без топлива; 2 палубы трюма, 4 шахтёра.
-  { name: "Баржа Вольная", kind: 'transport', task: 'стартовый корабль игрока: торговля, добыча и колония без топлива (реактор 3)', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,CG],[1,4,['miner','miner','miner','miner']],[2,3,['life_support','radar','life_support','life_support','colonist','gun_kinetic']]] },
+  // Носовой щит и кинетика (слова пользователя 2026-12-26: «стартовому кораблю нужен щит и кинетическое орудие хоть одно… и примерно 50
+  // боеприпасов на старте»; «щит носовой»): щит — в цитадели (щит цитадели прикрывает нос и носовые борта), третий ЖО — на грузовой палубе
+  // вместо трюма (корма целиком под реактором 3 ур.): ЖО прежние 3 суток, трюм 16 000. Двигатели, шахтёры и трюмы — поровну на оба борта
+  // («шахтное и грузовое лучше разместить симметрично, а то я одну палубу потерял и с ней всех шахтёров»).
+  { name: "Баржа Вольная", kind: 'transport', task: 'стартовый корабль игрока: торговля, добыча и колония без топлива (реактор 3), носовой щит и кинетика', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,4,CG],[1,4,['cargo','cargo','cargo','life_support']],[2,3,['life_support','radar','life_support','shield','colonist','gun_kinetic']]] },
   // ТОРГОВЕЦ NPC С 2026-12-13 (слово пользователя: «торговцам нужен корабль помощнее стартового — баржа», «подбери оптимальный
   // из готовых для полётов к другим колониям»). Готовые баржи держат ЖО 3 суток = скачок 0,33 кпк, а прыжками такой длины
   // связаны лишь 22 из 60 пар звёзд на 2–12 кпк (у 1 кпк — все 60): между рукавами пустоты. Поэтому — «Вольная», где
@@ -892,6 +1033,57 @@ function migrateModule(x) {
   return SHIP_PART[key] ? modId(key, modTier(x)) : null;
 }
 // Дизайны игрока — своя копия библиотеки в браузере (правки конструктора); нет — исходная библиотека.
+// ЩИТЫ НА ЗАВОДСКИЕ СБОРКИ (слова пользователя 2026-12-26: «проверь все конфигурации кораблей и тем, где есть куда ставить и запас энергии,
+// поставь щиты»; «решать по типу, жертвуя тем, что менее критично для типа»). Таблицу собирает node tools/shieldfit.js: палуба и модуль,
+// который уступает место щиту 1 ур. (транспорт, добыча, колониальные — трюм или лишний шахтёр; военные — одно орудие самого частого вида,
+// трюм у них — место под боеприпасы). Сборки экономики (роли колоний, стартовые, торговцев) не тронуты. Прежняя раскладка каждой сборки
+// уходит в PRESET_UPDATES — нетронутая игроком копия обновится, изменённая — нет.
+const SHIELD_SWAP = {
+  "Баржа Телепортная":[[3,3,"cargo"]],
+  "Буксир Аккумуляторный":[[1,3,"cargo"]],
+  "Клипер Колониальный":[[1,3,"cargo"]],
+  "Челнок Дальний":[[2,3,"cargo"]],
+  "Клипер Грузовой Дальний":[[3,3,"cargo"]],
+  "Клипер Торговый":[[3,3,"cargo"]],
+  "Баржа Грузовая":[[3,4,"cargo"],[1,3,"cargo"]],
+  "Баржа Двухреакторная":[[3,4,"cargo"],[1,3,"cargo"]],
+  "Лайнер Грузовой":[[1,5,"cargo"],[1,2,"cargo"],[3,4,"cargo"]],
+  "Лайнер Скоростной":[[1,5,"cargo"],[3,4,"cargo"],[1,3,"cargo"]],
+  "Танкер Грузовой":[[1,3,"cargo"],[3,2,"cargo"]],
+  "Перехватчик":[[2,3,"gun_kinetic"]],
+  "Фрегат Боевой":[[2,3,"gun_kinetic"]],
+  "Эсминец Ракетный":[[3,3,"gun_missile"]],
+  "Рейдер Дальний":[[3,3,"gun_kinetic"]],
+  "Крейсер Ударный":[[3,4,"gun_kinetic"]],
+  "Линкор":[[1,5,"gun_kinetic"]],
+  "Штурмовик Охраны":[[2,3,"gun_kinetic"]],
+  "Ракетный Сторож":[[2,3,"gun_kinetic"]],
+  "Лучевой Рейдер":[[2,3,"gun_kinetic"]],
+  "Лучевой Рейдер Скоростной":[[1,4,"gun_kinetic"],[2,3,"gun_kinetic"]],
+  "Челнок Шахтёрский":[[2,3,"cargo"]],
+  "Клипер Атомный":[[2,3,"cargo"]],
+  "Баржа Атомная":[[3,3,"cargo"]],
+  "Баржа Карьерная":[[3,4,"cargo"],[1,4,"cargo"]],
+  "Баржа Добывающая":[[1,4,"cargo"],[3,4,"miner"]],
+  "Буксир Спасательный":[[3,4,"cargo"]],
+  "Лайнер Добывающий":[[3,3,"cargo"],[1,2,"cargo"]],
+  "Танкер Добывающий":[[1,5,"cargo"],[1,1,"miner"]],
+  "Лайнер Переселенцев":[[1,3,"cargo"],[2,3,"cargo"]],
+  "Ковчег":[[2,4,"cargo"]]
+};
+const SHIELD_SWAP_FROM = {};
+for (const [name, list] of Object.entries(SHIELD_SWAP)) {
+  const L = SHIP_LIBRARY.find(d => d.name === name); if (!L) continue;
+  SHIELD_SWAP_FROM[name] = JSON.stringify(L.decks);
+  L.decks = L.decks.map(dk => [dk[0], dk[1], dk[2].slice()]);
+  for (const [r, c, from] of list) { const dk = L.decks.find(d => d[0] === r && d[1] === c); if (!dk) continue;
+    if (from == null) dk[2].push('shield'); else { const j = dk[2].indexOf(from); if (j >= 0) dk[2][j] = 'shield'; } }
+}
+// Прежние заводские раскладки сборок, у которых раскладка менялась (JSON палуб) — см. loadDesigns.
+const PRESET_UPDATES = [
+  ...Object.entries(SHIELD_SWAP_FROM).map(([name, from]) => ({ name, from: [from] })),
+  { name: 'Баржа Вольная', from: [JSON.stringify([[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,CG],[1,4,['miner','miner','miner','miner']],[2,3,['life_support','radar','life_support','life_support','colonist','gun_kinetic']]])] },   // до 2026-12-26: без щита
+];
 const SHIPS_KEY = 'ouro.v3.ships';
 function loadDesigns() {
   try {
@@ -913,6 +1105,10 @@ function loadDesigns() {
         seeded.push(nm);
       }
       try { localStorage.setItem(SHIPS_KEY + '.seeded', JSON.stringify(seeded)); } catch (_) { /* приватный режим */ }
+      // ОБНОВЛЁННЫЕ ЗАВОДСКИЕ СБОРКИ: копия игрока, совпадающая с ПРЕЖНЕЙ заводской раскладкой до модуля (игрок её не правил), заменяется
+      // новой; изменённую игроком — не трогаем (его ввод — источник истины).
+      for (const d of s) { const up = PRESET_UPDATES.find(u => u.name === d.name), L = up && SHIP_LIBRARY.find(x => x.name === d.name);
+        if (L && up.from.includes(JSON.stringify(d.decks))) d.decks = JSON.parse(JSON.stringify(L.decks)); }
       // Тип и задача у заводских кораблей — из библиотеки (у сохранённых до 2026-12-13 их нет); оснастку не трогаем.
       for (const d of s) { const L = SHIP_LIBRARY.find(x => x.name === d.name); if (L && L.kind && !d.kind) { d.kind = L.kind; d.task = L.task; } }
       for (const nm of [START_DESIGN, SUPPLY_DESIGN].concat(ROLE_DESIGNS)) if (!s.some(d => d.name === nm)) {

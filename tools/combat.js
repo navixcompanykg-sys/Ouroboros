@@ -74,7 +74,7 @@ console.log('\n1. ЧЕМ СТРЕЛЯЕМ: урон в секунду одног
 console.log(pad('орудие', 24) + padl('дальность', 12) + padl('цикл', 8) +
   [0, 0.25, 0.5, 0.75, 1].map(r => padl(Math.round(r * 100) + ' %', 9)).join(''));
 for (const k of ['gun_kinetic', 'gun_energy', 'gun_missile']) {
-  const A = G.GUN_ANIM[k], R = G.gunRange(k, TIER), cycle = (A.time || 0) + G.GUN_RELOAD;
+  const A = G.GUN_ANIM[k], R = G.gunRange(k, TIER), cycle = G.gunCycle(k);
   const p = { guns: [{ key: k, tier: TIER, range: R, cycle, burst: G.gunBurstDamage(k, TIER) }] };
   console.log(pad(G.SHIP_PART[k].name, 24) + padl(f(R / AU) + ' а. е.', 12) + padl(cycle + ' с', 8) +
     [0, 0.25, 0.5, 0.75, 1].map(r => padl(f(G.Combat.dpsAt(p, R * r)), 9)).join(''));

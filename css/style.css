@@ -627,3 +627,5 @@ body.map:has(:is(#card, #pt-card, #nb-card):not([hidden])) #hint { visibility: h
 #g-warn[hidden] { display: none; }
 #g-warn b { color: #fff; }
 @keyframes gwarn { from { opacity: 0.65; } to { opacity: 1; } }
+#g-lock { color: #ff8f7a; font-size: 12px; margin-top: 2px; }
+#g-lock[hidden] { display: none; }

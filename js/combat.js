@@ -37,7 +37,7 @@ const Combat = (() => {
 
   // ---------- Профиль корабля: всё, что нужно бою ----------
   // Огневая мощь считается НЕ «суммой урона», а уроном в секунду: у орудий разная длительность
-  // выстрела (очередь 3 с, луч 2 с, пуск ракеты мгновенный) и общая перезарядка GUN_RELOAD.
+  // выстрела (очередь 3 с, луч 2 с, пуск ракеты мгновенный) и перезарядка вида орудия после выстрела (gunCycle).
   function profile(tbl, design, tier) {
     const st = shipTotals(tbl, design, tier);
     const guns = [];
@@ -47,7 +47,7 @@ const Combat = (() => {
       const A = GUN_ANIM[m.key] || { time: 0, hits: 1 };
       guns.push({ key: m.key, tier: t, range: gunRange(m.key, t),
         // Урон за нажатие ÷ полный цикл «выстрел + перезарядка» = урон в секунду на нулевой дистанции.
-        cycle: (A.time || 0) + GUN_RELOAD, burst: gunBurstDamage(m.key, t) });
+        cycle: gunCycle(m.key), burst: gunBurstDamage(m.key, t) });
     }
     return {
       name: design.name, tier, st, guns,
