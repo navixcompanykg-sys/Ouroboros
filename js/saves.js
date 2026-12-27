@@ -45,7 +45,8 @@ const Saves = (() => {
   function autosave() {
     const last = () => { try { return +localStorage.getItem(LAST) || 0; } catch (_) { return 0; } };
     if (!last()) try { localStorage.setItem(LAST, String(wall())); } catch (_) { return; }
-    const tick = () => { if (wall() - last() >= AUTO_MS && localStorage.getItem('ouro.v3')) write('auto').catch(() => { /* сервер не ответил — следующая попытка через 30 с */ }); };
+    const tick = () => { if (typeof World !== 'undefined' && World.sandbox && World.sandbox()) return;   // песочница боевой комнаты
+      if (wall() - last() >= AUTO_MS && localStorage.getItem('ouro.v3')) write('auto').catch(() => { /* сервер не ответил — следующая попытка через 30 с */ }); };
     setInterval(tick, 30000);
   }
   return { SLOTS, WORLDS, AUTO_MS, write, read, list, apply, autosave, summary };

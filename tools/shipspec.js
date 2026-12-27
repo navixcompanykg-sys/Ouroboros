@@ -57,7 +57,7 @@ for (const k of ['gun_kinetic', 'gun_energy', 'gun_missile']) {
     console.log(pad(p.name + ' ' + t + ' ур.', 24) + padl(G.GUN_BASE[k][t - 1], 7) +
       padl(G.GUN_AMMO[k] || '—', 8) + '   ' + pad(dmg, 25) +
       padl(f(G.gunRange(k, t) / G.AU) + ' а. е.', 20) +
-      padl(G.GUN_RANGE[k][t - 1] + ' / ' + G.GUN_RANGE_MAX, 14));
+      padl(G.GUN_RANGE[k][t - 1] + ' а. е.', 14));
   }
 }
 

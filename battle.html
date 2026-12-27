@@ -5,67 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#04060c">
 <title>Уроборос · Боевая комната</title>
-<link rel="stylesheet" href="css/style.css">
-<style>
-  html, body { margin: 0; height: 100%; background: #04060c; overflow: hidden; }
-  #v3 { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-  #cv { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  .bh { position: fixed; z-index: 5; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font: 13px system-ui, sans-serif; color: #dce7ff; }
-  .bh-l { top: 10px; left: 10px; max-width: calc(100vw - 20px); }
-  .bh-r { top: 10px; right: 10px; justify-content: flex-end; }
-  .bh .glass { padding: 6px 10px; border-radius: 8px; background: rgba(12, 18, 32, 0.82); border: 1px solid #22304e; }
-  .bh button, .bh select, .bh input { font: inherit; color: #dce7ff; background: #142038; border: 1px solid #2c3d63; border-radius: 6px; padding: 5px 9px; }
-  .bh button.on { background: #2b4f8f; border-color: #5f8fe0; }
-  .bh input { width: 7em; }
-  #b-res { position: fixed; z-index: 6; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: min(960px, calc(100vw - 24px)); max-height: calc(100vh - 120px);
-    overflow: auto; padding: 14px 16px; border-radius: 10px; background: rgba(10, 15, 28, 0.95); border: 1px solid #2c3d63; color: #dce7ff; font: 13px system-ui, sans-serif; }
-  #b-res table { border-collapse: collapse; width: 100%; margin-top: 8px; }
-  #b-res th, #b-res td { padding: 3px 8px; border-bottom: 1px solid #1c2a44; text-align: right; white-space: nowrap; }
-  #b-res th:first-child, #b-res td:first-child, #b-res td:nth-child(2), #b-res th:nth-child(2) { text-align: left; }
-  #b-res .A { color: #8fc1ff; } #b-res .B { color: #ff9f8f; }
-  @media (max-width: 1180px) { .bh-r { top: 54px; } }
-  @media (max-width: 640px) { .bh-r { top: 98px; } #b-legend { display: none; } }
-  #b-legend { position: fixed; z-index: 5; left: 10px; bottom: 10px; font: 12px system-ui, sans-serif; color: #9fb0d0; }
-</style>
 </head>
-<body>
-<canvas id="v3"></canvas>
-<canvas id="cv"></canvas>
-<div class="bh bh-l">
-  <a class="glass" href="menu.html" style="color:#dce7ff;text-decoration:none">← Меню</a>
-  <span class="glass">Зерно <input id="b-seed" type="number" value="1"></span>
-  <select id="b-fleet"></select>
-  <button id="b-new">Новый бой</button>
-</div>
-<div class="bh bh-r">
-  <span class="glass" id="b-time">—</span>
-  <span class="glass" id="b-count">—</span>
-  <button id="b-pause">Пауза</button>
-  <button data-sp="1" class="on">×1</button><button data-sp="2">×2</button><button data-sp="4">×4</button><button data-sp="8">×8</button>
-  <button id="b-fit" title="Весь бой в кадре (двойной щелчок по карте — то же)">Кадр</button>
-  <button id="b-3d" title="3D-вид системы, как в игре / схема сверху (клавиша V)">3D</button>
-</div>
-<div id="b-legend" class="glass">синие — сторона А, красные — сторона Б · колесо — масштаб · перетаскивание — сдвиг (в 3D — поворот камеры) · щелчок по кораблю — следить · пробел — пауза · V — 3D / схема</div>
-<div id="b-res" hidden></div>
+<body style="background:#04060c">
+<!-- Боевая комната — карта системы в режиме песочницы (system.html?room=1, js/system.js «БОЕВАЯ КОМНАТА НА КАРТЕ СИСТЕМЫ»): тот же рисунок и та же
+     физика, что у боя в игре. Здесь — только переход, параметры адреса (seed, fleet, star) передаются дальше. -->
 <script src="js/serve-guard.js"></script>
-<script src="js/data.js"></script>
-<script src="js/gen.js"></script>
-<script src="js/streams.js"></script>
-<script src="js/galaxy-gen.js"></script>
-<script src="js/hexsphere.js"></script>
-<script src="js/surface.js"></script>
-<script src="js/viewport.js"></script>
-<script src="js/ships.js"></script>
-<script src="js/store.js"></script>
-<script src="js/components.js"></script>
-<script src="js/parts-preset.js"></script>
-<script src="js/world.js"></script>
-<script src="js/colony.js"></script>
-<script src="js/lib/three.js"></script>
-<script src="js/scene3d.js"></script>
-<script src="js/battle-sim.js"></script>
-<script src="js/battle-draw.js"></script>
-<script src="js/battle-view.js"></script>
-<!-- Своего мира и автосохранения у комнаты нет: Saves.autosave() здесь НЕ вызывается (ТЗ §10.7) -->
+<script>location.replace('system.html?room=1' + (location.search ? '&' + location.search.slice(1) : ''));</script>
 </body>
 </html>

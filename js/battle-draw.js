@@ -4,21 +4,32 @@
 const BattleDraw = (() => {
   const SIDE = [{ fill: '#9cc6ff', stroke: '#3d7bd6', line: 1, ui: '#8fc1ff' }, { fill: '#ffb3a6', stroke: '#d65a44', line: 1, ui: '#ff9f8f' }];
   const hOf = s => (s.h || 0) + (s.dodge || 0);
-  function shots(ctx, B, toS) {
-    for (const p of B.shots) {
+  // lag — на сколько секунд показ отстаёт от последнего шага ядра (плавный показ между шагами, см. battle-view.js): снаряд рисуется там, где был lag с назад,
+  // но не позади точки выстрела. СНАРЯД КИНЕТИКИ (жалоба пользователя 2026-12-27: «не вижу снарядов кинетических, очередью идущих»): скорость настоящая —
+  // 1 ур. проходит дальность 833 ед. за 0,13 с, поэтому след не короче SHELL_MIN_PX пикселей, яркая головка и светящийся хвост; скорость и урон не меняются.
+  const SHELL_MIN_PX = 9, PULSE_T = 0.25, PULSE_MIN_PX = 14;
+  function shots(ctx, B, toS, lag = 0) {
+    for (const p0 of B.shots) {
+      let p = p0;
+      if (lag > 0 && p0.vx != null) { const back = Math.min(lag, p0.x0 != null ? Math.hypot(p0.x - p0.x0, p0.y - p0.y0) / Math.max(1e-6, Math.hypot(p0.vx, p0.vy)) : lag);
+        p = Object.assign({}, p0, { x: p0.x - p0.vx * back, y: p0.y - p0.vy * back, h: (p0.h || 0) - (p0.vh || 0) * back }); }
       const a = toS(p.x, p.y, p.h); if (a.behind) continue;
-      if (p.kind === 'shell') { const b = toS(p.x - p.vx * 0.012, p.y - p.vy * 0.012, (p.h || 0) - (p.vh || 0) * 0.012); ctx.strokeStyle = gunColor(p.tier).glow; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke(); }
-      else if (p.kind === 'missile') { const b = toS(p.x - p.vx * 0.06, p.y - p.vy * 0.06, p.h);
+      if (p.kind === 'pulse') { const C = gunColor(p.tier), back = Math.min(PULSE_T, Math.hypot(p.x - p.x0, p.y - p.y0) / Math.max(1e-6, Math.hypot(p.vx, p.vy)));
+        let b = toS(p.x - p.vx * back, p.y - p.vy * back, (p.h || 0) - (p.vh || 0) * back); const Lp = Math.hypot(b.x - a.x, b.y - a.y);
+        if (Lp < PULSE_MIN_PX && Lp > 1e-6) { const k = PULSE_MIN_PX / Lp; b = { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }; }
+        ctx.strokeStyle = C.glow; ctx.globalAlpha = 0.45; ctx.lineWidth = p.tier * 1.5 + 3; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke();
+        ctx.globalAlpha = 1; ctx.strokeStyle = C.body; ctx.lineWidth = p.tier + 0.5; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke(); continue; }
+      if (p.kind === 'shell') { const C = gunColor(p.tier); let b = toS(p.x - p.vx * 0.012, p.y - p.vy * 0.012, (p.h || 0) - (p.vh || 0) * 0.012);
+        const L = Math.hypot(b.x - a.x, b.y - a.y); if (L < SHELL_MIN_PX) { const k = L > 1e-6 ? SHELL_MIN_PX / L : 0; b = k ? { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } : b; }
+        const g = ctx.createLinearGradient(b.x, b.y, a.x, a.y); g.addColorStop(0, 'rgba(255,220,140,0)'); g.addColorStop(1, C.glow);
+        ctx.strokeStyle = g; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke();
+        ctx.fillStyle = C.body; ctx.beginPath(); ctx.arc(a.x, a.y, 1.6, 0, Math.PI * 2); ctx.fill(); continue; }
+      if (p.kind === 'missile') { const b = toS(p.x - p.vx * 0.06, p.y - p.vy * 0.06, p.h);
         const g = ctx.createLinearGradient(b.x, b.y, a.x, a.y); g.addColorStop(0, 'rgba(255,170,80,0)'); g.addColorStop(1, 'rgba(255,210,140,0.9)');
         ctx.strokeStyle = g; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke();
         ctx.fillStyle = gunColor(p.tier).body; ctx.beginPath(); ctx.arc(a.x, a.y, 2.2, 0, Math.PI * 2); ctx.fill(); }
     }
-    // лучи — от орудия к цели, пока горят
-    for (const s of B.ships) { if (!BattleSim.alive(s)) continue;
-      for (const g of s.guns) { if (!g.beam) continue; const T = g.beam.Tm || BattleSim.ship(B, g.beam.T); if (!T || T.dead) continue;
-        const a = toS(s.x, s.y, hOf(s)), b = toS(T.x, T.y, T.kind === 'missile' ? T.h : hOf(T)); if (a.behind || b.behind) continue;
-        ctx.strokeStyle = gunColor(g.tier).body; ctx.globalAlpha = 0.75; ctx.lineWidth = g.tier + 0.5;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.globalAlpha = 1; } }
+    // ЛУЧ — ЛЕТЯЩИЙ ИМПУЛЬС (скорость луча 8 а. е./с, слово пользователя 2026-12-27): яркий отрезок цвета уровня длиной PULSE_T секунды полёта, не короче PULSE_MIN_PX
   }
   // вспышки: прямое попадание снаряда — белая искра; подрыв рядом — оранжево-серое облачко с кольцом осколков; прямое попадание ракеты — белая вспышка с
   // обломками; ракета рядом или сбита — огненный шар; щит — кромка голубой дуги; реактор — волна
@@ -54,5 +65,23 @@ const BattleDraw = (() => {
     ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(p.x - 12, p.y - L * 1.3 - 8, 24, 3);
     ctx.fillStyle = k > 0.6 ? '#6fdc7a' : k > 0.3 ? '#f2c94c' : '#ff6b5a'; ctx.fillRect(p.x - 12, p.y - L * 1.3 - 8, 24 * k, 3);
   }
-  return { SIDE, hOf, shots, fx, craft, bars };
+  // ИТОГ БОЯ — таблица (прежде только в battle-view.js; теперь её же показывает боевая комната на карте системы): по кораблям — итог, прочность, урон по кораблям
+  // (палубы + щиты) и по аппаратам, получено, убито, аппараты корабля; аппараты сводкой по видам. me — номер корабля игрока (строка помечена «вы»).
+  function report(B, me) {
+    const rows = B.ships.filter(s => !s.craft).map(s => {
+      const hp = s.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0), hp0 = s.decks.reduce((a, d) => a + d.dur, 0);
+      const end = s.dead ? 'погиб' : s.fled ? 'ушёл' : 'жив';
+      const cr = B.ships.filter(c => c.craft && c.craft.parent === s.id), crD = cr.reduce((a, c) => a + (c.stats.dmgDecks || 0) + (c.stats.dmgShield || 0), 0);
+      return `<tr${s.id === me ? ' class="me"' : ''}><td class="${s.side ? 'B' : 'A'}">${s.side ? 'Б' : 'А'}</td><td>${s.design}${s.id === me ? ' — вы' : ''}</td><td>${end}</td><td>${Math.round(100 * hp / hp0)} %</td>` +
+        `<td>${Math.round((s.stats.dmgDecks || 0) + (s.stats.dmgShield || 0))}</td><td>${Math.round(s.stats.dmgToCraft || 0)}</td><td>${Math.round(s.stats.dmgTaken || 0)}</td>` +
+        `<td>${s.stats.killsShip || 0} / ${s.stats.killsCraft || 0}</td><td>${cr.length ? cr.length + ' / погибло ' + cr.filter(c => c.dead).length + ' / урон ' + Math.round(crD) : '—'}</td></tr>`; }).join('');
+    const crRows = [0, 1].flatMap(sd => [1, 2, 3].map(t => { const L = B.ships.filter(c => c.craft && c.craft.type === t && c.side === sd); if (!L.length) return '';
+      const S = k => Math.round(L.reduce((a, c) => a + (c.stats[k] || 0), 0));
+      return `<tr><td class="${sd ? 'B' : 'A'}">${sd ? 'Б' : 'А'}</td><td>${CRAFT_KIND[t].name}</td><td>${L.length} / ${L.filter(c => c.dead).length}</td><td>${S('dmgDecks')}</td><td>${S('dmgShield')}</td><td>${S('dmgToCraft')}</td><td>${S('missilesShot')}</td><td>${S('killsShip')} / ${S('killsCraft')}</td></tr>`; })).join('');
+    const act = B.activeT0 != null ? B.t - B.activeT0 : 0, win = B.over ? (B.winner === 0 ? 'победа стороны А' : B.winner === 1 ? 'победа стороны Б' : 'ничья') : 'время вышло';
+    return `<b>Итог боя: ${win}</b> · бой ${Math.round(B.t)} с, активная фаза ${Math.round(act)} с · зерно ${B.seed}` +
+      `<table><tr><th>Сторона</th><th>Корабль</th><th>Итог</th><th>Прочность</th><th>Урон по кораблям</th><th>Урон по аппаратам</th><th>Получено</th><th>Убито кораблей / аппаратов</th><th>Аппараты: всего / погибло / урон по кораблям</th></tr>${rows}</table>` +
+      (crRows ? `<div style="margin-top:10px"><b>Аппараты по видам</b></div><table><tr><th>Сторона</th><th>Аппарат</th><th>В бою / погибло</th><th>В палубы кораблей</th><th>В щиты</th><th>По аппаратам</th><th>Сбито ракет</th><th>Уничтожено кораблей / аппаратов</th></tr>${crRows}</table>` : '');
+  }
+  return { SIDE, hOf, shots, fx, craft, bars, report };
 })();

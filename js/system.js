@@ -708,6 +708,27 @@
   const MAN_SIDE = 0.5;   // ДОПУЩЕНИЕ: боковая тяга (A/D) — половина главной
   const manKeys = {}; let manAcc = null;             // manAcc — куда сейчас тянут двигатели в ручном режиме, рад (null — тяги нет)
   const manText = () => { const K = Keys.of; return `Ручное управление · ${K('turnL')}/${K('turnR')} поворот, ${K('gas')} газ, ${K('brake')} тормоз, ${K('left')}/${K('right')} вбок · ${K('mode')} — выход`; };
+  // МАСШТАБ БОЕВОГО РЕЖИМА (слово пользователя 2026-12-27: «во время боя камеру нужно приближать к кораблю при переходе в боевой режим, чтоб объекты были видимы
+  // в поле зрения (снаряды, лучи, истребители); нужно определиться, на каком масштабе они прорисовываются, а на каком нет, чтоб понять пределы масштаба
+  // боевого режима»). Рисуются они при любом масштабе (наименьший размер на экране: корабль 24 px, аппарат 5, снаряд 9, импульс луча 14); в настоящем размере
+  // корабль (≈ 15 ед.) виден, пока до края экрана не больше ≈ 4 а. е., истребитель (≈ 1,2 ед.) — ≈ 1,7 а. е.; снаряды одной очереди кинетики (шаг ≈ 82 ед.)
+  // различимы до ≈ 58 а. е. Поэтому: вход в боевой режим — камера плавно к обзору «дальность своего самого дальнобойного орудия × COMBAT_VIEW.k» до края экрана;
+  // в бою (ручной режим или стычка) масштаб — между COMBAT_VIEW.min а. е. и дальностью своего радара (12 / 16 / 20 а. е.). Числа — ДОПУЩЕНИЯ.
+  const COMBAT_VIEW = { k: 1.15, min: 1 };
+  let combatZ = null;
+  const combatOn = () => ship.state === 'manual' || !!fight;
+  const viewR = () => Math.min(cam.W, cam.H) / 2;   // пикселей от корабля до края экрана
+  function combatRadar() { const d = shipDesign(World.active()); return radarRange(Math.max(1, ...(d ? designPlaced(d).filter(p => p.key === 'radar').map(p => p.tier) : [1]))); }
+  function combatView() {
+    const d = shipDesign(World.active()), far = Math.max(0, ...(d ? gunMounts(d).map(g => g.range) : [])) || combatRadar() / 2;
+    combatZ = viewR() / Math.min(combatRadar(), far * COMBAT_VIEW.k);
+  }
+  function combatZoomStep(dt) {
+    if (!combatOn()) { combatZ = null; return; }
+    if (combatZ) { cam.zoom *= Math.pow(combatZ / cam.zoom, Math.min(1, dt * 3)); if (Math.abs(cam.zoom / combatZ - 1) < 0.01) combatZ = null; }
+    const zMin = viewR() / combatRadar(), zMax = viewR() / (COMBAT_VIEW.min * AU);
+    cam.zoom = Math.max(zMin, Math.min(zMax, cam.zoom));
+  }
   function manualToggle() {
     const s = ship, st = s.state;
     if (st === 'manual') { s.state = 'mstop'; say('Ручное управление выключено — корабль гасит скорость'); renderCard(true); return; }
@@ -719,7 +740,7 @@
     s.state = 'manual'; manAcc = null;
     view3.base += view3.off; view3.off = 0;          // поворот игрока — в курс камеры: без рывка, а дальше она смотрит точно по ускорению
     if (s.heading == null) s.heading = Math.hypot(s.vx, s.vy) > 1e-3 ? Math.atan2(s.vy, s.vx) : -Math.PI / 2;
-    pt = null; renderPt(); setFollow(true);
+    pt = null; renderPt(); setFollow(true); combatView();   // боевой режим — камера к кораблю, на дальность своих орудий
     say(manText()); renderCard(true);
   }
   // Тяга за кадр в ручном режиме (k — нажатые действия (js/keys.js)); возвращает, была ли тяга.
@@ -808,7 +829,7 @@
   function fireAt(T, opts = {}) {
     const W = World.active(), P = gunPrefs(), guns = shipGuns().filter(g => !P.off[g.id] && (!opts.only || opts.only(g)) && (!T.rk || g.key === 'gun_kinetic'));
     if (!shipGuns().length) { say('Орудий нет — на корабле нет оружия (конструктор: кинетическое, энергетическое, ракеты)'); return; }
-    if (T.key && T.key.slice(0, 2) === 'sh' && typeof BattleSim !== 'undefined') return fightFire(T, guns, opts);   // корабль NPC — настоящий бой (стычка)
+    if (T.key && ['sh', 'rm'].includes(T.key.slice(0, 2)) && typeof BattleSim !== 'undefined') return fightFire(T, guns, opts);   // корабль NPC — настоящий бой (стычка)
     if (T.rk && !shipGuns().some(g => g.key === 'gun_kinetic')) { if (!opts.quiet) say('Астероид разбивает только кинетическое орудие — его на корабле нет'); return 0; }
     const p0 = T.at(); if (!p0) return;
     const aim = { x: p0.x, y: p0.y, at: T.at, h: targetH(T) }, Tk = shipTank(W), C = W.cargo = W.cargo || {};
@@ -848,7 +869,7 @@
   // Каждый кадр: положение игрока — в ядро, шаги ядра по 0,05 с, обратно — прочность палуб (deckDmg), щиты (shieldQ), боезапас (трюм), готовность орудий.
   // Корабли NPC в стычке летят по ядру, а не по маршруту; рисунок выстрелов — общий BattleDraw. Конец — врагов не осталось, игрок погиб или оторвался
   // дальше FIGHT_FAR на FIGHT_LOST с: урон и гибель кораблей NPC пишутся им (deckDmg, dead), выжившие возвращаются на маршрут. Остов — следующий этап (План).
-  let fight = null;
+  let fight = null, ROOM = null;   // ROOM — боевая комната на карте системы (roomInit ниже)
   const FIGHT_DT = 0.05, FIGHT_FAR = 2 * radarRange(1), FIGHT_LOST = 15;
   // хозяин корабля NPC — ключ вражды: колония — по звезде, торговец — по номеру
   const hostKey = v => v.kind === 'trader' ? 'trader:' + ((String(v.owner || '').match(/#(\d+)/) || [])[1] || v.home) : 'npc:' + v.home;
@@ -864,7 +885,7 @@
   }
   function profNow(sh, shQ) { const d = shipDesign(sh), tbl = partsTable(); if (!d || !tbl) return null; const p = Combat.profile(tbl, d, 1); p.hp = hpNow(sh, shQ); return p; }
   function hostileStep(dt) {
-    if (fight || (hostT += dt) < HOST_DT) return; hostT = 0;
+    if (fight || ROOM || (hostT += dt) < HOST_DT) return; hostT = 0;
     const a = World.active(); if (!a || a.dead || !World.hostile || ['landed', 'landing'].includes(ship.state)) return;
     const R = radarRange(1), groups = {};
     for (const v of npcView) { if (v.ship.dead || npcGrounded(v) || !World.hostile(hostKey(v))) continue; const P = npcPosAt(v, simT); if (!P || Math.hypot(P.w.x - ship.x, P.w.y - ship.y) > R) continue;
@@ -874,7 +895,7 @@
       const t = Combat.trade(Combat.side(foe), me, 'ratio', 'attack'); hostLast = { key: k, edge: t.edge, meHp: me.hp, foeHp: foe.reduce((x, p) => x + p.hp, 0), n: G.length };
       if (t.edge >= HOST_EDGE) { if (fightStart(G[0].ship.id)) hzFeed('На вас напали: ' + (G[0].owner || 'враждебные корабли') + ' — у них перевес (размен ' + (t.edge === Infinity ? '∞' : t.edge.toFixed(1).replace('.', ',')) + ')', true); return; } }
   }
-  const fightShip = id => fight && fight.byNpc.get(id);
+  const fightShip = id => fight && !fight.room && fight.byNpc.get(id);
   function fightStart(npcId) {
     const v = npcView.find(x => x.ship.id === npcId), P0 = v && npcPosAt(v, simT); if (!v || !P0) return null;
     const a = World.active(), d = shipDesign(a), C = a.cargo || {}, ammo = {};
@@ -896,9 +917,10 @@
     return fight;
   }
   function fightFire(T, guns, opts) {
-    const id = +T.key.slice(2); if (!fight && !fightStart(id)) return 0;
-    let S = fightShip(id);
-    if (!S) { fightEnd('новая цель'); if (!fightStart(id)) return 0; S = fightShip(id); }
+    const id = +T.key.slice(2); let S;
+    if (fight && fight.room) S = BattleSim.ship(fight.B, id);   // боевая комната: цель — корабль ядра по номеру
+    else { if (!fight && !fightStart(id)) return 0; S = fightShip(id);
+      if (!S) { fightEnd('новая цель'); if (!fightStart(id)) return 0; S = fightShip(id); } }
     if (!S || !BattleSim.alive(S)) { if (!opts.quiet) say('Цель уже уничтожена'); return 0; }
     const me = fight.me; me.target = S.id;
     const ids = new Set(guns.map(g => g.id)); me.fireReq = { until: fight.B.t + 0.3, ids };
@@ -909,11 +931,11 @@
   function fightStep(dt) {
     if (!fight) return;
     const a = World.active(), { B, me } = fight;
-    if (!a || a.dead) { fightEnd('корабль игрока погиб'); return; }
+    if (!a || a.dead) { if (fight.room) { roomCheck(); return; } fightEnd('корабль игрока погиб'); return; }
     Object.assign(me, { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, thrust: !!ship.thrust, h: shipH() });
     const hit0 = me.hitT;
     fight.acc += Math.min(dt, 1); let n = 0;
-    while (fight.acc >= FIGHT_DT && n < 40) { BattleSim.step(B, FIGHT_DT); fight.acc -= FIGHT_DT; n++; me.x += me.vx * FIGHT_DT; me.y += me.vy * FIGHT_DT; }
+    while (fight.acc >= FIGHT_DT && n < 40) { keepPrev(B); BattleSim.step(B, FIGHT_DT); fight.acc -= FIGHT_DT; n++; me.x += me.vx * FIGHT_DT; me.y += me.vy * FIGHT_DT; }
     // обратно в игру: палубы, щиты, боезапас, готовность орудий
     const M = a.deckDmg = a.deckDmg || {}, was = a.deckDead || [];
     for (const d of me.decks) if (d.dmg > 0) M[d.key] = d.dmg;
@@ -923,6 +945,7 @@
     const C = a.cargo = a.cargo || {}; for (const k in me.ammo) { if (me.ammo[k] > 1e-9) C[k] = me.ammo[k]; else delete C[k]; }
     for (const g of me.guns) { gunReady[g.id] = simT + Math.max(0, (g.ready || 0) - B.t); if (g.key === 'gun_energy') { gunQ[g.id] = g.q ?? 1; beamEnd[g.id] = g.beam ? simT + 1 : 0; } }
     if (me.hitT !== hit0) takeHit();
+    if (fight.room) { roomCheck(); return; }
     if (!BattleSim.alive(me)) {
       Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою' }); wreckOut(a, me); shipLost(a, 'бой', me.decks.some(d => d.sector === CITADEL_SECTOR && d.dead));
       fightEnd('корабль игрока погиб'); return;
@@ -948,7 +971,7 @@
     return { k, goods };
   }
   function fightEnd(why) {
-    if (!fight) return; const f = fight; fight = null; drawCPanel();
+    if (!fight || fight.room) return; const f = fight; fight = null; drawCPanel();
     const a = World.active(); if (a && a.dead && !BattleSim.alive(f.me) && a.sx == null) wreckOut(a, f.me);
     let dead = 0;
     for (const u of f.views) { const x = f.byNpc.get(u.ship.id); if (!x) continue;
@@ -986,12 +1009,155 @@
   }
   const wreckAt = (sx, sy) => { let best = null; for (const n of wreckDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < 12 && (!best || d < best.d)) best = { d, w: n.w }; } return best; };
   // рисунок стычки: выстрелы, вспышки, аппараты, щиты и прочность кораблей в бою (общий BattleDraw)
+  // ПЛАВНЫЙ ПОКАЗ (жалоба пользователя 2026-12-27: «трясётся в полёте»): ядро шагает по FIGHT_DT, кадры чаще — рисуем между двумя последними шагами,
+  // на время рисунка подставляя положение и курс в корабли ядра (кроме корабля игрока — его ведёт игра), потом возвращаем.
+  function keepPrev(B) { for (const s of B.ships) { s._px = s.x; s._py = s.y; s._ph = s.heading; } }
+  function lerpIn(B, a) { const out = [];
+    for (const s of B.ships) { if (s.ext || s._px == null) continue; out.push([s, s.x, s.y, s.heading]); let dh = s.heading - s._ph; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+      s.x = s._px + (s.x - s._px) * a; s.y = s._py + (s.y - s._py) * a; s.heading = s._ph + dh * a; }
+    return () => { for (const [s, x, y, h] of out) { s.x = x; s.y = y; s.heading = h; } }; }
+  let roomDrawn = [];
   function drawFight() {
-    if (!fight) return; const B = fight.B;
-    BattleDraw.shots(ctx, B, toScreen); BattleDraw.fx(ctx, B, toScreen, kAt);
-    for (const x of B.ships) { if (!BattleSim.alive(x)) continue; const hh = BattleDraw.hOf(x), p = toScreen(x.x, x.y, hh); if (p.behind) continue;
-      const L = Math.max(x.craft ? 5 : 9, x.len * kAt(x.x, x.y, hh) * 0.6);
-      if (x.craft) BattleDraw.craft(ctx, x, p, L); else BattleDraw.bars(ctx, x, p, L); }
+    if (!fight) return; const B = fight.B, lag = Math.max(0, FIGHT_DT - fight.acc), back = lerpIn(B, 1 - lag / FIGHT_DT); roomDrawn = [];
+    try {
+      BattleDraw.shots(ctx, B, toScreen, lag); BattleDraw.fx(ctx, B, toScreen, kAt);
+      for (const x of B.ships) { if (!BattleSim.alive(x)) continue; const hh = BattleDraw.hOf(x), p = toScreen(x.x, x.y, hh); if (p.behind) continue;
+        // корпус корабля комнаты — как корабль NPC на карте (3D — сеткой по палубам, 2D — силуэтом палуб), в цвете стороны; корабль игрока рисует игра
+        if (fight.room && !x.craft && !x.ext && x.D) { const st = BattleDraw.SIDE[x.side];
+          if (v3) npcMesh.push({ id: 'rm' + x.id, design: x.D, style: st, x: x.x, y: x.y, h: hh, heading: x.heading });
+          else { const Lb = Math.max(9, Scene3D.hullLen(x.D) * kAt(x.x, x.y, hh)); ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(x.heading); drawShipBody(ctx, x.D, Lb, st); ctx.restore(); }
+          roomDrawn.push({ x: p.x, y: p.y, s: x }); }
+        const L = Math.max(x.craft ? 5 : 9, x.len * kAt(x.x, x.y, hh) * 0.6);
+        if (x.craft) BattleDraw.craft(ctx, x, p, L); else BattleDraw.bars(ctx, x, p, L); }
+    } finally { back(); }
+  }
+  // ---------- БОЕВАЯ КОМНАТА НА КАРТЕ СИСТЕМЫ ----------
+  // Слова пользователя 2026-12-27: «добейся того, чтоб в боевой комнате всё было 1 в 1, как при бое в системе 12 на 12»; «случайную систему для того из галактики
+  // бери реальную»; «и давай игроку 1 корабль», «полностью под управление»; «в конце боя статистику показывай его».
+  // system.html?room=1[&seed=N][&fleet=K][&star=ID] — ПЕСОЧНИЦА (World.sandbox: мир читается, ничего не сохраняется). Звезда — настоящая звезда галактики
+  // игры по зерну; бой — то же ядро BattleSim.create (звенья 4 × 3 на сторону), рисунок — тот же, что у стычки в игре (drawFight). Корабль игрока — ведущий
+  // первого звена стороны А, внешний (ext): его ведёт игрок ручным управлением, стреляют его орудия; остальные 23 — ИИ боя. Корабли NPC мира в комнате не
+  // показаны. Конец — одна сторона уничтожена или прошло ROOM_LIMIT с — таблица итога (BattleDraw.report), строка игрока помечена.
+  const ROOM_LIMIT = 900;
+  const ROOM_FLEETS = {
+    // ВСЕ ТИПЫ (слово пользователя 2026-12-27: «в боевой комнате смесь сделай, чтоб были и кинетические корабли щитовые и ангарные — все типы»): звенья —
+    // кинетика со щитами, лучи, ракеты, носители всех трёх видов аппаратов; корабль игрока — Щитоносец Дальний (кинетика)
+    all: { name: 'Все типы', w: () => [['Щитоносец Дальний', 'Щитоносец Скоростной', 'Штурмовик Охраны'], ['Лучевой Рейдер Скоростной', 'Лучевой Рейдер', 'Лучевой Рейдер'],
+      ['Ракетный Сторож', 'Ракетный Сторож', 'Ракетный Сторож'], ['Носитель Истребителей', 'Носитель Штурмовой', 'Носитель Торпедный']] },
+    mixed: { name: 'Смешанные звенья', w: () => BattleSim.WINGS },
+    typed: { name: 'Звенья по типу оружия', w: () => BattleSim.WINGS_TYPED },
+    hangar: { name: 'Носители, кинетика, лучи', w: () => [
+      ['Щитоносец Скоростной', 'Штурмовик Охраны', 'Щитоносец Дальний'],
+      ['Лучевой Рейдер Скоростной', 'Лучевой Рейдер', 'Лучевой Рейдер'],
+      ['Носитель Истребителей', 'Носитель Штурмовой', 'Носитель Торпедный'],
+      ['Носитель Истребителей', 'Штурмовик Охраны', 'Лучевой Рейдер']] },
+  };
+  function roomInit() {
+    const q = new URLSearchParams(location.search), gal = World.galaxy();
+    let seed = +q.get('seed'); if (!(seed > 0)) seed = 1 + Math.floor(Math.random() * 99999);
+    const fleet = ROOM_FLEETS[q.get('fleet')] ? q.get('fleet') : 'all', star = parseInt(q.get('star'), 10);
+    if (!(star >= 0 && star < gal.stars.length)) {   // звезда по зерну — в адрес, чтобы World прочёл её как текущую (World.currentStarId)
+      const r = mulberry32(hashSeed(seed) >>> 0); location.replace('system.html?room=1&seed=' + seed + '&fleet=' + fleet + '&star=' + Math.floor(r() * gal.stars.length)); return null; }
+    return { seed, fleet, star: gal.stars[star], over: false, meDead: false };
+  }
+  // ВЫБОР КОРАБЛЕЙ ПЕРЕД БОЕМ (слово пользователя 2026-12-27: «в боевой комнате перед боем дай выбрать корабли сторон списком кораблей справа и слева, где
+  // корабль игрока первый в списке (тоже можно выбрать из библиотеки); при нажатии в списке можно посмотреть модули и характеристики корабля»): две колонки по
+  // 12 мест (4 звена × 3), в каждом — любая сборка библиотеки; первое место стороны А — корабль игрока. Щелчок по месту — карточка сборки (roomInfo): модули
+  // по палубам, масса, разгон, поворот, энергия, прочность, щиты, радар, орудия, ангары, цена. Выбор помнится (ouro.v3.room.sides) для «Нового боя» и «Заново».
+  const ROOM_SIDES_KEY = 'ouro.v3.room.sides', ROOM_N = 12;
+  const roomLib = () => { const L = typeof loadDesigns === 'function' ? loadDesigns() : SHIP_LIBRARY, seen = new Set(), out = [];
+    for (const d of L) if (d && d.name && d.decks && d.decks.length && !seen.has(d.name)) { seen.add(d.name); out.push(d); } return out; };
+  const armed = d => designPlaced(d).some(p => GUN_ANIM[p.key] || p.key === 'hangar');
+  function roomSides() {
+    const names = new Set(roomLib().map(d => d.name)), base = ROOM_FLEETS[ROOM.fleet].w().flat();
+    let S = null; try { S = JSON.parse(localStorage.getItem(ROOM_SIDES_KEY) || 'null'); } catch (_) { /* нет — из состава */ }
+    const fix = a => Array.from({ length: ROOM_N }, (_, i) => a && names.has(a[i]) ? a[i] : base[i % base.length]);
+    return { a: fix(S && S.a), b: fix(S && S.b) };
+  }
+  function roomInfo(name) {
+    const d = findDesign(name), tbl = partsTable(); if (!d || d.name !== name) return '<i>нет сборки</i>';
+    const st = shipStats(d, designFuel(d)), tot = tbl ? shipTotals(tbl, d, 1, null, 1, 1) : null, P = designPlaced(d), f = (v, n = 0) => (+v).toLocaleString('ru-RU', { maximumFractionDigits: n });
+    const hp = Colony.deckDurs({ design: name }).reduce((a, x) => a + (x.dur || 0), 0), sh = shieldMounts(d), radT = Math.max(1, ...P.filter(p => p.key === 'radar').map(p => p.tier));
+    const guns = {}; for (const g of gunMounts(d)) { const k = g.key + ':' + g.tier; (guns[k] = guns[k] || { g, n: 0 }).n++; }
+    const gunRows = Object.values(guns).map(({ g, n }) => `<tr><td>${(SHIP_PART[g.key] || {}).name || g.key} ${g.tier} ур. × ${n}</td><td>урон ${gunDamage(g.key, g.tier)}</td><td>${f(g.range / AU, 1)} а. е.</td><td>${g.key === 'gun_missile' ? f(missileVmax(g.tier) / AU, 1) : f(gunSpeed(g.key, g.tier) / AU, 1)} а. е./с</td></tr>`).join('');
+    const hang = P.filter(p => p.key === 'hangar').map(p => (CRAFT_KIND[p.tier] || {}).name + ' × ' + ((CRAFT_KIND[p.tier] || {}).n || 0)).join(', ');
+    const decks = d.decks.map(([r, c, mods]) => { const ms = P.filter(p => p.deck[0] === r && p.deck[1] === c).map(p => ((SHIP_PART[p.key] || {}).name || p.key) + (p.tier > 1 ? ' ' + p.tier : '')).join(', ');
+      return `<tr><td>${r}:${c}</td><td>${SECTOR_NAMES[deckSector(r, c)]}</td><td>${ms || '—'}</td></tr>`; }).join('');
+    const price = typeof valueOfComps === 'function' ? valueOfComps(shipCost(null, d)) : 0;
+    return `<b>${name}</b> · ${typeof shipClassName === 'function' ? shipClassName(d) : ''} · палуб ${d.decks.length}<div class="rs-kv">` +
+      `<span>Масса</span><b>${f(tot ? tot.mass : st.mass)} т</b><span>Разгон</span><b>${f(st.accel, 1)} ед./с² (${f(st.accel / AU, 2)} а. е./с²)</b><span>Поворот</span><b>${f(turnRateOf(st.accel || 0), 2)} рад/с</b>` +
+      `<span>Энергия</span><b>даёт ${f(tot ? tot.energySupply : 0)}/с, тяга берёт ${f(tot ? tot.energyThrust || 0 : 0)}/с</b><span>Прочность палуб</span><b>${f(hp)}</b>` +
+      `<span>Щиты</span><b>${sh.length ? sh.map(h => h.cap).join(' + ') : 'нет'}</b><span>Радар</span><b>${f(radarRange(radT) / AU)} а. е.</b><span>Ангары</span><b>${hang || 'нет'}</b><span>Цена</span><b>${f(price)} крипты</b></div>` +
+      (gunRows ? `<table class="rs-t"><tr><th>Орудие</th><th>Урон</th><th>Дальность</th><th>Скорость</th></tr>${gunRows}</table>` : '<div>орудий нет</div>') +
+      `<table class="rs-t"><tr><th>Палуба</th><th>Сектор</th><th>Модули</th></tr>${decks}</table>`;
+  }
+  function roomSetup() {
+    const tbl = typeof partsTable === 'function' ? partsTable() : null; if (!tbl) { setTimeout(roomSetup, 200); return; }   // таблица компонентов грузится с сервера
+    const S = roomSides(), lib = roomLib(), grp = [['Боевые', lib.filter(d => armed(d) && !/^Опыт /.test(d.name))], ['Опытные', lib.filter(d => /^Опыт /.test(d.name))], ['Прочие', lib.filter(d => !armed(d))]];
+    const opts = sel => grp.map(([g, L]) => L.length ? '<optgroup label="' + g + '">' + L.map(d => '<option' + (d.name === sel ? ' selected' : '') + '>' + d.name + '</option>').join('') + '</optgroup>' : '').join('');
+    const col = (k, side) => S[k].map((n, i) => `<div class="rs-row${k === 'a' && !i ? ' me' : ''}" data-k="${k}" data-i="${i}"><span>${k === 'a' && !i ? 'вы' : (Math.floor(i / 3) + 1) + '.' + (i % 3 + 1)}</span><select>${opts(n)}</select></div>`).join('');
+    let box = $('room-setup'); if (!box) { box = document.createElement('div'); box.id = 'room-setup'; box.className = 'glass'; document.body.appendChild(box); }
+    box.innerHTML = `<div class="rs-head"><b>Боевая комната · ${sys.gstar.name}</b> · выберите корабли сторон (звенья по 3), щелчок по строке — модули и характеристики</div>` +
+      `<div class="rs-cols"><div class="rs-col"><div class="rs-h A">Сторона А</div>${col('a')}</div><div id="rs-info" class="rs-info"></div><div class="rs-col"><div class="rs-h B">Сторона Б</div>${col('b')}</div></div>` +
+      `<div class="rs-foot"><select id="rs-preset"><option value="">Состав…</option>${Object.entries(ROOM_FLEETS).map(([k, f]) => '<option value="' + k + '">' + f.name + '</option>').join('')}</select> <button id="rs-mirror">Б = А</button> <button id="rs-go" class="primary">В бой</button> <a class="btn" href="menu.html">Выйти</a></div>`;
+    box.hidden = false;
+    const read = () => { const o = { a: [], b: [] }; for (const r of box.querySelectorAll('.rs-row')) o[r.dataset.k][+r.dataset.i] = r.querySelector('select').value; return o; };
+    const keep = () => { try { localStorage.setItem(ROOM_SIDES_KEY, JSON.stringify(read())); } catch (_) { /* не запомнится */ } };
+    const show = r => { for (const x of box.querySelectorAll('.rs-row.on')) x.classList.remove('on'); r.classList.add('on'); $('rs-info').innerHTML = roomInfo(r.querySelector('select').value); };
+    for (const r of box.querySelectorAll('.rs-row')) { r.addEventListener('click', () => show(r)); r.querySelector('select').addEventListener('change', () => { keep(); show(r); }); }
+    show(box.querySelector('.rs-row'));
+    $('rs-preset').onchange = e => { const f = ROOM_FLEETS[e.target.value]; if (!f) return; const L = f.w().flat(); for (const r of box.querySelectorAll('.rs-row')) r.querySelector('select').value = L[+r.dataset.i % L.length]; keep(); show(box.querySelector('.rs-row')); };
+    $('rs-mirror').onclick = () => { const o = read(); for (const r of box.querySelectorAll('.rs-row[data-k="b"]')) r.querySelector('select').value = o.a[+r.dataset.i]; keep(); };
+    $('rs-go').onclick = () => { keep(); box.hidden = true; const o = read(), w = a => [0, 1, 2, 3].map(j => a.slice(j * 3, j * 3 + 3)); roomStart(w(o.a), w(o.b)); };
+  }
+  function roomStart(wa, wb) {
+    const tbl = partsTable();
+    const B = BattleSim.create({ seed: ROOM.seed, tbl, ai: true, wings: wa, wingsB: wb, sys, star: sys.gstar });
+    // корабль игрока — ведущий звена стороны А с первой сборкой списка (звенья ядро ставит в своём порядке)
+    const me = B.ships.find(s => s.side === 0 && !s.craft && s.slot === 0 && s.design === wa[0][0]) || B.ships.find(s => s.side === 0 && !s.craft); me.ext = true; me.key = 'me';
+    const a = World.active();   // песочница: корабль игрока меняется только в памяти страницы
+    for (const k of ['deckDead', 'shieldQ', 'mods', 'sos', 'route', 'tow', 'towedBy', 'mine', 'deadAt', 'deadWhy', 'sx', 'sy']) delete a[k];
+    Object.assign(a, { design: me.design, deckDmg: {}, dead: false, cargo: Object.assign({}, me.ammo), tank: SHIP_GEN_KEEP, pax: 0 });
+    try { a.food = Ship.lifeCap(tbl, Ship.stats(tbl, a)); } catch (_) { /* без ЖО ручное управление закрыто SOS */ }
+    Object.assign(ship, shipFromDesign()); if (ship.state === 'landed') ship.state = 'orbit';
+    manualToggle();
+    Object.assign(ship, { x: me.x, y: me.y, vx: 0, vy: 0, heading: me.heading });
+    fight = { B, me, byNpc: new Map(), views: [], acc: 0, farT: 0, owner: null, room: true };
+    ROOM.B = B; selected = null; pick = null; renderCard(true); roomUi();   // карточка стартовой планеты в комнате не нужна
+    hzFeed('Боевая комната: ' + sys.gstar.name + ' · вы — «' + me.design + '» (сторона А) · R — ручное управление, щелчок — цель, Пробел — огонь', true);
+  }
+  function roomCheck() {
+    const { B, me } = fight;
+    if (!ROOM.meDead && !BattleSim.alive(me)) { ROOM.meDead = true; hzFeed('Ваш корабль уничтожен — бой идёт дальше', true); }
+    if (!ROOM.over && (B.over || B.t >= ROOM_LIMIT)) { ROOM.over = true; roomResults(); }
+  }
+  const roomShipAt = (sx, sy) => { let best = null, bd = 14; for (const n of roomDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < bd) { bd = d; best = n.s; } } return best; };
+  function roomTarget(s) {
+    let last = { x: s.x, y: s.y, vx: s.vx, vy: s.vy, h: BattleDraw.hOf(s) };
+    return { key: 'rm' + s.id, name: s.design + ' (' + (s.side ? 'Б' : 'А') + ')', open: () => {},
+      at: () => { const x = fight && BattleSim.ship(fight.B, s.id); if (x && BattleSim.alive(x)) last = { x: x.x, y: x.y, vx: x.vx, vy: x.vy, h: BattleDraw.hOf(x) }; return last; } };
+  }
+  const roomTargets = () => fight && fight.room ? fight.B.ships.filter(x => BattleSim.alive(x) && !x.craft && x.side !== fight.me.side).map(x => ({ w: { x: x.x, y: x.y }, T: roomTarget(x) })) : [];
+  function roomUi() {
+    // ПАНЕЛЬ КОМНАТЫ — в левом нижнем углу, в общем потоке панелей (#bot-l), не поверх приборов (слово пользователя 2026-12-27: «окно боевой комнаты никак не
+    // убрать без последствий, убери его, чтоб не мешало, в иное место»); щелчок по заголовку сворачивает до строки (помнится)
+    let bar = $('room-bar'); if (!bar) { bar = document.createElement('div'); bar.id = 'room-bar'; bar.className = 'glass'; const L = $('bot-l'); if (L) L.insertBefore(bar, L.firstChild); else document.body.appendChild(bar); }
+    try { bar.classList.toggle('min', localStorage.getItem('ouro.v3.roombar') === 'min'); } catch (_) { /* не запомнится */ }
+    bar.innerHTML = '<b id="rm-head" title="Свернуть / развернуть">Боевая комната ▾</b> <span id="rm-info"></span> <span class="rm-more"><select id="rm-fleet">' + Object.entries(ROOM_FLEETS).map(([k, f]) => '<option value="' + k + '"' + (k === ROOM.fleet ? ' selected' : '') + '>' + f.name + '</option>').join('') + '</select>' +
+      ' <button id="rm-new">Новый бой</button> <button id="rm-again">Заново</button> <a class="btn" href="menu.html">Выйти</a></span>';
+    $('rm-head').onclick = () => { const m = bar.classList.toggle('min'); try { localStorage.setItem('ouro.v3.roombar', m ? 'min' : ''); } catch (_) { /* не запомнится */ } };
+    $('rm-new').onclick = () => { location.href = 'system.html?room=1&fleet=' + $('rm-fleet').value; };
+    $('rm-again').onclick = () => { location.href = 'system.html?room=1&seed=' + ROOM.seed + '&fleet=' + $('rm-fleet').value + '&star=' + sys.gstar.id; };
+    roomHud();
+  }
+  function roomHud() {
+    const el = $('rm-info'); if (!el || !fight || !fight.room) return; const B = fight.B, n = k => B.ships.filter(s => s.side === k && !s.craft && BattleSim.alive(s)).length;
+    el.innerHTML = sys.gstar.name + ' · бой ' + Math.floor(B.t) + ' с · <b style="color:' + BattleDraw.SIDE[0].ui + '">А ' + n(0) + '</b> · <b style="color:' + BattleDraw.SIDE[1].ui + '">Б ' + n(1) + '</b>' + (ROOM.meDead ? ' · вы погибли' : '');
+  }
+  function roomResults() {
+    let box = $('room-res'); if (!box) { box = document.createElement('div'); box.id = 'room-res'; box.className = 'glass'; document.body.appendChild(box); }
+    box.innerHTML = BattleDraw.report(fight.B, fight.me.id) + '<div style="margin-top:10px"><button id="rm-res-new">Новый бой</button> <button id="rm-res-close">Смотреть дальше</button></div>';
+    box.hidden = false; $('rm-res-new').onclick = () => $('rm-new').onclick(); $('rm-res-close').onclick = () => { box.hidden = true; };
   }
   // БОЕВАЯ ПАНЕЛЬ (ТЗ §10.8, этап 6 боя в игре, слово пользователя 2026-12-27: «да, этап 6»): справа внизу, только в стычке — схема палуб своего корабля
   // (сетка 5 × 7 конструктора, нос вправо, цвет — доля прочности: зелёный → жёлтый → красный, разрушенная — тёмная с крестом, цитадель — золотая рамка,
@@ -1021,7 +1187,7 @@
     const now = performance.now(); if (!force && now - cpT < 100) return; cpT = now;
     if (cpEl.hidden) cpEl.hidden = false;
     const { B, me } = fight, dpr = window.devicePixelRatio || 1, W = 264;
-    const tgt = B.ships.find(x => x.id === me.target && BattleSim.alive(x)) || [...fight.byNpc.values()].filter(x => BattleSim.alive(x)).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
+    const tgt = B.ships.find(x => x.id === me.target && BattleSim.alive(x)) || (fight.room ? fight.B.ships.filter(x => !x.craft && x.side !== me.side) : [...fight.byNpc.values()]).filter(x => BattleSim.alive(x)).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
     const perRow = 13, gunRows = Math.ceil(me.guns.length / perRow) || 0, H = cpMin ? 20 : 150 + gunRows * 20;
     if (cpCv.width !== Math.round(W * dpr) || cpCv.height !== Math.round(H * dpr)) { cpCv.width = Math.round(W * dpr); cpCv.height = Math.round(H * dpr); cpCv.style.height = H + 'px'; document.body.style.setProperty('--cpanel', cpEl.getBoundingClientRect().height + 'px'); }
     const g = cpCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
@@ -1066,7 +1232,7 @@
     if (prio === 'ship' || prio === 'station') {
       let best = null, bd = Infinity;
       const list = prio === 'ship'
-        ? npcView.filter(v => !npcGrounded(v)).map(v => ({ v, P: npcPosAt(v, simT) })).filter(x => x.P).map(x => ({ w: x.P.w, T: { key: 'sh' + x.v.ship.id, name: (x.v.ship.design || 'корабль') + ' #' + x.v.ship.id, at: () => { const k = npcTrack(x.v.ship.id, simT); return k; } } }))
+        ? ROOM ? roomTargets() : npcView.filter(v => !npcGrounded(v)).map(v => ({ v, P: npcPosAt(v, simT) })).filter(x => x.P).map(x => ({ w: x.P.w, T: { key: 'sh' + x.v.ship.id, name: (x.v.ship.design || 'корабль') + ' #' + x.v.ship.id, at: () => { const k = npcTrack(x.v.ship.id, simT); return k; } } }))
         : stationsHere().map(({ b }) => ({ w: planetPos(b, simT), T: { key: 'st' + b.index, name: b.name, at: () => planetPos(b, simT) } }));
       for (const x of list) { const d = Math.hypot(x.w.x - ship.x, x.w.y - ship.y); if (d < bd && ok(x.w)) { bd = d; best = x.T; } }
       return best;
@@ -2580,7 +2746,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     return Math.max(h, parkH(b, Math.hypot(w.x - c.x, w.y - c.y), lenAt(d, Scene3D.SHIP_MIN_PX, kAt(w.x, w.y, h))));
   }
   function drawNpcShips() {
-    if (typeof Npc === 'undefined' || !Npc.shipsView) return;
+    if (typeof Npc === 'undefined' || !Npc.shipsView || ROOM) return;   // боевая комната: только корабли боя
     const now = Date.now();
     if (now - npcViewAt > 1000) { npcViewAt = now; try { npcView = Npc.shipsView(now); } catch (_) { npcView = []; } }
     const here = sys.gstar.id; npcDrawn = [];
@@ -2905,6 +3071,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       open: () => { ship.amPick = { tick: amTick(), id: am.id }; orderFlyTo({ x: am.x, y: am.y }); } };   // двойной — подобрать
     // Станция и корабль NPC стоят у планет и при мелком масштабе сливаются с ними: берут щелчок, только если к ним заметно ближе,
     // чем к центру планеты.
+    if (ROOM) { const rs = roomShipAt(sx, sy); if (rs) return roomTarget(rs); }   // боевая комната: корабль боя — цель
     const nShip = npcShipAt(sx, sy), pHit = planetAt(sx, sy);
     const pD = pHit ? (s => Math.hypot(s.x - sx, s.y - sy))(toScreen(planetPos(pHit, simT).x, planetPos(pHit, simT).y)) : Infinity;
     // СТАНЦИЯ (своя, NPC, торговца) — цель-тело: автопилот ведёт к ней, как к планете, с поправкой на её движение по орбите.
@@ -3787,6 +3954,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     hazardStep(dt);
     rescueStep(dt);
     amPickStep(dt); lootPickStep();
+    combatZoomStep(dt);
     if (v3) stepView3(dt);
     else if (cam.follow) {
       const k = Math.min(1, dt * 4);
@@ -3801,6 +3969,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       renderGauges();
       renderGuns();
       ptDockSync();
+      if (ROOM) roomHud();
       const v = Math.hypot(ship.vx, ship.vy);
       $('h-speed').textContent = '';
       renderCard();
@@ -3816,6 +3985,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     fireShip: id => fireAt({ key: 'sh' + id, name: 'корабль #' + id, at: () => npcTrack(id, simT) }),
     npcHere: () => npcView.filter(v => npcPosAt(v, simT) && !npcGrounded(v)).map(v => { const P = npcPosAt(v, simT); return { id: v.ship.id, design: v.ship.design, owner: v.owner, key: hostKey(v), dead: !!v.ship.dead, x: Math.round(P.w.x), y: Math.round(P.w.y) }; }),
     host: () => hostLast,
+    room: () => ROOM && fight && fight.room && { t: fight.B.t, over: ROOM.over, meDead: ROOM.meDead, me: fight.me.design, alive: [0, 1].map(k => fight.B.ships.filter(s => s.side === k && !s.craft && BattleSim.alive(s)).length), ship: { x: Math.round(ship.x), y: Math.round(ship.y), state: ship.state } },
     fight: () => fight && { t: fight.B.t, me: { hp: fight.me.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0), sh: fight.me.shields.map(h => Math.round(h.charge)) }, foes: [...fight.byNpc.values()].map(x => ({ id: x.key, alive: BattleSim.alive(x), hp: Math.round(x.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0)), x: Math.round(x.x), y: Math.round(x.y) })) },   // огонь по выделенной цели (проверка выстрелов)
     est: (x, y, cap) => estimateFast({ x, y }, cap),   // прикидка полёта в точку (проверка облёта звезды)
     screenOf: i => { const p = planetPos(sysBody(sys, i), simT); return toScreen(p.x, p.y); },
@@ -3831,7 +4001,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     streamPt: k => { let p = null; eachStream(sys.streams[k || 0], 1, (x, y) => { if (!p) p = { x, y }; }); return p; },   // точка в ленте потока (проверка урона)
     loot: () => lootHere().map(x => ({ id: x.id, goods: x.goods, pos: lootPos(x) })), takeLoot: id => { ship.ltPick = id; },
     lead: (gun, tier) => { if (!pick) return null; const T = trackOf(pick)(), S = srcOf(); if (!T) return null;   // упреждение по выделенной цели (проверка)
-      const L = leadPoint(S, { x: S.vx, y: S.vy, h: 0 }, T, { x: T.vx, y: T.vy, h: T.vh }, gun === 'gun_missile' ? leadMissile(Math.hypot(S.vx, S.vy)) : leadKinetic(gun, tier, { x: S.vx, y: S.vy }));
+      const L = leadPoint(S, { x: S.vx, y: S.vy, h: 0 }, T, { x: T.vx, y: T.vy, h: T.vh }, gun === 'gun_missile' ? leadMissile(Math.hypot(S.vx, S.vy), tier) : leadKinetic(gun, tier, { x: S.vx, y: S.vy }));
       return { target: T, lead: L, miss: Math.hypot(L.x - T.x, L.y - T.y) }; },
     mfire: (kinds, wx, wy) => { fireAt({ key: 'pt', name: 'точка', at: () => ({ x: wx, y: wy }) }, { only: g => kinds.includes(g.key) }); return notice; },   // огонь видами орудий по точке (проверка)
     hz: () => ({ threat: threat && { t: +threatT.toFixed(2), key: threat.rk.key }, pick: pick && pick.key, dodge: ship.dodge || 0, kill: rockKill.length, broken: broken.size, dmg: World.active().deckDmg, dead: World.active().deckDead, fx: hzFx.length, per: Colony.collideDmg() }),
@@ -3853,7 +4023,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     am: id => { if (id == null) return amList(); const a = amList().find(x => x.id === id); if (!a) return null; amSel = { tick: amTick(), id }; ship.amPick = { tick: amTick(), id }; orderFlyTo({ x: a.x, y: a.y }, 'fast'); return a; },
     lock: () => Combat.lockLeft(ship, simT) });
 
-  loadSystem(World.currentStar());
+  if (new URLSearchParams(location.search).has('room')) { ROOM = roomInit(); if (!ROOM) return; }   // боевая комната: без звезды — перезагрузка с ней
+  loadSystem(ROOM ? ROOM.star : World.currentStar());
 
   // Прилёт с карты галактики кнопкой «Корабль»: из темноты, система — точка вдали,
   // камера приближается к кораблю и дальше следует за ним.
@@ -3879,5 +4050,6 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   if (new URLSearchParams(location.search).get('takeoff') && ship.state === 'landed') startTakeoff();
   if (v3) { setView3(true); setFollow(true); placeCam3(); }
   else if (ship.state !== 'warpout' && !ship.jumpIn) setFollow(false); // при перелёте камера следит за кораблём
+  if (ROOM) roomSetup();
   requestAnimationFrame(frame);
 })();

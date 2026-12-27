@@ -7,7 +7,7 @@
 const Notify = (() => {
   const KEY = 'ouro.v3.alerts';
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (_) { return []; } };
-  const write = a => { try { localStorage.setItem(KEY, JSON.stringify(a.slice(0, 12))); } catch (_) {} };
+  const write = a => { if (typeof World !== 'undefined' && World.sandbox && World.sandbox()) return; try { localStorage.setItem(KEY, JSON.stringify(a.slice(0, 12))); } catch (_) {} };   // песочница боевой комнаты — не пишем
 
   let host = null;
   function mount() {

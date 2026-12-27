@@ -8,7 +8,10 @@ const World = (() => {
   const KEY = 'ouro.v3';
   const qs = new URLSearchParams(location.search);
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (_) { return {}; } };
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) { /* приватный режим */ } };
+  // ПЕСОЧНИЦА БОЕВОЙ КОМНАТЫ (system.html?room=1, 2026-12-27): мир читается как обычно, но ничего не записывается — ни в хранилище, ни в автосохранение
+  // (Saves) и оповещения (Notify): полёт, урон и бой комнаты живут только в памяти страницы.
+  const SANDBOX = qs.has('room');
+  const save = () => { if (SANDBOX) return; try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) { /* приватный режим */ } };
 
   let state = load();
   const seed = (parseInt(qs.get('g') || state.g || '1', 10) >>> 0) || 1;
@@ -381,7 +384,7 @@ const World = (() => {
     // Старые сохранения без state.crypto: undefined → кошелёк заводит первая колония (Colony.wallet), как раньше.
     get crypto() { return state.crypto; },
     set crypto(v) { state.crypto = v; },
-    hexLog, amTaken, amTake, planetOwner, towSync, lootList, lootAdd, lootTake, restart, WRECK_MS, hostile, setHostile,
+    hexLog, amTaken, amTake, planetOwner, towSync, lootList, lootAdd, lootTake, restart, WRECK_MS, hostile, setHostile, sandbox: () => SANDBOX,
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
