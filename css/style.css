@@ -661,10 +661,36 @@ body.map #room-bar.min .rm-more { display: none; }
 #room-setup .rs-kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 6px 0; }
 #room-setup .rs-kv span { color: var(--muted); }
 #room-setup .rs-t { border-collapse: collapse; width: 100%; margin-top: 6px; } #room-setup .rs-t td, #room-setup .rs-t th { padding: 2px 5px; border-bottom: 1px solid var(--line); text-align: left; }
-#room-setup .rs-filt { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-bottom: 6px; } #room-setup .rs-filt select, #room-setup .rs-filt button { min-width: 0; }
+#room-setup .rs-filt { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-bottom: 6px; } #room-setup .rs-filt select, #room-setup .rs-filt button { min-width: 0; } #room-setup .rs-note { grid-column: 1 / -1; color: #ffb37a; font-size: 12px; } #room-setup .rs-note:empty { display: none; }
 #room-setup .rs-foot { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 @media (max-width: 900px) { #room-setup .rs-cols { grid-template-columns: 1fr; } }
 /* Режим орудия на значке (js/system.js renderGuns): А — авто, Р — ручной, ПВО, выкл */
 #g-guns .gg em.gm-auto { color: #7fe0a0; } #g-guns .gg em.gm-manual { color: #ffd84d; } #g-guns .gg em.gm-aa { color: #7fc4ff; } #g-guns .gg em.gm-off { color: #8b97ad; }
 #g-guns .gg.m-manual button { box-shadow: inset 0 0 0 1px rgba(255, 216, 77, 0.5); } #g-guns .gg.m-aa button { box-shadow: inset 0 0 0 1px rgba(127, 196, 255, 0.5); }
 #gun-menu .gm-row button.on { background: rgba(127, 182, 255, 0.25); }
+
+/* Экран системы (слово пользователя 2026-12-28: «окно скорости и орудий загораживает обзор целей, нужно разнести их вправо и влево; всё, что в меню, — кнопки
+   сделать одной кнопкой, что разворачивает список; меню боевой комнаты тоже свернуть»; «напротив каждого орудия, что будет вертикальным списком, сделать
+   кнопки режима»): верхняя правая колонка (#top-r) — «☰ Меню» справа (список выпадает поверх, соседей не двигает), под ней скорость и топливо — слева
+   (сразу за карточкой звезды), орудия — столбцом справа, у каждого кнопки режима; меню орудия — под списком орудий. На любой ширине — в потоке. */
+#tools.menu { flex-direction: column; align-items: flex-end; z-index: 6; position: relative; }
+#tools.menu #tools-list { display: none; position: absolute; top: calc(100% + 6px); right: 0; flex-direction: column; align-items: stretch; gap: 6px; }
+#tools.menu.open #tools-list { display: flex; }
+#tools.menu #tools-list > * { justify-content: center; text-align: center; white-space: nowrap; }
+body.map #tools.menu { position: relative; }
+body.map :is(#gauges, #g-guns, #gun-menu) { position: static; transform: none; }
+body.map #gauges { align-self: flex-start; }
+body.map #g-guns { align-self: flex-end; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start;
+  max-height: calc(100vh - 360px); overflow-y: auto; width: min(330px, calc(100vw - 20px)); max-width: min(330px, calc(100vw - 20px)); }
+body.map #gun-menu { align-self: flex-end; }
+#g-guns .gg { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, 40px); gap: 3px; align-items: center; }
+#g-guns .gg button[data-gun] { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#g-guns .gg button[data-gmode] { min-width: 0; padding: 2px 0; font-size: 11px; }
+#g-guns .gg button[data-gmode].on { background: rgba(255, 110, 95, 0.3); border-color: #ff6a5a; color: #ffd0c8; font-weight: 700; }
+@media (max-width: 900px) {
+  body.map #tools.menu { left: auto; right: 10px; flex-direction: column-reverse; }
+  body.map #tools.menu > * { flex: none; }
+  body.map #tools.menu #tools-list { top: auto; bottom: calc(100% + 6px); }
+  body.map #tools.menu #tools-list > * { padding: 8px 12px; font-size: 13px; }
+  body.map #g-guns { max-height: 34vh; }
+}

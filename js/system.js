@@ -954,6 +954,10 @@
   function fightStep(dt) {
     if (!fight) return;
     const a = World.active(), { B, me } = fight;
+    // ГИБЕЛЬ ВНЕ ОРУЖИЯ В КОМНАТЕ (слово пользователя 2026-12-28: «когда умирает игрок в бою в комнате, комната зависает», «в частности после того, как разбился
+    // об астероид»): камень или поток убил корабль мира (hzHit), а в ядре боя корабль игрока жив — шаг боя выходил здесь каждый кадр, пересадка (roomCheck ждёт
+    // гибели в ядре) не срабатывала, бой стоял. Гибель передаётся в ядро — дальше обычная пересадка на живой корабль своей стороны.
+    if (fight.room && a && a.dead && BattleSim.alive(me)) Object.assign(me, { dead: true, deadT: B.t, deadWhy: a.deadWhy || 'столкновение' });
     if (!a || a.dead) { if (fight.room) { roomCheck(); return; } fightEnd('корабль игрока погиб'); return; }
     Object.assign(me, { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, thrust: !!ship.thrust, h: shipH() });
     { const P = gunPrefs(); me.gunMode = {}; for (const g of me.guns) me.gunMode[g.id] = gunMode(g, P);   // режимы орудий и отмеченные цели — ядру (extTarget)
@@ -1137,7 +1141,7 @@
     const opts = (sel, k) => grp(lib.filter(d => d.name === sel || fits(d, k))).map(([g, L]) => L.length ? '<optgroup label="' + g + '">' + L.map(d => '<option' + (d.name === sel ? ' selected' : '') + '>' + d.name + '</option>').join('') + '</optgroup>' : '').join('');
     const col = (k, side) => S[k].map((n, i) => `<div class="rs-row${k === 'a' && !i ? ' me' : ''}" data-k="${k}" data-i="${i}"><span>${k === 'a' && !i ? 'вы' : (Math.floor(i / 3) + 1) + '.' + (i % 3 + 1)}</span><select>${opts(n, k)}</select></div>`).join('');
     const fbar = k => `<div class="rs-filt" data-k="${k}"><select class="rs-kind" title="Тип кораблей стороны"><option value="">все типы</option>${KINDS.map(x => '<option' + (filt[k].kind === x ? ' selected' : '') + '>' + x + '</option>').join('')}</select>` +
-      `<select class="rs-cls" title="Класс (размер) кораблей стороны"><option value="">все классы</option>${CLASSES.map(x => '<option' + (filt[k].cls === x ? ' selected' : '') + '>' + x + '</option>').join('')}</select><button class="rs-fill" title="Поставить подходящие сборки по звеньям">Заполнить</button></div>`;
+      `<select class="rs-cls" title="Класс (размер) кораблей стороны"><option value="">все классы</option>${CLASSES.map(x => '<option' + (filt[k].cls === x ? ' selected' : '') + '>' + x + '</option>').join('')}</select><button class="rs-fill" title="Поставить подходящие сборки по звеньям">Заполнить</button><span class="rs-note"></span></div>`;
     let box = $('room-setup'); if (!box) { box = document.createElement('div'); box.id = 'room-setup'; box.className = 'glass'; document.body.appendChild(box); }
     box.innerHTML = `<div class="rs-head"><b>Боевая комната · ${sys.gstar.name}</b> · выберите корабли сторон (звенья по 3), щелчок по строке — модули и характеристики</div>` +
       `<div class="rs-cols"><div class="rs-col"><div class="rs-h A">Сторона А</div>${fbar('a')}<div class="rs-list" data-k="a">${col('a')}</div></div><div id="rs-info" class="rs-info"></div><div class="rs-col"><div class="rs-h B">Сторона Б</div>${fbar('b')}<div class="rs-list" data-k="b">${col('b')}</div></div></div>` +
@@ -1153,8 +1157,16 @@
     for (const fb of box.querySelectorAll('.rs-filt')) { const k = fb.dataset.k;
       const upd = () => { filt[k] = { kind: fb.querySelector('.rs-kind').value, cls: fb.querySelector('.rs-cls').value }; try { localStorage.setItem(FILT_KEY, JSON.stringify(filt)); } catch (_) { /* не запомнится */ } relist(k); };
       fb.querySelector('.rs-kind').onchange = upd; fb.querySelector('.rs-cls').onchange = upd;
-      fb.querySelector('.rs-fill').onclick = () => { const L = grp(lib.filter(d => armed(d) && fits(d, k))).filter(([g]) => g !== 'Прочие').flatMap(([, x]) => x);   // лучевые лучшие, типовые, боевые, опытные; гражданские — нет if (!L.length) { hzFeed('Нет сборок: ' + (filt[k].kind || 'все типы') + ' · ' + (filt[k].cls || 'все классы'), true); return; }
-        S[k] = Array.from({ length: ROOM_N }, (_, i) => L[Math.floor(i / 3) % L.length].name); const el = box.querySelector('.rs-list[data-k="' + k + '"]'); el.innerHTML = col(k); bindRows(el); keep(); show(el.querySelector('.rs-row')); }; }
+      // «все типы» — звенья по очереди разных типов (кинетика, лучи, ракеты, смешанные, носители — какие есть), внутри типа — разные сборки по порядку групп
+      // (слово пользователя 2026-12-28: «выбираю все типы … и всё равно только лучевые в команде»); нет сборок — надпись в окне, места не меняются
+      fb.querySelector('.rs-fill').onclick = () => { const L = grp(lib.filter(d => armed(d) && fits(d, k))).filter(([g]) => g !== 'Прочие').flatMap(([, x]) => x);
+        const note = fb.querySelector('.rs-note'); note.textContent = L.length ? '' : 'нет сборок: ' + (filt[k].kind || 'все типы') + ' · ' + (filt[k].cls || 'все классы');
+        if (!L.length) return;
+        const by = {}; for (const d of L) (by[kindOf(d)] = by[kindOf(d)] || []).push(d);
+        const kinds = filt[k].kind ? [filt[k].kind] : KINDS.filter(x => by[x]), used = {};
+        const wing = j => { const kd = kinds[j % kinds.length], list = by[kd], n = used[kd] = (used[kd] || 0); used[kd]++; return list[n % list.length].name; };
+        const W4 = [0, 1, 2, 3].map(wing);
+        S[k] = Array.from({ length: ROOM_N }, (_, i) => W4[Math.floor(i / 3)]); const el = box.querySelector('.rs-list[data-k="' + k + '"]'); el.innerHTML = col(k); bindRows(el); keep(); show(el.querySelector('.rs-row')); }; }
     $('rs-preset').onchange = e => { const f = ROOM_FLEETS[e.target.value]; if (!f) return; const L = f.w().flat(); for (const r of box.querySelectorAll('.rs-row')) r.querySelector('select').value = L[+r.dataset.i % L.length]; keep(); show(box.querySelector('.rs-row')); };
     $('rs-mirror').onclick = () => { const o = read(); for (const r of box.querySelectorAll('.rs-row[data-k="b"]')) r.querySelector('select').value = o.a[+r.dataset.i]; keep(); };
     $('rs-go').onclick = () => { keep(); box.hidden = true; const o = read(), w = a => [0, 1, 2, 3].map(j => a.slice(j * 3, j * 3 + 3)); roomStart(w(o.a), w(o.b)); };
@@ -1208,10 +1220,10 @@
     // ПАНЕЛЬ КОМНАТЫ — в левом нижнем углу, в общем потоке панелей (#bot-l), не поверх приборов (слово пользователя 2026-12-27: «окно боевой комнаты никак не
     // убрать без последствий, убери его, чтоб не мешало, в иное место»); щелчок по заголовку сворачивает до строки (помнится)
     let bar = $('room-bar'); if (!bar) { bar = document.createElement('div'); bar.id = 'room-bar'; bar.className = 'glass'; const L = $('bot-l'); if (L) L.insertBefore(bar, L.firstChild); else document.body.appendChild(bar); }
-    try { bar.classList.toggle('min', localStorage.getItem('ouro.v3.roombar') === 'min'); } catch (_) { /* не запомнится */ }
+    try { bar.classList.toggle('min', localStorage.getItem('ouro.v3.roombar') !== 'open'); } catch (_) { /* не запомнится */ }   // свёрнута, пока игрок сам не развернул (слово пользователя 2026-12-28)
     bar.innerHTML = '<b id="rm-head" title="Свернуть / развернуть">Боевая комната ▾</b> <span id="rm-info"></span> <span class="rm-more"><select id="rm-fleet">' + Object.entries(ROOM_FLEETS).map(([k, f]) => '<option value="' + k + '"' + (k === ROOM.fleet ? ' selected' : '') + '>' + f.name + '</option>').join('') + '</select>' +
       ' <button id="rm-new">Новый бой</button> <button id="rm-again">Заново</button> <a class="btn" href="menu.html">Выйти</a></span>';
-    $('rm-head').onclick = () => { const m = bar.classList.toggle('min'); try { localStorage.setItem('ouro.v3.roombar', m ? 'min' : ''); } catch (_) { /* не запомнится */ } };
+    $('rm-head').onclick = () => { const m = bar.classList.toggle('min'); try { localStorage.setItem('ouro.v3.roombar', m ? 'min' : 'open'); } catch (_) { /* не запомнится */ } };
     $('rm-new').onclick = () => { location.href = 'system.html?room=1&fleet=' + $('rm-fleet').value; };
     $('rm-again').onclick = () => { location.href = 'system.html?room=1&seed=' + ROOM.seed + '&fleet=' + $('rm-fleet').value + '&star=' + sys.gstar.id; };
     roomHud();
@@ -1328,8 +1340,10 @@
     box.innerHTML = !G.length ? '<span class="gg-none">орудий нет</span>' : G.map(g => {
       const k = gunReadyK(g), m = gunMode(g, P), off = m === 'off', col = gunColor(g.tier).body;
       const st = off ? '' : k >= 1 ? 'готово' : 'перезарядка ' + (gunCycle(g.key) * (1 - k)).toFixed(1).replace('.', ',') + ' с';
-      return `<span class="gg m-${m}${off ? ' off' : ''}"><button data-gun="${g.id}" title="Режим: ${GUN_MODE_TIP[m]}. Левый щелчок — следующий режим (авто → ручной → ПВО → выкл); правый — меню орудия" style="border-color:${col}">` +
-        `<em class="gm-${m}">${GUN_MODE_NAME[m]}</em> <b style="color:${col}">${GUN_SHORT[g.key] || g.key} ${g.tier}</b> <i>${st}</i></button></span>`;
+      // строка орудия: название (щелчок — меню орудия) и четыре кнопки режима (слово пользователя 2026-12-28: «напротив каждого орудия … кнопки режима»)
+      return `<span class="gg m-${m}${off ? ' off' : ''}"><button data-gun="${g.id}" title="Режим: ${GUN_MODE_TIP[m]}. Щелчок — характеристики орудия; режим — кнопками справа (А авто, Р ручной, ПВО, выкл)" style="border-color:${col}">` +
+        `<em class="gm-${m}">${GUN_MODE_NAME[m]}</em> <b style="color:${col}">${GUN_SHORT[g.key] || g.key} ${g.tier}</b> <i>${st}</i></button>` +
+        GUN_MODES.map(x => `<button data-gmode="${x}" data-g="${g.id}" class="${x === m ? 'on' : ''}" title="${GUN_MODE_TIP[x]}">${GUN_MODE_NAME[x]}</button>`).join('') + '</span>';
     }).join('') + `<span class="gg-ammo" title="«Оружие» в трюме (все уровни)">боеприпас ${ammo}</span>`;
   }
   // Меню орудия: характеристики — из data.js (gunDamage, GUN_ANIM, gunRange, gunSpeed, PART_ENERGY_VALUE, GUN_AMMO/GUN_CELL).
@@ -3346,11 +3360,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     $('g-mode').title = `Режим: полёт или бой (клавиша ${K('mode')}). Бой — ручное управление ${K('turnL')}/${K('turnR')}, ${K('gas')}/${K('brake')}, ${K('left')}/${K('right')}, щелчок по объекту — огонь`;
     $('hint-keys').textContent = `${K('camL')}/${K('camR')} — вращать камеру, ${K('camUp')}/${K('camDown')} — выше и ниже · ${K('mode')} — ручное управление · ${K('gas')}/${K('brake')} — газ и тормоз`; }
   $('g-mode').onclick = () => manualToggle();
+  $('b-menu').onclick = () => $('tools').classList.toggle('open');
   // Орудие вверху: левый щелчок — вкл/выкл, правый (и долгое нажатие на телефоне — contextmenu) — меню орудия.
   const gunToggle = (map, id) => { const P = gunPrefs(); if (P[map][id]) delete P[map][id]; else P[map][id] = true; gunPrefsSave(); };
   $('g-guns').addEventListener('click', e => {
+    const mb = e.target.closest('button[data-gmode]');
+    if (mb) { const P = gunPrefs(); P.mode[mb.dataset.g] = mb.dataset.gmode; delete P.off[mb.dataset.g]; gunPrefsSave(); renderGuns(); renderGunMenu(); return; }
     const b = e.target.closest('button[data-gun]'); if (!b) return;
-    gunModeNext(b.dataset.gun); renderGuns(); renderGunMenu();
+    gunMenu = gunMenu === b.dataset.gun ? null : b.dataset.gun; renderGunMenu();   // название орудия — меню (режим — кнопками рядом)
   });
   $('g-guns').addEventListener('contextmenu', e => {
     const b = e.target.closest('button[data-gun]'); if (!b) return;

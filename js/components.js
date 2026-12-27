@@ -381,7 +381,7 @@ function partParam(tbl, partKey, paramKey, tier) {
 // урон с наведением, зато их сбивает ПВО.
 const GUN_RULES = {
   gun_kinetic: { dmg: 'none', acc: 'linear', note: 'урон не падает, падает точность; каждый выстрел — снаряд «Оружие» из трюма' },
-  gun_energy:  { dmg: 'quad', acc: 'none',   note: 'точность не падает, урон спадает квадратично; стреляет энергией' },
+  gun_energy:  { dmg: 'linear', acc: 'none', note: 'точность не падает, урон спадает линейно; стреляет энергией' },   // слово пользователя 2026-12-28: «сделай спад урона линейным» (прежде 'quad')
   gun_missile: { dmg: 'none', acc: 'none',   note: 'наведение, урон и точность не падают; расход «Оружия» двойной, сбивается ПВО' },
 };
 const falloff = (kind, r) => kind === 'quad' ? Math.pow(Math.max(0, 1 - r), 2)

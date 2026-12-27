@@ -149,7 +149,8 @@ const BattleSim = (() => {
     // щит к лучам (shipThink): держим, если тянуть надо не дальше AI.SHIELD_ARC от него — тяга тогда вдоль носа × cos², иначе — по делу
     // РАЗВОРОТ ОРУДИЯМИ К ЦЕЛИ ГЛАВНЕЕ МАНЁВРА (режим 'cycle', shipThink): есть готовое орудие и цель в его дальности — нос по s.fireFace, тяга — только когда
     // нос близко к нужной (cos², как всегда); иначе — щит (s.shieldFace, в пределах AI.SHIELD_ARC от тяги) или тяга
-    const head = s.fireFace != null ? s.fireFace : s.shieldFace != null && (want == null || Math.abs(ang(want - s.shieldFace)) < AI.SHIELD_ARC) ? s.shieldFace
+    // у границы поля (s.edgeNow, stepShip) — нос по нужной тяге: разворот внутрь главнее разворота орудиями и щитом (иначе корабль тянул под углом и выходил за край)
+    const head = s.edgeNow && want != null ? want : s.fireFace != null ? s.fireFace : s.shieldFace != null && (want == null || Math.abs(ang(want - s.shieldFace)) < AI.SHIELD_ARC) ? s.shieldFace
       : want != null ? want : s.face != null ? s.face : Math.hypot(s.vx, s.vy) > 1e-3 ? Math.atan2(s.vy, s.vx) : s.heading;
     turnStep(s, head, dt, s.turnW, s.turnSpin);
     const hx = Math.cos(s.heading), hy = Math.sin(s.heading), c = need > 1e-9 ? (dvx * hx + dvy * hy) / need : 0;
@@ -162,7 +163,14 @@ const BattleSim = (() => {
     s.av = B.ai ? avoid(B, s) : null;
     s.noThrust = (s.holdThrust || 0) > B.t;                                     // тяга снята: копим энергию на выстрел (fire)
     if (s.noThrust) stat(s, 'thrustCutSec', dt);
-    const o = s.order || { kind: 'hold' };
+    let o = s.order || { kind: 'hold' };
+    // ГРАНИЦА ПОЛЯ (слово пользователя 2026-12-28: «в боевой комнате корабли вылетают за её пределы»; замер: отходящие лучевые по инерции доходили до 0,95
+    // радиуса системы, кинетика в погоне — до края, и ядро снимало её с боя «вынесло»): корабль под ИИ (не отходящий) дальше AI.KEEP_IN радиуса системы,
+    // удаляющийся от центра, — разворачивается внутрь (точка на 0,75 его расстояния от звезды)
+    // с тормозным путём: срабатывает, когда расстояние плюс путь гашения радиальной скорости (разгон × 0,7) и путь за разворот на 180° выходит за этот радиус
+    s.edgeNow = false;
+    if (B.ai && s.mode !== 'flee' && !s.craft) { const r = Math.hypot(s.x, s.y) || 1, vr = (s.x * s.vx + s.y * s.vy) / r;
+      if (vr > 0 && r + vr * vr / (2 * Math.max(1e-6, s.accel * 0.7)) + vr * Math.PI / Math.max(0.1, s.turnW || 1) > AI.KEEP_IN * B.sys.radius) { o = { kind: 'move', x: s.x * 0.75, y: s.y * 0.75 }; s.edgeNow = true; stat(s, 'edgeSec', dt); } }
     if (o.kind === 'stop') steer(s, 0, 0, dt);
     else if (o.kind === 'move') {
       const dx = o.x - s.x, dy = o.y - s.y, d = Math.hypot(dx, dy);
@@ -432,13 +440,14 @@ const BattleSim = (() => {
   }
   function beamHit(B, s, g) {
     if (g.beam.Tg) { shootPulse(B, s, g, g.beam.Tg, false); return; }   // ручной огонь в точку
-    { const nm = nextMissile(B, s, g); if (nm) { if (g.beam.Tm !== nm) statW(s, g.key, 'aaRetarget'); g.beam.Tm = nm; }
+    { const nm = nextMissile(B, s, g); if (!g.beam) return;   // nextMissile мог снять луч (ошибка «Cannot set properties of null», прогон 2026-12-28)
+      if (nm) { if (g.beam.Tm !== nm) statW(s, g.key, 'aaRetarget'); g.beam.Tm = nm; }
       else if (g.beam.Tm && (g.beam.Tm.dead || !(g.beam.n > 0))) g.beam.Tm = null;
       else if (g.beam.Tm && !g.beam.Tm.dead) { /* та же ракета — добить */ }
       if (!g.beam.Tm) { const T = pulseShip(B, s, g); if (!T) { g.beam = null; return; } g.beam.T = T.id; } }
     // ИМПУЛЬС ЛЕТИТ (слово пользователя 2026-12-27: «скорость луча 8 а. е. в секунду»): удар — заряд, летящий со скоростью луча (gunSpeed) с упреждением
     // по цели, как снаряд; бьёт первое на пути (pulseStep) — ракету врага, корабль или аппарат (свой тоже), урон — со спадом по пройденному пути
-    if (g.beam.Tm) { const m = g.beam.Tm; if (m.dead) { g.beam = null; return; } shootPulse(B, s, g, m, true); g.beam.Tm = null; return; }   // следующий импульс выбирает цель заново
+    if (g.beam.Tm) { const m = g.beam.Tm; if (m.dead) { g.beam = null; return; } shootPulse(B, s, g, m, true); if (g.beam) g.beam.Tm = null; return; }   // выстрел мог снять луч (ошибка «Cannot set properties of null», перебор дредноутов 2026-12-28)   // следующий импульс выбирает цель заново
     const T = ship(B, g.beam.T); if (!alive(T)) { g.beam = null; return; }
     shootPulse(B, s, g, T, false);
   }
@@ -857,8 +866,12 @@ const BattleSim = (() => {
     const now = Math.atan2(lead.y - T.y, lead.x - T.x), turn = ang(a - now); a = now + Math.max(-AI.BEAM_STEP, Math.min(AI.BEAM_STEP, turn));
     const off = ang(a - home);
     if (outR && faster && foeR > 0 && d < R) { a += (off >= 0 ? 1 : -1) * AI.BEAM_ARC; stat(lead, 'beamKiteSec', AI.THINK); }   // отход дугой
-    let mx = T.x + Math.cos(a) * R, my = T.y + Math.sin(a) * R; const mr = Math.hypot(mx, my), lim = AI.KEEP_IN * B.sys.radius;
-    if (mr > lim) { mx *= lim / mr; my *= lim / mr; }
+    // У КРАЯ — ВДОЛЬ КРАЯ (слово пользователя 2026-12-28: «в боевой комнате корабли вылетают за её пределы»; замер: отход лучевых уводил бой к краю, кинетика
+    // в погоне проскакивала его и снималась с боя «вынесло»): точка за AI.KEEP_IN радиуса системы — пеленг поворачивается шагами 0,3 рад в обе стороны до
+    // первой точки внутри (бой кружит внутри системы); не нашлась — прежнее подтягивание к центру
+    const lim = AI.KEEP_IN * B.sys.radius; let mx = null, my = null;
+    for (const k of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]) { const ak = a + k * 0.3, x = T.x + Math.cos(ak) * R, y = T.y + Math.sin(ak) * R; if (Math.hypot(x, y) <= lim) { mx = x; my = y; break; } }
+    if (mx == null) { mx = T.x + Math.cos(a) * R; my = T.y + Math.sin(a) * R; const mr = Math.hypot(mx, my); if (mr > lim) { mx *= lim / mr; my *= lim / mr; } }
     // подход — не быстрее AI.BEAM_V секунд своего разгона: на 6 с (как у прочих звеньев) лучевое звено подлетало со скоростью 1,6 а. е./с и, пока
     // разворачивалось кормой (лучами) к цели, проскакивало внутрь дальности кинетики
     order(B, lead.id, { kind: 'move', wing: true, x: mx, y: my, vmax: Math.max(lead.accel * AI.BEAM_V, 20) });
