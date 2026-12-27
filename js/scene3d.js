@@ -437,5 +437,36 @@ const Scene3D = (() => {
     return { resize, setView, project, scaleAt, ground, load, render, placeGrid, view: V, shipLen: d => hull(d).len, info: () => R.info.render };
   }
 
-  return { create, shipHeight, hullLen, rockOnSeg, ROCK_H, LAYER, SHIP_MIN_PX, rocksAround, NEAR };
+  // КАМНИ ПОЛЕЙ АСТЕРОИДОВ — рисунок (вынесено из system.js 2026-12-27, чтобы боевая комната рисовала те же поля): первое поле — броски общего rng
+  // экрана (порядок бросков — часть мира рисунка), остальные — свой поток; форма — своим rng от seed системы; у донора ЧД камней меньше.
+  function makeBelt(sys, gstar, rng) {
+    let belt;
+    belt = [];
+    sys.planets.filter(p => p.type === 'asteroid').forEach((bp, fi) => {
+      const r2 = fi ? mulberry32(hashSeed(gstar.seed ^ Math.imul(fi + 1, 0x51ed27)) >>> 0) : rng;
+      for (let n = 0; n < 420; n++) belt.push({ f: bp, r: bp.a + (r2() - 0.5) * 2 * bp.beltHalfWidth, ang: r2() * Math.PI * 2, s: r2() * 1.4 + 1 });
+    });
+    // Форма каждого астероида — своим rng от seed системы (броски выше не сдвигаются): неровный
+    // многоугольник на 5–9 вершин, часть вытянуты; размер — мировые ед. (много мелких, мало крупных),
+    // медленное вращение, оттенок серо-бурый (пользователь: «крупнее, чтоб узнавались разные формы»).
+    const srng = mulberry32(hashSeed(gstar.seed) ^ 0xa57e);
+    for (const b of belt) {
+      const n = 5 + Math.floor(srng() * 5), stretch = 1 + srng() * srng() * 1.2;
+      let prev = 0.75 + srng() * 0.25;
+      b.pts = Array.from({ length: n }, (_, i) => {
+        prev = Math.max(0.55, Math.min(1, prev + (srng() - 0.5) * 0.45)); // соседние вершины — похожей длины
+        const a = (i + srng() * 0.6) / n * Math.PI * 2;
+        return [Math.cos(a) * prev * stretch, Math.sin(a) * prev];
+      });
+      b.size = 0.15 + 0.85 * srng() ** 2.5;      // радиус, мировые ед.
+      b.rot = srng() * Math.PI * 2; b.spin = (srng() - 0.5) * 0.8;
+      const t = 150 + Math.floor(srng() * 60);
+      b.col = [t, t - 10 - Math.floor(srng() * 20), t - 25 - Math.floor(srng() * 25)];
+      b.craters = Array.from({ length: 2 + Math.floor(srng() * 2) }, () => [(srng() - 0.5) * 0.9, (srng() - 0.5) * 0.9, 0.08 + srng() * 0.12]);
+    }
+    // Донор чёрной дыры: камней пояса меньше (bhStrip в gen.js). Прореживание ПОСЛЕ бросков формы — у оставшихся она та же.
+    if (gstar.bh) { const keep = 1 - BH_STRIP.belt * gstar.bh.index; belt = belt.filter((b, i) => (i * 0.6180339887) % 1 < keep); }
+    return belt;
+  }
+  return { create, shipHeight, hullLen, rockOnSeg, ROCK_H, LAYER, SHIP_MIN_PX, rocksAround, NEAR, makeBelt };
 })();

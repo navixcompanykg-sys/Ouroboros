@@ -206,7 +206,8 @@ const World = (() => {
   // БУКСИР (ремонтник тащит корабль, слово пользователя 2026-12-13): корабль на тросе всегда там же, где тягач.
   function towSync() {
     const a = active(); if (!a || !a.tow) return;
-    const t = fleet().find(s => s.id === a.tow);
+    // на тросе — свой корабль или чужой остов (слово пользователя 2026-12-27: «остов можно отбуксировать»): ищем и среди кораблей NPC
+    const t = fleet().find(s => s.id === a.tow) || (typeof Npc !== 'undefined' && Npc.allShips ? (Npc.allShips('any').find(x => x.ship.id === a.tow) || {}).ship : null);
     if (!t) { a.tow = null; a.towT = 0; return; }
     t.star = a.star; t.planet = a.planet; t.landed = a.landed; t.sx = a.sx; t.sy = a.sy;
   }
@@ -351,6 +352,10 @@ const World = (() => {
     if (!Object.keys(x.goods).length) state.loot = L.filter(y => y !== x);
     save();
   }
+  // ВРАЖДА ХОЗЯЕВ КОРАБЛЕЙ NPC (слово пользователя 2026-12-27: «атакуют сами тогда, когда шансы победы выше»): после стычки хозяин атакованного корабля
+  // ('npc:<звезда колонии>' или 'trader:<номер>') враждебен игроку — state.hostile[ключ] = время начала. Срок вражды пользователь не задал — пока навсегда.
+  const hostile = key => !!(state.hostile && state.hostile[key]);
+  function setHostile(key) { const H = state.hostile = state.hostile || {}; if (!H[key]) { H[key] = Date.now(); save(); } }
   // НОВЫЙ СТАРТ (слова пользователя 2026-12-26: «игрок бы начал заново в новой системе внутри того же мира»; «что сохраняется — ничего, старт
   // как с нуля»; «где начинать — у одной из автономных колоний рандомно»): живых кораблей нет — мир (колонии NPC, торговцы) остаётся, у игрока
   // всё с нуля: колонии, флот, кошелёк, склады внаём и заказы у колоний NPC; стартовый корабль — у случайной колонии NPC, на орбите.
@@ -376,7 +381,7 @@ const World = (() => {
     // Старые сохранения без state.crypto: undefined → кошелёк заводит первая колония (Colony.wallet), как раньше.
     get crypto() { return state.crypto; },
     set crypto(v) { state.crypto = v; },
-    hexLog, amTaken, amTake, planetOwner, towSync, lootList, lootAdd, lootTake, restart, WRECK_MS,
+    hexLog, amTaken, amTake, planetOwner, towSync, lootList, lootAdd, lootTake, restart, WRECK_MS, hostile, setHostile,
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,

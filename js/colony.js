@@ -1457,6 +1457,7 @@ const Colony = (() => {
     // тот такт стоит (b.off), но не рушится. Генератор сам энергии не ест, поэтому колония не
     // запирается: он всегда может начать, были бы вода и водород на батарею.
     planStep(col);   // план зданий — раз в 2 часа (growthDue), между пересмотрами такт только исполняет
+    if (col.npc) repairHome(col);   // корабли NPC дома у космодрома — ремонт (бой в игре, 2026-12-27)
     // Реактор — раньше генераторов: его энергия даровая, генератор доливает только недостающее до потолка.
     const rOut = reactorOut(col, manned);
     // ЗАПАС ЭНЕРГИИ В ДОЛЕ ЁМКОСТИ (2026-12-14, слово пользователя: «запасы энергии измерить на колониях в
@@ -4726,6 +4727,16 @@ const Colony = (() => {
     return q;
   }
   const REFIT = { n: 0, role: 0, up: 0 };   // счёт для отчёта прогона
+  // РЕМОНТ КОРАБЛЕЙ NPC ДОМА (слово пользователя 2026-12-27: «проверь, что после боя при посещении космодрома NPC ремонтируются»; до того живые корабли NPC не
+  // чинились нигде): повреждённый корабль, стоящий у своей колонии или станции с космодромом (atHome), чинится тем же правилом, что корабль игрока —
+  // repairQuote / repairDo: компоненты модулей в доле урона палубы со склада СВЕРХ брони (compFree), работа даром. Не хватает компонентов — ждёт, ничего не запирает.
+  const REPAIR = { n: 0, dmg: 0 };
+  const damaged = s => Object.values(s.deckDmg || {}).some(v => v > 0);
+  function repairHome(col) {
+    if (!live(col).some(b => b.kind === 'port')) return;
+    for (const s of fleetOf(col)) { if (!atHome(col, s) || !damaged(s)) continue;
+      const q = repairDo(s, col, { get: () => Infinity, set: () => {} }); if (q && q.ok) { REPAIR.n++; REPAIR.dmg += q.dmg || 0; } }
+  }
   // СМЕНА ЗАДАЧИ: колонии нужен корабль роли role, а у неё без дела стоит дома корабль другой роли на том же корпусе — переделать его
   // вместо постройки нового. «Без дела» — та же мерка, что у плана флота (рейс ждёт дома сутки: idleTick); спасатель и оборона не
   // переделываются (план флота держит их по одному), как и роль, которую план тоже просит.
@@ -7646,6 +7657,13 @@ const Colony = (() => {
   // цены, груз и батареи бака — на склад, экипаж — в жители. Запись остаётся с пометками dead и scrapped (как у угнанных).
   const SCRAP = { n: 0, swap: 0, extra: 0 };
   const shipCostOf = ship => { const d = typeof shipDesign === 'function' ? shipDesign(ship) : findDesign(ship.design); return d ? shipCost(null, d) : {}; };
+  // КОРАБЛЬ УШЁЛ ИЗ ФЛОТА (разобран, погиб, возрождён у приписки): снять его с маршрута, заданий и вахт — колония пересчитает план маршрутов и
+  // флота по событию (eventSig — маршруты входят в подпись). Одна уборка на все случаи.
+  function shipGone(col, ship) {
+    if (col.lines) delete col.lines[ship.id];
+    for (const k in col.jobsTaken || {}) if (col.jobsTaken[k] === ship.id) delete col.jobsTaken[k];
+    for (const x of col.subs || []) if (x.line === ship.id) x.line = null;
+  }
   function scrapShip(col, ship, why) {
     if (!col || !ship || ship.dead) return 'корабля нет';
     if (!(ship.landed && ship.star === col.star && ship.planet === col.planet)) return 'корабль не у колонии';
@@ -7656,9 +7674,7 @@ const Colony = (() => {
     for (const k in C) { const q = Math.floor(C[k] * RAZE_BACK); if (q > 0) { col.comp[k] = (col.comp[k] || 0) + q; got.push(k + ' ' + q); } }
     const T = Ship.tankOf(ship), tk = Math.floor(ship.tank || 0); if (T && T.key && tk > 0) { col.comp[T.key] = (col.comp[T.key] || 0) + tk; got.push(T.key + ' ' + tk + ' из бака'); }
     col.pop = (col.pop || 0) + Ship.crew(ship);
-    if (col.lines) delete col.lines[ship.id];
-    for (const k in col.jobsTaken || {}) if (col.jobsTaken[k] === ship.id) delete col.jobsTaken[k];
-    for (const x of col.subs || []) if (x.line === ship.id) x.line = null;
+    shipGone(col, ship);
     Object.assign(ship, { dead: true, scrapped: true, deadWhy: 'разобран', pax: 0, cargo: {}, tank: 0, charge: 0, route: null, mine: null, sos: null });
     SCRAP.n++; note(col, (why ? why + ': ' : 'Корабль разобран: ') + ship.design + ' #' + ship.id + (got.length ? ', вернули ' + got.join(', ') : ''));
     return null;
@@ -8312,10 +8328,10 @@ const Colony = (() => {
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     spillSoon, capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
-    shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
+    shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, shipGone, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
     selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
-    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, deckDurs, collideDmg, shipDamage, repairQuote, repairDo, wreckCheck, citadelLost, usePurse, riskDays, RISK, keepDays };
+    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, REPAIR, repairHome, deckDurs, collideDmg, shipDamage, repairQuote, repairDo, wreckCheck, citadelLost, usePurse, riskDays, RISK, keepDays };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────

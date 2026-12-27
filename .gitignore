@@ -25,3 +25,4 @@ tools/.world*.txt
 
 # Сохранения игры (js/saves.js, меню «Сохранить игру» и автосохранение) — у каждого игрока свои
 data/save-*.json
+tools/.battle-matrix/

@@ -25,7 +25,7 @@ const BattleSim = (() => {
   ];
   // ДОПУЩЕНИЯ расстановки: флоты — на 1,5 дальности самого дальнобойного орудия (не дальше 0,8 радиуса системы), звенья — в линию поперёк
   // оси боя с шагом WING_GAP ± разброс, корабли звена — клином: ведущий впереди, ведомые сзади-сбоку на SLOT корпусов.
-  const PLACE = { IN: 0.8, SEP_K: 1.5, SEP_MAX: 0.8, WING_GAP: 200, WING_JIT: 0.35, SLOT: 8, HEAD_JIT: 0.15 };
+  const PLACE = { IN: 0.8, SEP_K: 2, WAVE_K: 1.1, SEP_MAX: 0.8, WING_GAP: 200, WING_JIT: 0.35, SLOT: 8, HEAD_JIT: 0.15 };
   const TAU = Math.PI * 2;
   // rng боя: hashSeed берёт только числа — зерно и соли смешиваются FNV-1a по 32-битным словам
   const rnd = (...parts) => mulberry32(hashSeed(parts.reduce((h, x) => Math.imul(h ^ (x >>> 0), 16777619) >>> 0, 2166136261)));
@@ -48,7 +48,7 @@ const BattleSim = (() => {
       id: B.ships.length + 1, side, wing, slot, design: name, D,
       x: 0, y: 0, vx: 0, vy: 0, heading: 0, wTurn: 0, h: Scene3D.shipHeight(D), dodge: 0, len, r: len / 2,
       accel: st.accel || 0, mass, turnW: turnRateOf(st.accel || 0), turnSpin: turnSpinOf(mass), maxSpeed: SHIP_LIGHT,
-      decks, shields, guns: gunMounts(D).map(g => Object.assign(g, { ready: 0, aim: 0 })),
+      decks, shields, guns: gunMounts(D).map(g => Object.assign(g, { ready: 0, aim: 0 })), radarR: radarRange(Math.max(1, ...designPlaced(D).filter(p => p.key === 'radar').map(p => p.tier))),
       order: { kind: 'hold' }, dead: false, fled: false, stats: { thrustSec: 0 },
       // боеприпасы: «Оружие» уровня орудия — AMMO_PRESSES нажатий на орудие, энергоблоки — ракетам (подгонка запаса — этап 6)
       ammo: gunMounts(D).reduce((a, g) => { const k = 'weapon' + g.tier; a[k] = (a[k] || 0) + AMMO_PRESSES * (GUN_AMMO[g.key] || 0); if (GUN_CELL[g.key]) a['energy' + g.tier] = (a['energy' + g.tier] || 0) + AMMO_PRESSES * GUN_CELL[g.key]; return a; }, {}),
@@ -57,6 +57,31 @@ const BattleSim = (() => {
   }
 
   // Создать бой. opt: { seed, gseed, tbl, wings? } — wings: состав звеньев (одинаковый у сторон).
+  // СТЫЧКА В ИГРЕ (слова пользователя 2026-12-27: «вшивай бой в игру»; противник — «корабли NPC по выбору»): бой из заданных кораблей в настоящей системе
+  // игры. opt: { sys, star, tbl, seed, ships: [{ key, design, side, x, y, vx, vy, heading, h, ext, deckDmg, ammo, wing }] }. ext — корабль игрока: ядро его не
+  // двигает (положение, скорость и курс ставит игра каждый шаг), ИИ им не правит, орудия стреляют только по запросу игры (s.fireReq) и с его боезапасом
+  // (s.ammo — трюм игрока). Прочность — из сохранения (deckDmg), разрушенные палубы — сразу без модулей. Корабли NPC — звеньями по wing (до 3), под ИИ боя.
+  function skirmish(opt) {
+    const seed = opt.seed || 1;
+    const B = { seed, star: opt.star, sys: opt.sys, t: 0, activeT0: null, ships: [], wings: [], shots: [], fx: [], pend: [], debris: [], broken: opt.broken || new Map(),
+      over: false, ai: true, log: [], rng: rnd(0xD4A6, seed), skirmish: true, center: { x: 0, y: 0 }, axis: { x: 1, y: 0 }, sep: 0 };
+    const wingOf = {};
+    for (const e of opt.ships) {
+      let W = null;
+      if (!e.ext) { const k = e.side + ':' + (e.wing || e.key); W = wingOf[k]; if (!W || W.ships.length >= 3) { W = wingOf[k] = { id: B.wings.length + 1, side: e.side, ships: [] }; B.wings.push(W); } }
+      const s = makeShip(B, e.design, e.side, W ? W.id : 0, W ? W.ships.length : 0, opt.tbl);
+      Object.assign(s, { key: e.key, ext: !!e.ext, x: e.x, y: e.y, vx: e.vx || 0, vy: e.vy || 0, heading: e.heading || 0 });
+      if (e.h != null) s.h = e.h;
+      if (e.ammo) s.ammo = Object.assign({}, e.ammo);
+      if (e.deckDmg) { for (const d of s.decks) { d.dmg = Math.min(d.dur, e.deckDmg[d.key] || 0); if (d.dur > 0 && d.dmg >= d.dur - 1e-6) d.dead = true; } refit(s); }
+      s.waveR = waveROf(s.D);
+      B.ships.push(s); if (W) W.ships.push(s.id);
+    }
+    spawnCraft(B);
+    // граница «ушёл из системы» — не ближе самого дальнего участника с запасом: станции торговцев стоят у края, их корабли иначе «уходили» сразу
+    B.edgeR = Math.max(opt.sys.radius, ...B.ships.map(x => Math.hypot(x.x, x.y))) * 1.15;
+    return B;
+  }
   function create(opt = {}) {
     const seed = opt.seed != null ? opt.seed : Math.floor(Math.random() * 1e9), r = rnd(0xB471, seed);
     const gal = generateGalaxy(opt.gseed != null ? opt.gseed : 1), { star, sys } = pickStar(gal, r);
@@ -66,7 +91,9 @@ const BattleSim = (() => {
     const field = sys.planets.find(p => p.type === 'asteroid' && p.sectors), a0 = r() * TAU;
     const cR = field ? field.a : sys.radius * 0.3; let cx = Math.cos(a0) * cR, cy = Math.sin(a0) * cR;
     const ax = r() * TAU, ux = Math.cos(ax), uy = Math.sin(ax), px = -uy, py = ux;
-    const reach = Math.max(...wings.flat().concat(wingsB.flat()).map(n => Math.max(0, ...gunMounts(findDesign(n)).map(g => g.range))));
+    // дальность сборки для расстановки — наибольшая из орудий, у носителя — ещё и радар (радиус работы аппаратов)
+    const reachOf = D => Math.max(0, ...gunMounts(D).map(g => g.range), designPlaced(D).some(p => p.key === 'hangar') ? radarRange(Math.max(1, ...designPlaced(D).filter(p => p.key === 'radar').map(p => p.tier))) : 0);
+    const reach = Math.max(...wings.flat().concat(wingsB.flat()).map(n => reachOf(findDesign(n))));
     let sep = opt.sep || Math.min(reach * PLACE.SEP_K, sys.radius * PLACE.SEP_MAX * 2);   // opt.sep — начальная дистанция флотов (проверки)
     // оба флота — внутри PLACE.IN радиуса системы: не помещаются — центр боя сдвигается к звезде (иначе флот у дальнего поля стоял за краем)
     for (let k = 0; k < 40; k++) { const far = Math.max(Math.hypot(cx + ux * sep / 2, cy + uy * sep / 2), Math.hypot(cx - ux * sep / 2, cy - uy * sep / 2));
@@ -75,15 +102,19 @@ const BattleSim = (() => {
     for (const side of [0, 1]) {
       const rs = rnd(0x51DE, seed, side), sgn = side ? 1 : -1;
       const WS = side ? wingsB : wings, order = WS.map((w, i) => i).sort(() => rs() - 0.5);            // свой порядок звеньев у каждой стороны
-      const gap = PLACE.WING_GAP * (1 + (rs() - 0.5) * PLACE.WING_JIT);
+      // КОРАБЛИ С РЕАКТОРОМ — ПОДАЛЬШЕ ОТ СВОИХ С САМОГО НАЧАЛА (слово пользователя 2026-12-26: «корабли с реакторами пусть отходят от своих сразу»;
+      // замер того дня: волна реактора 3 ур. в строю звена — 797 урона по своим против 529 всем оружием врагу): места в звене и шаг звеньев — не
+      // ближе PLACE.WAVE_K радиуса волны (waveR) самого опасного реактора стороны; в бою то же держит расталкивание (avoid).
+      const Dw = Math.max(0, ...WS.flat().map(n => waveROf(findDesign(n)))) * PLACE.WAVE_K;
+      const gap = Math.max(PLACE.WING_GAP, 3 * Dw) * (1 + (rs() - 0.5) * PLACE.WING_JIT);
       order.forEach((wi, k) => {
         const lat = (k - (order.length - 1) / 2) * gap * (1 + (rs() - 0.5) * PLACE.WING_JIT), fwd = (rs() - 0.5) * gap * 0.6;
         const wx = cx + ux * (sgn * sep / 2 + -sgn * fwd) + px * lat, wy = cy + uy * (sgn * sep / 2 + -sgn * fwd) + py * lat;
         const face = Math.atan2(-sgn * uy, -sgn * ux) + (rs() - 0.5) * PLACE.HEAD_JIT;
         const W = { id: B.wings.length + 1, side, ships: [] }; B.wings.push(W);
         WS[wi].forEach((name, j) => {
-          const s = makeShip(B, name, side, W.id, j, opt.tbl);
-          const back = j ? -PLACE.SLOT * s.len * 1.5 : 0, side2 = j ? (j === 1 ? -1 : 1) * PLACE.SLOT * s.len : 0;
+          const s = makeShip(B, name, side, W.id, j, opt.tbl); s.waveR = waveROf(findDesign(name));
+          const back = j ? -Math.max(PLACE.SLOT * s.len * 1.5, Dw) : 0, side2 = j ? (j === 1 ? -1 : 1) * Math.max(PLACE.SLOT * s.len, Dw) : 0;
           const hx = Math.cos(face), hy = Math.sin(face);
           s.x = wx + hx * back - hy * side2; s.y = wy + hy * back + hx * side2; s.heading = face;
           s.slotOff = { back, side: side2 };
@@ -124,6 +155,7 @@ const BattleSim = (() => {
   }
   const AVOID_V = 3;                                                           // ДОПУЩЕНИЕ: увод от соседа — до 3 с разгона
   function stepShip(B, s, dt) {
+    if (s.ext) return;                                                          // корабль игрока в стычке — движет игра
     s.av = B.ai ? avoid(B, s) : null;
     s.noThrust = (s.holdThrust || 0) > B.t;                                     // тяга снята: копим энергию на выстрел (fire)
     if (s.noThrust) stat(s, 'thrustCutSec', dt);
@@ -153,7 +185,7 @@ const BattleSim = (() => {
   }
   // ==================== ЭТАП 3: ОРУЖИЕ И УРОН (ТЗ §10.2–10.3) ====================
   // Все числа — правила игры из data.js/components.js (GUN_ANIM, gunDamage, gunRange, gunSpeed, GUN_TURN, GUN_SPREAD, GUN_ELEV, MISSILE_TURN,
-  // MISSILE_FUSE, MISSILE_SPIRAL, missileHp, missileAccel, GUN_RULES/falloff, leadPoint, GUN_AMMO/GUN_CELL). Своё у ядра — только геометрия
+  // MISSILE_FUSE, missileLaunch/missileSteer, missileHp, missileAccel, GUN_RULES/falloff, leadPoint, GUN_AMMO/GUN_CELL). Своё у ядра — только геометрия
   // попадания (шар корпуса, сплюснутый по высоте — HULL_FLAT) и запас боеприпасов на старте (AMMO_PRESSES — подгоняется на этапе 6).
   const HULL_FLAT = 0.5, MIS_R = 0.8, AMMO_PRESSES = 60, SHELL_LIFE = 4;
   // ПОЛЯ И ПОТОКИ НА ПУТИ ВЫСТРЕЛА (слова пользователя 2026-12-26: «ракеты могут врезаться в астероиды, так же астероиды могут мешать попаданию
@@ -235,7 +267,8 @@ const BattleSim = (() => {
         stat(s, 'shieldAbsorb', r.took); if (by) { stat(by, 'dmgShield', r.took); if (gun) statW(by, gun, 'dmgSh', r.took); if (kind === 'beam') stat(s, 'beamBlocked'); }
         const P = shooterPos(s), a = Math.atan2(fy - s.y, fx - s.x);
         for (const h of r.hit) { fx2(B, { kind: 'shield', ship: s.id, x: P.x, y: P.y, h: P.h, a, mid: s.heading + h.mid, span: Math.PI / 2, R: s.len * 0.8, k: Math.min(1, r.took / r.hit.length / h.cap * 4 + 0.2) }); }
-        return { taken: 0, blocked: true, sec };
+        if (!(r.left > 1e-9)) return { taken: 0, blocked: true, sec };
+        dmg = r.left; var pierced = true; stat(s, 'shieldPierced'); if (by && gun) statW(by, gun, 'shieldPierce');   // щит пробит: остаток — в палубы
       }
     }
     let left = dmg;
@@ -254,25 +287,40 @@ const BattleSim = (() => {
     const vsCraft = s.craft && by && !own;
     if (vsCraft) { stat(by, 'dmgToCraft', taken); if (gun) statW(by, gun, 'dmgCraft', taken); }
     else if (by && by.craft && !own) stat(by, 'dmgToShip', taken);
+    if (taken > 0) B.lastDmgT = B.t;
     stat(s, 'dmgTaken', taken); if (by && !vsCraft) { stat(by, own ? 'dmgFriendly' : 'dmgDecks', taken); if (gun) statW(by, gun, own ? 'ff' : 'dmg', taken); else if (own) stat(by, 'ff_' + kind, taken); }
     if (s.decks.some(d => d.dead && !d.counted)) { for (const d of s.decks) if (d.dead) d.counted = true; refit(s); }
     const cit = s.decks.find(d => d.sector === CITADEL_SECTOR);
     if ((cit && cit.dead) || s.decks.every(d => d.dead || !(d.dur > 0))) {
       s.dead = true; s.deadT = B.t; s.killedBy = by ? by.id : null; s.deadWhy = kind;
-      if (by && !own) stat(by, 'kills'); B.log.push({ t: B.t, ev: 'dead', ship: s.id, by: by && by.id, kind });
+      if (by && !own) { stat(by, 'kills'); stat(by, s.craft ? 'killsCraft' : 'killsShip'); if (s.craft && gun) statW(by, gun, 'downV', craftValue(s.craft.type)); } B.log.push({ t: B.t, ev: 'dead', ship: s.id, by: by && by.id, kind });
     }
-    return { taken, sec };
+    return { taken, sec, blocked: !!pierced };   // щит пробит — луч дальше не идёт
   }
+  // ЦЕНА СБИТОГО — для окупаемости ПВО (слово пользователя 2026-12-26: «окупаемость по сбитому тоже считай по цене сбитого»): ракета — её боезапас
+  // («Оружие» и энергоблок её уровня, compValue), аппарат — его доля ангара (половина цены ангара ÷ аппаратов в нём, как в отчёте об ангарах).
+  const missileValue = m => (GUN_AMMO.gun_missile || 0) * compValue('weapon', m.tier) + (GUN_CELL.gun_missile || 0) * compValue('energy', m.tier);
+  const craftValue = t => 0.5 * partPrice('hangar', t) / CRAFT_KIND[t].n;
   // ---------- выстрелы ----------
   const shooterPos = s => ({ x: s.x, y: s.y, h: s.h + (s.dodge || 0) });
   const shipVel = s => ({ x: s.vx, y: s.vy, h: s.vh || 0 });
+  // ОБЩИЙ РАДАР (слово пользователя 2026-12-27: «если союзник видит кого-то на радаре, это видят все его союзники»): враг виден стороне, если он в радаре
+  // хоть одного её живого корабля (radarR по радару сборки) или аппарата (CRAFT_SEE — ДОПУЩЕНИЕ, своего радара у аппарата нет). Орудия бьют только видимых;
+  // дальность орудия радаром не ограничена (луч бьёт и за пределы своего радара). Считается раз за шаг (B.vis).
+  function visStep(B) {
+    B.vis = [new Set(), new Set()];
+    for (const o of B.ships) { if (!alive(o)) continue;
+      for (const s of B.ships) { if (!alive(s) || s.side === o.side) continue; const R = s.craft ? CRAFT_SEE : (s.radarR || 0);
+        if (Math.hypot(o.x - s.x, o.y - s.y) <= R) { B.vis[s.side].add(o.id); break; } } }
+  }
+  const seen = (B, side, o) => !B.vis || B.vis[side].has(o.id);
   // Цель орудия: приказ корабля (s.target), иначе ближайший живой враг в дальности (выбор цели звеном — этап 5).
   function gunTarget(B, s, g) {
     if (g.aa && !g.aa.dead && (g.aa.kind === 'missile' || alive(g.aa))) return g.aa;                                        // ПВО (ИИ, aaPlan): ракета врага
     // цель звена — если она в дальности этого орудия (и не ближе запрета ракеты); иначе — ближайший враг в его дальности: орудие не молчит,
     // пока цель звена далеко, а враг рядом (замер 2026-12-26: после 120 с боя корабли стояли с врагом в дальности и не стреляли)
     const T = s.target && ship(B, s.target);
-    const okD = o => { const d = Math.hypot(o.x - s.x, o.y - s.y); return d <= g.range && !(g.key === 'gun_missile' && d < missileMin(g.tier)); };
+    const okD = o => { const d = Math.hypot(o.x - s.x, o.y - s.y); return d <= g.range && seen(B, s.side, o) && !(g.key === 'gun_missile' && !s.craft && d < missileMin(g.tier)); };
     if (alive(T) && T.side !== s.side && okD(T)) return T;
     let near = null, nd = Infinity;
     for (const o of B.ships) if (alive(o) && o.side !== s.side && okD(o)) { const d = Math.hypot(o.x - s.x, o.y - s.y); if (d < nd) { nd = d; near = o; } }
@@ -297,27 +345,33 @@ const BattleSim = (() => {
     // ЛУЧ ЗАРЯЖАЕТСЯ, А НЕ ПЛАТИТ В МОМЕНТ ВЫСТРЕЛА (слова пользователя 2026-12-26: «лазер потребляет энергию, пока заряжается, а не в момент
     // выстрела — это важно»; «его скорость зарядки падает, если подача энергии не полная, как и с щитом; заданная скорость зарядки — это при
     // полной подаче»): заряд g.q копится в gunCharge, выстрел — только полным зарядом. Кинетика и ракеты энергию почти не берут.
+    // луч по ракете — только когда собьёт одним ударом (урон со спадом по дальности ≥ здоровья ракеты): на краю дальности удар впустую, а второй
+    // приходит, когда ракета уже долетела (замер 2026-12-26: 76 попаданий — 22 сбитых); до того луч держит ракету на прицеле
+    if (g.key === 'gun_energy' && T.kind === 'missile' && gunDamage(g.key, g.tier) * falloff(GUN_RULES.gun_energy.dmg, Math.hypot(Tp.x - P.x, Tp.y - P.y, Tp.h - P.h) / g.range) < T.hp) { statW(s, g.key, 'aaWait', 0.05); return false; }
     if (g.key === 'gun_energy') { if ((g.q ?? 1) < 1) return false; g.q = 0; }
     if (g.key === 'gun_kinetic') {
       if ((s.ammo['weapon' + g.tier] || 0) < GUN_AMMO[g.key]) return false;
       s.ammo['weapon' + g.tier] -= GUN_AMMO[g.key]; stat(s, 'ammoUsed', GUN_AMMO[g.key]);
       g.burst = { n: g.shots || A.shots, i: 0, next: B.t, gap: (g.shots || A.shots) > 1 ? A.time / ((g.shots || A.shots) - 1) : 0, T: T.id, Tm: T.kind === 'missile' ? T : null };
     } else if (g.key === 'gun_missile') {
+      // НЕ ЗАЛПОМ (слова пользователя 2026-12-26: «1 ракета в секунду, потом 5 секунд перезарядка»; «это на одно орудие ракетное, т. е. не залпом
+      // запуски»): пусковые корабля пускают по очереди — не чаще одной ракеты за GUN_ANIM.time (1 с) на корабль; каждая пусковая после своего пуска
+      // перезаряжается gunReload (5 с).
+      if (B.t < (s.misNext || 0)) return false;
       if ((s.ammo['weapon' + g.tier] || 0) < GUN_AMMO[g.key] || (s.ammo['energy' + g.tier] || 0) < GUN_CELL[g.key]) return false;
+      s.misNext = B.t + (A.time || 0);
       s.ammo['weapon' + g.tier] -= GUN_AMMO[g.key]; s.ammo['energy' + g.tier] -= GUN_CELL[g.key]; stat(s, 'ammoUsed', 1); stat(s, 'cellsUsed', 1);
-      // сторона стартовой дуги — та, где корма цели (дуга выводит ракету в хвост, рисунок пользователя 2026-12-26); цель стоит — наугад
-      const d = Math.hypot(Tp.x - P.x, Tp.y - P.y), r = B.rng, a0 = Math.atan2(Tp.y - P.y, Tp.x - P.x), tvl = Math.hypot(T.vx || 0, T.vy || 0);
-      // стартовая дуга — по дальности цели (слово пользователя 2026-12-26: «меняй размер дуги под дальность цели»): полная GUN_ANIM.arc с
-      // MISSILE_ARC_FULL ед., ближе — уже, не меньше MISSILE_ARC_MIN доли (замер: на 1 400 ед. полная дуга давала петлю шире расстояния)
-      const arc = A.arc * Math.max(MISSILE_ARC_MIN, Math.min(1, d / MISSILE_ARC_FULL));
-      const cr = tvl > MISSILE_TAIL_V ? Math.cos(a0) * (-(T.vy || 0)) - Math.sin(a0) * (-(T.vx || 0)) : 0, side = cr ? Math.sign(cr) : (r() < 0.5 ? -1 : 1);
-      const lv = (A.launch || 0) * SHIP_LIGHT, sp = MISSILE_SPIRAL;
+      // пуск — общим правилом боя и полёта (missileLaunch, data.js): стартовая дуга по дальности цели, в сторону её кормы
+      const ml = missileLaunch(P, { x: s.vx, y: s.vy }, Tp, { x: T.vx || 0, y: T.vy || 0 }, g.tier, B.rng);
+      if (s.craft) { const a0 = Math.atan2(Tp.y - P.y, Tp.x - P.x), lv = (A.launch || 0) * SHIP_LIGHT; ml.a = a0; ml.vx = s.vx + Math.cos(a0) * lv; ml.vy = s.vy + Math.sin(a0) * lv; ml.side = 0; }   // торпеда бомбардировщика — в упор, прямо на цель (CRAFT_KIND[3].launchD)
       B.shots.push({ kind: 'missile', side: s.side, by: s.id, gun: g.key, tier: g.tier, x: P.x, y: P.y, h: P.h, x0: P.x, y0: P.y,
-        vx: s.vx + Math.cos(a0 + side * arc) * lv, vy: s.vy + Math.sin(a0 + side * arc) * lv, a: a0 + side * arc, T: T.id, hp: missileHp(g.tier), range: g.range,
-        dmg: gunDamage(g.key, g.tier) * (g.dmgK || 1), spiral: { turns: sp.turns[0] + r() * (sp.turns[1] - sp.turns[0]), ph: r() * TAU, dir: side, d0: d,
-          appr: (sp.angle[0] + r() * (sp.angle[1] - sp.angle[0])) * (r() < 0.5 ? -1 : 1) }, best: Infinity, t0: B.t });
+        vx: ml.vx, vy: ml.vy, a: ml.a, T: T.id, hp: missileHp(g.tier), range: s.craft ? gunRange(g.key, g.tier) : g.range,   // торпеда: пуск в упор, полёт — на дальность ракеты своего уровня
+       
+        dmg: gunDamage(g.key, g.tier) * (g.dmgK || 1), arcSide: ml.side, d0: ml.d0, best: Infinity, t0: B.t });
     } else {                                                                     // луч: попадания раз в секунду после включения
-      g.beam = { T: T.id, Tm: T.kind === 'missile' ? T : null, until: B.t + A.time, next: B.t + 1, n: A.hits };
+      // по ракете первый удар — сразу (свет мгновенен, а ракета проходит дальность луча за 1–2 с), дальше — раз в секунду, как по кораблю
+      if (T.kind === 'missile') statW(s, g.key, 'aaFire');
+      g.beam = { T: T.id, Tm: T.kind === 'missile' ? T : null, until: B.t + A.time, next: B.t + (T.kind === 'missile' ? 0 : 1), n: A.hits };
     }
     statW(s, g.key, 'shots'); g.ready = g.key === 'gun_energy' ? B.t : B.t + gunCycle(g.key); s.shotT = B.t;   // перезарядка — после выстрела (gunCycle); луч — по заряду (gunCharge)
     return true;
@@ -336,12 +390,39 @@ const BattleSim = (() => {
   }
   // Луч: прямая от стрелка к цели сейчас (свет мгновенен), бьёт первый корабль на линии; 3 уровня — насквозь до конца дальности. Урон — со
   // спадом по дальности каждого (GUN_RULES energy — квадратичный); щит с зарядом гасит луч полностью — дальше он не идёт.
+  // ЛУЧ ПЕРЕВОДИТСЯ НА СЛЕДУЮЩУЮ РАКЕТУ (калибровка «камень — ножницы — бумага» 2026-12-27): ракета сбита (или уже мертва) — оставшиеся удары этого
+  // нажатия идут по ближайшей ракете врага в дальности и секторе луча, которую удар собьёт; нет такой — луч гаснет. Иначе второй удар нажатия пропадал.
+  function nextMissile(B, s, g) {
+    const P0 = shooterPos(s), dmg = gunDamage(g.key, g.tier); let best = null, bd = Infinity;
+    for (const p of B.shots) { if (p.kind !== 'missile' || p.dead || p.side === s.side) continue;
+      const dd = Math.hypot(p.x - P0.x, p.y - P0.y, p.h - P0.h); if (dd > g.range || dd >= bd) continue;
+      if (!g.full && Math.abs(ang(Math.atan2(p.y - s.y, p.x - s.x) - s.heading - g.dir)) > g.half) continue;
+      if (dmg * falloff(GUN_RULES.gun_energy.dmg, dd / g.range) < p.hp) continue;
+      bd = dd; best = p; }
+    return best;
+  }
+  // ДВА ИМПУЛЬСА — ДВЕ ЦЕЛИ (слово пользователя 2026-12-27: «позволь делать два выстрела по секунде раздельных, вот и всё, т. е. два импульса — всегда
+  // выстрел, и их можно разнести по разным целям»): каждый импульс нажатия выбирает цель сам — ракету врага, которую собьёт (nextMissile), иначе корабль
+  // или аппарат цели нажатия, а если тот погиб или вне сектора — ближайший враг в дальности и секторе луча.
+  function pulseShip(B, s, g) {
+    const P = shooterPos(s), T0 = ship(B, g.beam.T), inArc = o => g.full || Math.abs(ang(Math.atan2(o.y - s.y, o.x - s.x) - s.heading - g.dir)) <= g.half;
+    const clear = o => !lineCost(B, s, P, { x: o.x, y: o.y, h: o.h + (o.dodge || 0) }, 0).own;   // свой на линии — луч 1–2 ур. не стреляет (как при нажатии)
+    if (alive(T0) && T0.side !== s.side && Math.hypot(T0.x - s.x, T0.y - s.y) <= g.range && inArc(T0) && seen(B, s.side, T0) && clear(T0)) return T0;
+    let best = null, bd = g.range; for (const o of B.ships) { if (!alive(o) || o.side === s.side || !seen(B, s.side, o)) continue; const dd = Math.hypot(o.x - s.x, o.y - s.y); if (dd < bd && inArc(o) && clear(o)) { bd = dd; best = o; } }
+    return best;
+  }
   function beamHit(B, s, g) {
+    { const nm = nextMissile(B, s, g); if (nm) { if (g.beam.Tm !== nm) statW(s, g.key, 'aaRetarget'); g.beam.Tm = nm; }
+      else if (g.beam.Tm && (g.beam.Tm.dead || !(g.beam.n > 0))) g.beam.Tm = null;
+      else if (g.beam.Tm && !g.beam.Tm.dead) { /* та же ракета — добить */ }
+      if (!g.beam.Tm) { const T = pulseShip(B, s, g); if (!T) { g.beam = null; return; } g.beam.T = T.id; } }
     if (g.beam.Tm) {                                                            // ПВО лучом: свет мгновенен, по ракете — без промаха, со спадом по дальности
       const m = g.beam.Tm; if (m.dead) { g.beam = null; return; }
       const P0 = shooterPos(s), dd = Math.hypot(m.x - P0.x, m.y - P0.y, m.h - P0.h); if (dd > g.range) { g.beam = null; return; }
-      m.hp -= gunDamage(g.key, g.tier) * falloff(GUN_RULES.gun_energy.dmg, dd / g.range);   // по ракете — полным лучом (dmgK аппарата — только по кораблям) statW(s, g.key, 'aaBeam'); statW(s, g.key, 'pulses');
-      if (m.hp <= 0) { m.dead = true; m.why = 'сбита'; fx(B, 'boom', m.x, m.y, m.h); stat(s, 'missilesShot'); const mb = ship(B, m.by); if (mb) statW(mb, m.gun, 'shotDown'); g.beam = null; }
+      m.hp -= gunDamage(g.key, g.tier) * falloff(GUN_RULES.gun_energy.dmg, dd / g.range);   // по ракете — полным лучом (dmgK аппарата — только по кораблям)
+      statW(s, g.key, 'aaBeam');
+      if (m.hp <= 0) { m.dead = true; m.why = 'сбита'; fx(B, 'boom', m.x, m.y, m.h); stat(s, 'missilesShot'); statW(s, g.key, 'aaKill'); statW(s, g.key, 'downV', missileValue(m)); const mb = ship(B, m.by); if (mb) statW(mb, m.gun, 'shotDown');
+        g.beam.Tm = null; if (!(g.beam.n > 1)) g.beam = null; }   // остались удары — следующий импульс выбирает цель заново
       return;
     }
     const T = ship(B, g.beam.T); if (!alive(T)) { g.beam = null; return; }
@@ -385,13 +466,14 @@ const BattleSim = (() => {
       const P = shooterPos(s), Tp = { x: T.x, y: T.y, h: T.h + (T.dodge || 0) };
       const L = g.key === 'gun_energy' ? Tp : leadPoint(P, shipVel(s), Tp, shipVel(T), g.key === 'gun_missile' ? leadMissile(Math.hypot(s.vx, s.vy)) : leadKinetic(g.key, g.tier, shipVel(s)));
       const dist = Math.hypot(L.x - P.x, L.y - P.y), want = ang(Math.atan2(L.y - P.y, L.x - P.x) - s.heading - g.dir);
-      if (!g.full && Math.abs(want) > g.half) continue;                          // вне сектора — турель ждёт
+      if (!g.full && Math.abs(want) > g.half) { statW(s, g.key, 'arcWait', dt); continue; }   // вне сектора — турель ждёт (учёт: секунды простоя)
       const step = GUN_TURN[g.tier - 1] * dt, err = ang(want - g.aim);
       g.aim += Math.max(-step, Math.min(step, err));
       if (quiet || B.t < g.ready || g.burst || g.beam) continue;
+      if (s.ext && !(s.fireReq && B.t <= s.fireReq.until && (!s.fireReq.ids || s.fireReq.ids.has(g.id)))) continue;   // корабль игрока — по запросу игры
       if (Math.abs(ang(want - g.aim)) > GUN_AIM_TOL || dist > g.range) continue;
       if (g.key !== 'gun_missile' && Math.abs(Math.atan2(L.h - P.h, dist)) > GUN_ELEV) continue;
-      if (g.key === 'gun_missile' && dist < missileMin(g.tier)) { stat(s, 'tooClose'); continue; }   // вблизи ракета не успеет довернуть   // по высоте — ±20°, дальше доворачивает нос (этап 5)
+      if (g.key === 'gun_missile' && !s.craft && dist < missileMin(g.tier)) { stat(s, 'tooClose'); continue; }   // вблизи ракета не успеет довернуть   // по высоте — ±20°, дальше доворачивает нос (этап 5)
       // свои на линии: кинетика и ракета — правило «вдвое»; луч 1–2 ур. — свой первым на линии → не включается
       const C = lineCost(B, s, P, L, g.key === 'gun_kinetic' ? GUN_SPREAD[g.tier - 1] * dist : 0);
       if (C.own && (g.key === 'gun_energy' && g.tier < 3 ? true : C.foe <= 2 * C.own)) { stat(s, 'holdFire'); continue; }
@@ -415,7 +497,7 @@ const BattleSim = (() => {
         for (const o of B.ships) { if (!alive(o) || (o.id === p.by && B.t - p.t0 < 0.3)) continue;
           const r = segHit(ax, ay, ah, p.x, p.y, p.h, o, o.x, o.y, o.h + (o.dodge || 0), o.r, HULL_FLAT);
           if (r.d <= o.r && r.k < hk) { hk = r.k; hit = { o, r }; }
-          else if (o.side !== p.side && r.d <= o.r + SHELL_FUSE && r.k < hk) { hk = r.k; hit = { o, r, flak: true }; } }
+          else if (o.side !== p.side && r.d <= o.r + (o.craft ? SHELL_FUSE_CRAFT : SHELL_FUSE) && r.k < hk) { hk = r.k; hit = { o, r, flak: true }; } }
         for (const m of B.shots) { if (m.kind !== 'missile' || m.dead || m.side === p.side) continue;
           const r = segHit(ax, ay, ah, p.x, p.y, p.h, m, m.x, m.y, m.h, MIS_R, 1);
           if (r.d <= MIS_R + SHELL_FUSE && r.k < hk) { hk = r.k; hit = { m, r, flak: r.d > MIS_R }; } }
@@ -426,15 +508,13 @@ const BattleSim = (() => {
           const r = damage(B, hit.o, p.dmg * SHELL_FUSE_K, ax, ay, 'flak', sh, p.gun); fx(B, 'flak', hit.r.x, hit.r.y, hit.r.h);
           statW(sh, p.gun, 'flakHits'); if (!p.aa) statW(sh, p.gun, 'fB' + p.band); if (r.blocked) statW(sh, p.gun, 'flakShield'); p.dead = true;
         } else if (hit && hit.o) { damage(B, hit.o, p.dmg, ax, ay, 'shell', sh, p.gun); fx(B, 'hitShell', hit.r.x, hit.r.y, hit.r.h); if (hit.o.side !== p.side) { statW(sh, p.gun, 'hits'); statW(sh, p.gun, 'hitDist', Math.hypot(ax - p.x0, ay - p.y0)); statW(sh, p.gun, (p.aa ? 'aaShipHit' : 'hB' + p.band)); if (!p.aa && hit.o.id !== p.T) statW(sh, p.gun, 'hitOther'); } else statW(sh, p.gun, 'hitOwn'); p.dead = true; }
-        else if (hit && hit.m) { hit.m.hp -= p.dmg * (hit.flak ? SHELL_FUSE_K : 1); p.dead = true; fx(B, hit.flak ? 'flak' : 'hitShell', hit.r.x, hit.r.y, hit.r.h); statW(sh, p.gun, hit.flak ? 'aaFlak' : 'aaHits'); if (hit.m.hp <= 0) { hit.m.dead = true; hit.m.why = 'сбита'; fx(B, 'boom', hit.m.x, hit.m.y, hit.m.h); stat(sh, 'missilesShot'); const mb = ship(B, hit.m.by); if (mb) statW(mb, hit.m.gun, 'shotDown'); } }
+        else if (hit && hit.m) { hit.m.hp -= p.dmg * (hit.flak ? SHELL_FUSE_K : 1); p.dead = true; fx(B, hit.flak ? 'flak' : 'hitShell', hit.r.x, hit.r.y, hit.r.h); statW(sh, p.gun, hit.flak ? 'aaFlak' : 'aaHits'); if (hit.m.hp <= 0) { hit.m.dead = true; hit.m.why = 'сбита'; fx(B, 'boom', hit.m.x, hit.m.y, hit.m.h); stat(sh, 'missilesShot'); statW(sh, p.gun, hit.flak ? 'aaKillFlak' : 'aaKill'); statW(sh, p.gun, 'downV', missileValue(hit.m)); const mb = ship(B, hit.m.by); if (mb) statW(mb, hit.m.gun, 'shotDown'); } }
         else if (Math.hypot(p.x - p.x0, p.y - p.y0) > p.range || B.t - p.t0 > SHELL_LIFE) p.dead = true;
       } else if (p.kind === 'missile') missileStep(B, p, dt);
     }
     B.shots = B.shots.filter(p => !p.dead);
   }
-  // Ракета: рулит на точку встречи (упреждение) со спиралью вокруг линии на цель — 2–3 витка радиусом в MISSILE_SPIRAL.hulls корпусов цели,
-  // по высоте тоже; последняя треть пути — заход под углом без спирали. Поворот не быстрее MISSILE_TURN, тяга — когда нос смотрит, куда нужно
-  // (как в gunfx.js). Взрыватель: прошла через корпус — прямое попадание (полный урон, щит не гасит); ближе MISSILE_FUSE и начала удаляться —
+  // Ракета: курс и разгон — missileSteer (data.js, одно правило с выстрелом в полёте), по высоте — к точке встречи. Взрыватель: прошла через корпус — прямое попадание (полный урон, щит не гасит); ближе MISSILE_FUSE и начала удаляться —
   // взрыв рядом, урон × (1 − расстояние ÷ радиус), его гасит щит. Дальность — по прямой от места пуска.
   function missileStep(B, p, dt) {
     const T = ship(B, p.T), sh = ship(B, p.by);
@@ -449,25 +529,14 @@ const BattleSim = (() => {
     // не быстрее MISSILE_TURN; тяга разгоняет вдоль курса. Пуск — дугой: курс отклонён на стартовую дугу GUN_ANIM.arc, ракета доворачивает
     // (отсюда «близко не пускаем», missileMin). ПОДЛЁТ ДУГОЙ СБОКУ, БЕЗ РАСКАЧИВАНИЯ (слово пользователя 2026-12-26: «можно упростить и
     // сделать просто подлёт по дуге сбоку к цели без раскачивания», рисунок: ракеты уходят от носителя широкими дугами в разные стороны и
-    // выходят на цель сбоку и сзади): точка наведения смещена вбок — в сторону стартовой дуги (p.spiral.dir) — на MISSILE_ARC_K оставшегося
-    // пути × его долю (гаснет квадратично, у цели — ноль); по высоте ракета идёт прямо к точке встречи.
-    const A = missileAccel(), d0 = Math.max(1, p.spiral.d0), rl0 = Math.hypot(T.x - p.x, T.y - p.y) || 1;
-    const nx = -(T.y - p.y) / rl0, ny = (T.x - p.x) / rl0, eLat = p.spiral.dir * MISSILE_ARC_K * rl0 * Math.min(1, rl0 / d0);
+    // выходят на цель сбоку и сзади): точка наведения смещена вбок — в сторону стартовой дуги (p.arcSide) — на MISSILE_ARC_K оставшегося
+    // пути × его долю (гаснет квадратично, у цели — ноль); по высоте ракета идёт прямо к точке встречи. Разгон — только когда курс лёг на
+    // цель (ближе MISSILE_BURN_ARC): разгонись она на развороте со стартовой дуги — радиус разворота больше расстояния до цели, и она проскакивает.
+    // ЗАХОД СЗАДИ (слово пользователя 2026-12-26: «важно, чтоб под конец ракета заходила как бы сзади цели»): стартовая дуга — в сторону кормы
+    // цели, дуга подлёта вбок в ту же сторону выводит ракету ей в хвост. Отдельный сдвиг точки за корму пробовали — попаданий меньше (замер
+    // 2026-12-26: 23 из 42 против 25 из 40). Правило одно с выстрелом в полёте — missileSteer (data.js).
     const gh = L.h;
-    // ЗАХОД СЗАДИ (слово пользователя 2026-12-26: «важно, чтоб под конец ракета заходила как бы сзади цели — так легче попасть, чем навстречу
-    // кораблю»): стартовая дуга — в сторону кормы цели (fire), дуга подлёта вбок в ту же сторону выводит ракету ей в хвост. Отдельный сдвиг
-    // точки за корму пробовали — попаданий меньше (замер 2026-12-26: 23 из 42 против 25 из 40), сзади заходов не больше.
-    const tbx = 0, tby = 0;
-    const rx = T.x + nx * eLat + tbx - p.x, ry = T.y + ny * eLat + tby - p.y, rl = Math.hypot(rx, ry) || 1;
-    const vrx = T.vx - p.vx, vry = T.vy - p.vy, wL = (rx * vry - ry * vrx) / (rl * rl), los = Math.atan2(ry, rx);
-    const off = ang(los - p.a), lim = MISSILE_TURN[p.tier - 1];
-    const wcmd = Math.abs(off) > MISSILE_PURSUIT ? Math.sign(off) * lim : Math.max(-lim, Math.min(lim, MISSILE_PN * wL + off * MISSILE_BIAS));
-    if (B.dbgMis) p.dbg = { want: los, diff: off, gx: wcmd, gy: wL, Lx: 0, Ly: 0, prog: 1 - rl0 / d0 };
-    p.a += wcmd * dt;
-    // разгон — только когда курс лёг на цель (ближе MISSILE_BURN_ARC): на развороте со стартовой дуги ракета идёт на скорости пуска и
-    // поворачивает туго; разгонись она сразу — радиус разворота (скорость ÷ MISSILE_TURN) больше расстояния до цели, и она проскакивает мимо
-    const v = Math.min(SHIP_LIGHT, Math.hypot(p.vx, p.vy) + (Math.abs(ang(los - p.a)) < MISSILE_BURN_ARC ? A * dt : 0));
-    p.vx = Math.cos(p.a) * v; p.vy = Math.sin(p.a) * v;
+    const v = missileSteer(p, T, p.tier, dt, p.arcSide, p.d0);
     const vh = Math.max(-v * 0.5, Math.min(v * 0.5, (gh - p.h) * 4));       // по высоте — к точке прицела, не круче 30° (ДОПУЩЕНИЕ)
     const ax = p.x, ay = p.y, ah = p.h; p.x += p.vx * dt; p.y += p.vy * dt; p.h += vh * dt;
     { const q = streamRatio(B, p.x, p.y); if (q > 0) { p.hp -= Streams.DPS * q * dt; if (p.hp <= 0) { p.dead = true; p.why = 'поток'; fx(B, 'boom', p.x, p.y, p.h); statW(sh, p.gun, 'streamLost'); return; } } }
@@ -588,6 +657,8 @@ const BattleSim = (() => {
   // «Полный залп ракет своего уровня» — ДОПУЩЕНИЕ: WAVE_SALVO ракет (столько пусковых у Ракетного Сторожа) × урон ракеты уровня реактора.
   const WAVE_HULLS = [8, 15, 30], WAVE_SALVO = 4, DEBRIS = { N: [6, 12, 24], SCATTER: 3, LIFE: 60, SPEED: 25 };
   const reactorTier = d => Math.max(0, ...(d.mods || []).filter(m => modKey(m) === 'reactor_atomic').map(modTier));
+  // радиус волны реактора сборки (WAVE_HULLS × длина корабля) — для расстановки и расталкивания своих; 0 — реактора нет
+  function waveROf(D) { if (!D) return 0; const t = Math.max(0, ...designPlaced(D).filter(p => p.key === 'reactor_atomic').map(p => p.tier)); return t > 0 ? WAVE_HULLS[t - 1] * Scene3D.hullLen(D) : 0; }
   function explode(B, s, deck) {
     const t = reactorTier(deck); if (!(t > 0) || deck.blown) return;
     deck.blown = true;
@@ -630,7 +701,8 @@ const BattleSim = (() => {
   // ракету, если та долетит раньше, чем звено добьёт цель. Отход при AI.FLEE прочности — за край системы (запрет 5 с после попадания или
   // выстрела; у края под запретом — разворот с качанием по высоте); палуба реактора ниже AI.REACTOR — от своих, не уйти — к скоплению врагов.
   // Уходящих добивают, только когда других живых целей нет. Все числа — ДОПУЩЕНИЯ, подгоняются прогонами.
-  const AI = { ESCORT_R: 800, ESCORT_HOLD: 60, BOMBER_K: 4, CRAFT_H: 10, CARRIER_R: 1800, SHIELD_ARC: Math.PI / 2, OUTRANGE: 1.2, ANG_N: 9, LANE: 60, SPREAD: 300, KITE_SHARE: 0.6, KITE: 1.3, KITE_BACK: 1.8, MISSILE_P: 0.35, HORIZON: 30, REACH: 1.5, KEEP_IN: 0.85, THINK: 0.5, KILL_T: 30, ORBIT: 0.35, SEP: 4, FLEE: 0.3, REACTOR: 0.3, DODGE_T: 1.5, EDGE_IN: 0.97, EDGE_OUT: 0.9, LOCK: 5 };
+  const CRAFT_SEE = 1500;
+  const AI = { CRAFT_BACK: 2, CRAFT_WEAVE: 0.35, LULL: 60, FACE: 'shield', FACE_A: null, FACE_SH: 1, SCREEN_K: 0.8, SCREEN_BACK: 2, SCREEN_W: 150, ESCORT_R: 800, ESCORT_HOLD: 60, BOMBER_K: 4, CRAFT_H: 10, CARRIER_R: 1800, SHIELD_ARC: Math.PI / 2, OUTRANGE: 1.2, ANG_N: 9, LANE: 60, SPREAD: 300, KITE_SHARE: 0.6, KITE: 1.3, KITE_BACK: 1.8, MISSILE_P: 0.35, HORIZON: 30, REACH: 1.5, KEEP_IN: 0.85, THINK: 0.5, KILL_T: 30, ORBIT: 0.35, SEP: 4, FLEE: 0.3, REACTOR: 0.3, DODGE_T: 1.5, EDGE_IN: 0.97, EDGE_OUT: 0.9, LOCK: 5 };
   const hpLeft = s => s.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0);
   const hpAll = s => s.hp0 || (s.hp0 = s.decks.reduce((a, d) => a + d.dur, 0));
   const hpFrac = s => hpLeft(s) / Math.max(1, hpAll(s));
@@ -710,8 +782,23 @@ const BattleSim = (() => {
     return { missile, mt, shells };
   }
   // Курс «бортом»: куда повернуть нос, чтобы больше орудий смотрело на цель (щитоносец — прикрытым сектором к ней).
-  function facingFor(s, T) {
-    const to = Math.atan2(T.y - s.y, T.x - s.x);
+  // РЕЖИМ РАЗВОРОТА — AI.FACE (опыт, слова пользователя 2026-12-26: «может симметрия, может фокус, а может круговое вращение, чтоб перезарядки почти
+  // не было: пока один борт ведёт огонь, второй перезаряжается»): 'shield' — заряженным щитом к цели (без щита — больше орудий); 'guns' — больше орудий
+  // на цель; 'ready' — больше ГОТОВЫХ орудий (вес орудия — доля пройденной перезарядки, луч — его заряд) плюс AI.FACE_SH за заряженный щит к цели:
+  // разряженный борт уходит из-под цели, заряженный выходит к ней. AI.FACE_A — свой режим только стороне А (опыты: сравнить при том же противнике).
+  const faceMode = s => (s.side === 0 && AI.FACE_A) || AI.FACE;
+  function facingFor(B, s, T) {
+    const to = Math.atan2(T.y - s.y, T.x - s.x), mode = faceMode(s);
+    if (mode === 'ready' || mode === 'guns') {
+      let bestA = s.heading, bestV = -1;
+      for (let k = 0; k < 24; k++) { const h = to - k * Math.PI / 12; let v = 0;
+        for (const g of s.guns) { if (g.dead || !(g.full || Math.abs(ang(to - h - g.dir)) <= g.half)) continue;
+          v += mode === 'guns' ? 1 : g.key === 'gun_energy' ? (g.q ?? 1) : Math.max(0, Math.min(1, 1 - ((g.ready || 0) - B.t) / gunCycle(g.key))); }
+        if (mode === 'ready') { const sec = sectorOfAngle(to - h); if (s.shields.some(x => !x.dead && x.charge > x.cap * 0.2 && x.cover.includes(sec))) v += AI.FACE_SH; }
+        v -= 0.01 * Math.abs(ang(h - s.heading));                                   // при равенстве — ближе к нынешнему курсу
+        if (v > bestV) { bestV = v; bestA = h; } }
+      return bestA;
+    }
     if (s.shields.some(h => !h.dead && h.charge > 0)) {
       const cnt = [0, 0, 0, 0, 0, 0]; for (const h of s.shields) if (!h.dead && h.charge > 0) for (const c of h.cover) cnt[c]++;
       const best = cnt.indexOf(Math.max(...cnt)), center = [0, 60, 120, 180, -120, -60][best] * Math.PI / 180;
@@ -724,6 +811,7 @@ const BattleSim = (() => {
     return bestA;
   }
   function shipThink(B, s, dt) {
+    if (s.ext) return;                                                          // корабль игрока — без ИИ
     // реактор: палуба реактора ниже AI.REACTOR — от своих; не уйти (медленнее ближнего врага или запрет) — к скоплению врагов
     const rd = s.decks.find(d => !d.dead && (d.mods || []).some(m => modKey(m) === 'reactor_atomic'));
     if (rd && (rd.dur - rd.dmg) / rd.dur < AI.REACTOR && s.mode !== 'flee') s.mode = 'reactor';
@@ -767,7 +855,7 @@ const BattleSim = (() => {
     s.vh = s.dodgeV;
     aaPlan(B, s);
     // борт к цели, когда идём по инерции
-    const T = ship(B, s.target); s.face = alive(T) && s.mode !== 'flee' ? facingFor(s, T) : null;
+    const T = ship(B, s.target); s.face = alive(T) && s.mode !== 'flee' ? facingFor(B, s, T) : null;
     // ЩИТОМ К ЛУЧАМ (слово пользователя 2026-12-26: «нужно научить ИИ поворачиваться щитом к лучам»; «кинетике важно иметь щиты спереди,
     // чтоб заходить на корабли лучевые»): есть заряженный щит, а враг с лучами достаёт до нас — нос так, чтобы к нему смотрела сторона с
     // наибольшим зарядом щитов (facingFor), и на тяге тоже, если тянуть надо не дальше AI.SHIELD_ARC от этого курса (stepShip/steer).
@@ -777,7 +865,7 @@ const BattleSim = (() => {
       for (const o of B.ships) { if (!alive(o) || o.side === s.side) continue;
         const r = Math.max(0, ...o.guns.filter(g => !g.dead && g.key === 'gun_energy').map(g => g.range)); if (!r) continue;
         const d = Math.hypot(o.x - s.x, o.y - s.y); if (d < r * 1.1 && d < ld) { ld = d; L = o; } }
-      if (L) s.shieldFace = facingFor(s, L);
+      if (L && faceMode(s) === 'shield') s.shieldFace = facingFor(B, s, L);
     }
   }
   // ПВО — ОЦЕНКА РИСКА НА КАЖДОЕ КИНЕТИЧЕСКОЕ ОРУДИЕ (слово пользователя 2026-12-26: «кинетике нужно прикидывать, что эффективнее — сбивать
@@ -811,13 +899,22 @@ const BattleSim = (() => {
       const A = GUN_ANIM[g.key], burst = gunBurstDamage(g.key, g.tier), kin = g.key === 'gun_kinetic';
       if (kin && (beams || B.ships.some(o => alive(o) && !o.craft && o.side !== s.side && Math.hypot(o.x - s.x, o.y - s.y) <= g.range))) continue;
       const fo = d => kin ? 1 : falloff(GUN_RULES.gun_energy.dmg, d / g.range);
+      // ЛУЧИ СБИВАЮТ РАКЕТЫ (слово пользователя 2026-12-26: «лучи сбивают ракеты»; раньше — «лазеры могут быть более эффективным ПВО против ракет,
+      // ведь они бьют точно»): луч первым делом берёт ракету врага, летящую в своих, — в своей дальности и секторе; из таких — ту, что долетит
+      // раньше, и не больше лучей на ракету, чем нужно сбить её здоровье первым ударом (с ростом урона по дальности). Нет такой — оценка как у всех.
+      if (!kin) { let mm = null;
+        for (const m of th) { if (m.o.kind !== 'missile' || m.d > g.range) continue;
+          if (!g.full && Math.abs(ang(Math.atan2(m.o.y - s.y, m.o.x - s.x) - s.heading - g.dir)) > g.half) continue;
+          const per = gunDamage(g.key, g.tier) * fo(m.d); if (m.n * per >= m.hp) continue;
+          if (!mm || m.eta < mm.eta) mm = m; }
+        if (mm) { g.aa = mm.o; mm.n++; stat(s, 'aaPick'); statW(s, g.key, 'aaPick'); continue; } }
       const atk = alive(T) && dT <= g.range ? (kin ? burst * pShellDmg(g, dT, T.r) : burst * fo(dT)) * (1 + foeRate) : 0;
       let best = null, bv = atk;
       for (const m of th) { if (m.d > g.range || (kin && m.eta < m.d / gunSpeed(g.key, g.tier))) continue;
         const per = kin ? A.shots * pShellDmg(g, m.d, m.r) * gunDamage(g.key, g.tier) : (1 - m.ev) * A.hits * gunDamage(g.key, g.tier) * fo(m.d);
         const v = m.val * Math.min(1, per / Math.max(1e-6, m.hp)) / (1 + m.n);
         if (v > bv) { bv = v; best = m; } }
-      if (best) { g.aa = best.o; best.n++; stat(s, 'aaPick'); }
+      if (best) { g.aa = best.o; best.n++; stat(s, 'aaPick'); if (best.o.kind === 'missile') statW(s, g.key, 'aaPick'); }
     }
   }
   // ==================== ЭТАП 10: АНГАР (ТЗ §10.6) ====================
@@ -828,14 +925,14 @@ const BattleSim = (() => {
   // Цели: истребитель — ракеты врага, летящие в нашу сторону, затем бомбардировщики, затем прочие аппараты, затем корабли; штурмовик — кружит у корабля-цели вплотную
   // (дальность турели вдвое меньше кинетики 2 ур.); бомбардировщик — выходит на дистанцию пуска (CRAFT_KIND[уровень].launchD) и пускает обе торпеды, потом
   // домой. Цель-корабль — цель звена носителя, иначе ближайший. По высоте — за целью (аппараты работают на всех высотах).
-  const craftGunRange = (C, key, t) => gunRange(C.rangeGun || key, t) * (C.rangeK || 1);   // rangeGun — от дальности какого вида (истребитель — от кинетики)
+  const craftGunRange = (C, key, t) => C.launchD ? C.launchD * 1.2 : gunRange(C.rangeGun || key, t) * (C.rangeK || 1);   // бомбардировщик пускает только с дистанции пуска   // rangeGun — от дальности какого вида (истребитель — от кинетики)
   function makeCraft(B, P, type, k) {
     const C = CRAFT_KIND[type], key = C.gun, t = C.gt;
     const g = { key, tier: t, id: 'c' + type + ':' + k, deck: [0, 0], dir: 0, half: Math.PI, full: true, range: craftGunRange(C, key, t), ready: 0, aim: 0, shots: C.shots, dmgK: C.dmgK || 1 };   // dmgK — урон орудия аппарата к орудию корабля
     const ammo = key === 'gun_missile' ? { ['weapon' + t]: C.ammo * GUN_AMMO[key], ['energy' + t]: C.ammo * GUN_CELL[key] } : key === 'gun_kinetic' ? { ['weapon' + t]: C.sortie * GUN_AMMO[key] } : {};
     return {
       id: B.ships.length + 1, side: P.side, wing: P.wing, slot: 9, design: C.name, D: null,
-      craft: { type, parent: P.id, state: 'dock', dockT: CRAFT_REPAIR_T, ph: B.rng() * TAU, escort: type === 1 && k % 2 === 0 },   // каждый второй истребитель — прикрытие (craftThink)
+      craft: { type, parent: P.id, state: 'dock', dockT: CRAFT_REPAIR_T, ph: B.rng() * TAU, escort: type === 1 && k % 2 === 0, k },   // каждый второй истребитель — прикрытие (craftThink)
       x: P.x, y: P.y, vx: P.vx, vy: P.vy, heading: P.heading, wTurn: 0, h: P.h, dodge: 0, len: C.r * 2, r: C.r,
       accel: C.accel, mass: 10, turnW: 4, turnSpin: 0.05, maxSpeed: C.vmax,
       decks: [{ key: '0:0', dur: C.hp, dmg: 0, sector: CITADEL_SECTOR, r: 0, c: 0, mods: [] }], shields: [], guns: [g],
@@ -866,7 +963,9 @@ const BattleSim = (() => {
       if (need > 0 && C.gun !== 'gun_energy') { const take = Math.min(need, P.ammo['weapon' + t] || 0); P.ammo['weapon' + t] -= take; c.ammo['weapon' + t] = (c.ammo['weapon' + t] || 0) + take;
         if (C.gun === 'gun_missile') { const ce = Math.min(take / GUN_AMMO.gun_missile * GUN_CELL.gun_missile, P.ammo['energy' + t] || 0); P.ammo['energy' + t] -= ce; c.ammo['energy' + t] = (c.ammo['energy' + t] || 0) + ce; } }
       if (d.dmg > 0 || st.dockT < CRAFT_REPAIR_T || !craftHasAmmo(c) || B.t < (P.launchT || 0)) return;
-      const foe = B.ships.find(o => alive(o) && o.side !== c.side && !o.craft && Math.hypot(o.x - P.x, o.y - P.y) < CRAFT_LAUNCH_R);
+      // ВЫЛЕТ — В ПРЕДЕЛАХ РАДАРА НОСИТЕЛЯ (слово пользователя 2026-12-26: «ангары должны… иметь расстояние большое отлёта от донора, что позволяет
+      // доставать корабли за пределами дальности выстрела, но в пределах дальности радара донора — это их главное преимущество»)
+      const foe = B.ships.find(o => alive(o) && o.side !== c.side && !o.craft && Math.hypot(o.x - P.x, o.y - P.y) < (P.radarR || CRAFT_LAUNCH_R));
       if (!foe) return;
       c.docked = false; st.state = 'fight'; P.launchT = B.t + CRAFT_LAUNCH; stat(P, 'craftLaunch');
       const a = P.heading + (B.rng() - 0.5) * 2; c.x = P.x + Math.cos(a) * (P.r + 2); c.y = P.y + Math.sin(a) * (P.r + 2);
@@ -901,20 +1000,56 @@ const BattleSim = (() => {
         c.h += Math.max(-20 * dt, Math.min(20 * dt, mb.h - c.h)); stat(c, 'escortSec', dt); return;
       }
     }
-    if (C.gun === 'gun_energy') {                                                  // истребитель: ракеты врага → аппараты врага → корабли
-      let bm = null, bd = g.range * 3;
+    // ИСТРЕБИТЕЛЬ — ЗАСЛОН (слова пользователя 2026-12-26: «истребителям нужно держаться в стороне от своего корабля-донора по направлению к
+    // противнику, чтоб время перехвата было больше»; «истребитель стоит в заслоне и бьёт только то, что подошло к нему самому, а не гоняется за
+    // аппаратами по всему полю — да, занимая позицию, с которой может вести огонь по кораблям противника»): место — на линии носитель → его цель
+    // (нет цели — ближайший враг), на AI.SCREEN_K дальности своего луча от врага (не дальше носителя), поперёк линии — своё (шаг AI.SCREEN_W по
+    // номеру в ангаре). МОНГОЛЬСКАЯ ТАКТИКА (слово пользователя 2026-12-26: «пока перезарядка — отлетают, пока есть заряд — подлетают»): луч
+    // заряжен — место на AI.SCREEN_K дальности, на зарядке — на AI.SCREEN_BACK дальности от врага (не дальше носителя), так истребитель не стоит под
+    // огнём пустым. С места бьёт: ракету врага в своей дальности, затем аппарат в своей дальности, затем корабли (gunTarget). Гонится только
+    // за бомбардировщиком врага ближе 2 500 ед. (слово пользователя: «истребителям дать приоритет — бить бомбардировщики»). Числа — ДОПУЩЕНИЯ.
+    if (C.gun === 'gun_energy') {                                                  // прикрытие без своих бомбардировщиков — тоже в заслон
+      let bm = null, bd = g.range;
       for (const p of B.shots) if (p.kind === 'missile' && !p.dead && p.side !== c.side) { const dd = Math.hypot(p.x - c.x, p.y - c.y); if (dd < bd) { bd = dd; bm = p; } }
-      if (bm) { g.aa = bm; tx = bm.x + bm.vx * 0.3; ty = bm.y + bm.vy * 0.3; stat(c, 'aaPick'); }
-      // затем бомбардировщики врага (слово пользователя 2026-12-26: «истребителям дать приоритет выше других истребителей — бить бомбардировщики»),
-      // затем прочие аппараты; ближе 2 500 ед.
-      else { let bc = null, bb = null, bdb = 2500; bd = 2500; for (const o of B.ships) if (alive(o) && o.side !== c.side && o.craft) { const dd = Math.hypot(o.x - c.x, o.y - c.y);
-        if (o.craft.type === 3 && dd < bdb) { bdb = dd; bb = o; } if (dd < bd) { bd = dd; bc = o; } } T = bb || bc; }
+      if (bm) { g.aa = bm; stat(c, 'aaPick'); statW(c, g.key, 'aaPick'); }
+      let bb = null, bdb = 2500, bc = null, bdc = g.range;
+      for (const o of B.ships) if (alive(o) && o.side !== c.side && o.craft) { const dd = Math.hypot(o.x - c.x, o.y - c.y);
+        if (o.craft.type === 3 && dd < bdb) { bdb = dd; bb = o; } if (dd < bdc) { bdc = dd; bc = o; } }
+      if (bb && !bm) T = bb;                                                       // бомбардировщик — догнать (кружит у него, ниже)
+      else {
+        c.target = !bm && bc ? bc.id : null;                                       // аппарат рядом — цель орудия, с места
+        let F = P && alive(P) ? ship(B, P.target) : null;
+        if (!alive(F) || F.side === c.side) { F = null; const O = P && alive(P) ? P : c; let fd = Infinity; for (const o of B.ships) if (alive(o) && o.side !== c.side && !o.craft) { const dd = Math.hypot(o.x - O.x, o.y - O.y); if (dd < fd) { fd = dd; F = o; } } }
+        const O = P && alive(P) ? P : c;
+        if (!F && !bm && !bc) { if (P && alive(P)) st.state = 'return'; return; }
+        if (F) { const dx = O.x - F.x, dy = O.y - F.y, dl = Math.hypot(dx, dy) || 1, ux = dx / dl, uy = dy / dl, D = Math.min(dl, g.range * ((g.q ?? 1) >= 1 ? AI.SCREEN_K : AI.SCREEN_BACK)), w = ((st.k || 0) % 4 - 1.5) * AI.SCREEN_W;
+          order(B, c.id, { kind: 'move', x: F.x + ux * D - uy * w + F.vx * 0.5, y: F.y + uy * D + ux * w + F.vy * 0.5, vmax: C.vmax });
+          c.h += Math.max(-20 * dt, Math.min(20 * dt, F.h + (F.dodge || 0) - c.h)); }
+        stat(c, 'screenSec', dt); return;
+      }
     }
     if (!g.aa && !T) { const pt = P && ship(B, P.target); T = alive(pt) ? pt : null;
       if (!T) { let bd = Infinity; for (const o of B.ships) if (alive(o) && o.side !== c.side && !o.craft) { const dd = Math.hypot(o.x - c.x, o.y - c.y); if (dd < bd) { bd = dd; T = o; } } } }
+    if (T && !T.craft && P && alive(P) && Math.hypot(T.x - P.x, T.y - P.y) > (P.radarR || CRAFT_LAUNCH_R)) T = null;   // корабль вне радара носителя — не достать
     c.target = T ? T.id : null;
     if (!g.aa && !T) { if (P && alive(P)) st.state = 'return'; return; }
-    if (T) {                                                                         // кружит у цели: истребитель и штурмовик — в своей дальности, бомбардировщик — на дистанции пуска
+    // АТАКА КОРАБЛЯ С ПУСТОГО БОРТА (слово пользователя 2026-12-27: «научи аппараты заходить на атаку со стороны, где меньше орудий у цели, и маневрировать,
+    // находясь постоянно в движении, приближаясь для стрельбы и отдаляясь на перезарядке»): раз в секунду аппарат выбирает направление от цели, куда смотрит
+    // меньше всего её живых орудий (12 направлений, при равенстве — ближе к нынешнему); заряжен — подходит на дистанцию огня, на перезарядке — отходит на
+    // AI.CRAFT_BACK своей дальности; поперёк — качается на ±AI.CRAFT_WEAVE рад, чтобы не стоять на месте.
+    if (T && !T.craft) {
+      const now = Math.atan2(c.y - T.y, c.x - T.x);
+      if (!(B.t < (st.bearT || 0))) { st.bearT = B.t + 1; let best = now, bv = Infinity;
+        for (let k = 0; k < 12; k++) { const a = T.heading + k * Math.PI / 6; let n = 0;
+          for (const tg of T.guns) if (!tg.dead && (tg.full || Math.abs(ang(a - T.heading - tg.dir)) <= tg.half)) n++;
+          const v = n + 0.3 * Math.abs(ang(a - now)); if (v < bv) { bv = v; best = a; } }
+        st.bear = best; }
+      const ready = g.key === 'gun_energy' ? (g.q ?? 1) >= 1 : B.t >= (g.ready || 0);
+      const R = ready ? (C.gun === 'gun_missile' ? C.launchD : g.range * (C.gun === 'gun_kinetic' ? 0.6 : 0.7)) : Math.max(C.launchD || 0, g.range) * AI.CRAFT_BACK;
+      st.ph += 1.2 * dt; const a = (st.bear ?? now) + AI.CRAFT_WEAVE * Math.sin(st.ph);
+      tx = T.x + Math.cos(a) * R; ty = T.y + Math.sin(a) * R; stat(c, ready ? 'craftIn' : 'craftOut', dt);
+      c.h += Math.max(-20 * dt, Math.min(20 * dt, T.h + (T.dodge || 0) - c.h));
+    } else if (T) {                                                                  // по аппарату — кружит у него в своей дальности
       const R = C.gun === 'gun_missile' ? C.launchD : g.range * (C.gun === 'gun_kinetic' ? 0.6 : 0.7);
       st.ph += (C.vmax * 0.5 / Math.max(50, R)) * dt;
       tx = T.x + Math.cos(st.ph) * R; ty = T.y + Math.sin(st.ph) * R;
@@ -926,19 +1061,28 @@ const BattleSim = (() => {
   function avoid(B, s) {
     let ax = 0, ay = 0;
     for (const o of B.ships) { if (o === s || !alive(o) || o.craft || s.craft) continue; const dx = s.x - o.x, dy = s.y - o.y, d = Math.hypot(dx, dy), R = AI.SEP * (s.r + o.r);
-      if (d < R && d > 1e-6 && Math.abs((o.h + (o.dodge || 0)) - (s.h + (s.dodge || 0))) < (s.r + o.r) * HULL_FLAT * 2) { const k = (R - d) / R; ax += dx / d * k; ay += dy / d * k; } }
+      if (d < R && d > 1e-6 && Math.abs((o.h + (o.dodge || 0)) - (s.h + (s.dodge || 0))) < (s.r + o.r) * HULL_FLAT * 2) { const k = (R - d) / R; ax += dx / d * k; ay += dy / d * k; }
+      // свой корабль с реактором — не ближе волны реактора (своей или его) × PLACE.WAVE_K (слово пользователя 2026-12-26: «отходят от своих сразу»)
+      else if (o.side === s.side && d > 1e-6) { const Rw = Math.max(s.waveR || 0, o.waveR || 0) * PLACE.WAVE_K; if (d < Rw) { const k = (Rw - d) / Rw; ax += dx / d * k; ay += dy / d * k; stat(s, 'waveKeep', 0); } } }
     return { x: ax, y: ay };
   }
   function aiStep(B, dt) {
     if (!B.ai) return;
     if (!(B.t < (B.aiT || 0))) { B.aiT = B.t + AI.THINK; for (const W of B.wings) wingThink(B, W); }
     // за краем системы без запрета — вне боя (отходящий ушёл; без двигателей — вынесло); под запретом — ждёт у края
-    for (const s of B.ships) { if (!alive(s) || s.craft || Math.hypot(s.x, s.y) <= B.sys.radius) continue;
+    for (const s of B.ships) { if (!alive(s) || s.craft || s.ext || Math.hypot(s.x, s.y) <= (B.edgeR || B.sys.radius)) continue;
       if (!(B.t - (s.hitT ?? -1e9) < AI.LOCK || B.t - (s.shotT ?? -1e9) < AI.LOCK)) { s.fled = true; s.fledT = B.t; s.fledWhy = s.mode === 'flee' ? 'отход' : 'вынесло'; B.log.push({ t: B.t, ev: 'fled', ship: s.id, why: s.fledWhy }); } }
     for (const s of B.ships) if (s.craft) { if (!s.dead) craftThink(B, s, dt); } else if (alive(s)) shipThink(B, s, dt);
     // конец боя: у стороны нет живых (не ушедших) кораблей
     const live = [0, 1].map(k => B.ships.some(s => s.side === k && alive(s) && !s.craft));
     if (!live[0] || !live[1]) { B.over = true; B.endT = B.t; B.winner = live[0] ? 0 : live[1] ? 1 : null; B.log.push({ t: B.t, ev: 'end', winner: B.winner }); }
+    // ЗАТИШЬЕ (слово пользователя 2026-12-27: «лучи бьют ангары при недосягаемом носителе — считать победой лучей, если они выбили все аппараты и сохранили
+    // больше прочности — да, считать»): бой начался, а AI.LULL с никто никому не нанёс урона — конец; победа — у кого больше доля оставшейся прочности кораблей.
+    else if (B.activeT0 != null && B.t - (B.lastDmgT ?? B.t) > AI.LULL) {
+      const hp = k => { const L = B.ships.filter(x => x.side === k && !x.craft); const h0 = L.reduce((a, x) => a + x.decks.reduce((b, d) => b + d.dur, 0), 0);
+        return L.filter(alive).reduce((a, x) => a + x.decks.reduce((b, d) => b + Math.max(0, d.dur - d.dmg), 0), 0) / Math.max(1, h0); };
+      const h = [hp(0), hp(1)]; B.over = true; B.endT = B.t; B.lull = true; B.winner = h[0] > h[1] ? 0 : h[1] > h[0] ? 1 : null; B.log.push({ t: B.t, ev: 'end', winner: B.winner, lull: true });
+    }
   }
 
   function step(B, dt) {
@@ -946,7 +1090,8 @@ const BattleSim = (() => {
     aiStep(B, dt); if (B.over) return;
     for (const s of B.ships) if (alive(s)) stepShip(B, s, dt);
     collisions(B);
-    for (const s of B.ships) if (alive(s)) { if (!B.noHazards && !s.craft) hazards(B, s, dt); energyStep(B, s, dt); gunsStep(B, s, dt); shieldsStep(B, s, dt); }
+    visStep(B);
+    for (const s of B.ships) if (alive(s)) { if (!B.noHazards && !s.craft && !s.ext) hazards(B, s, dt); energyStep(B, s, dt); gunsStep(B, s, dt); shieldsStep(B, s, dt); }
     shotsStep(B, dt);
     debrisStep(B, dt);
     for (let guard = 0; B.pend.length && guard < 200; guard++) { const { s, d } = B.pend.shift(); explode(B, s, d); }   // разрушенные палубы: реакторы и цепь
@@ -961,5 +1106,5 @@ const BattleSim = (() => {
     const spread = B.wings.map(W => { const L = W.ships.map(id => ship(B, id)).filter(alive), m = c(L); return m ? Math.max(...L.map(s => Math.hypot(s.x - m.x, s.y - m.y))) : 0; });
     return { t: B.t, alive: [side(0).length, side(1).length], gap: A && Z ? Math.hypot(A.x - Z.x, A.y - Z.y) : 0, spread };
   }
-  return { WINGS_TYPED, create, step, order, ship, alive, summary, AI, hpFrac, dpsAt, pShell, damage, sectorFrom, missileMin, kCollide, explode, WAVE_HULLS, WINGS, PLACE, SHIELD_CAP, AMMO_PRESSES };
+  return { WINGS_TYPED, create, skirmish, step, order, ship, alive, summary, AI, hpFrac, dpsAt, pShell, damage, sectorFrom, missileMin, kCollide, explode, WAVE_HULLS, WINGS, PLACE, SHIELD_CAP, AMMO_PRESSES };
 })();

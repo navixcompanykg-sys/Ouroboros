@@ -46,6 +46,7 @@
 <div id="hint">Щелчок по планете, станции или кораблю — открыть окно · двойной щелчок по пустому месту — сразу лететь с последней скоростью · <span id="hint-keys"></span> · колесо — расстояние · Ctrl + перетаскивание — вращать камеру · перетаскивание — обзор · «Корабль» — камера по умолчанию</div>
 <div id="thr"><button id="b-brake" title="Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша S)">Тормоз (S)</button><button id="b-gas" title="Газ: пока зажато — двигатель тянет по носу корабля (клавиша W)">Газ (W)</button></div>
 </div>
+<div id="bot-r"><div id="cpanel" class="glass" hidden title="Боевая панель: палубы, щиты, орудия, боезапас, цель (щелчок — свернуть)"><canvas id="cp-cv"></canvas></div></div>
 </div>
 
 
@@ -128,6 +129,8 @@
 <script src="js/heartbeat.js"></script>
 <script src="js/lib/three.js"></script>
 <script src="js/scene3d.js"></script>
+<script src="js/battle-sim.js"></script>
+<script src="js/battle-draw.js"></script>
 <script src="js/system.js"></script>
 <script>setTimeout(() => { const h = document.getElementById('hint'); if (h) h.style.opacity = 0; }, 8000);</script>
 <script src="js/saves.js"></script>

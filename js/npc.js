@@ -242,8 +242,60 @@ const Npc = (() => {
   //   want  — цель рейса: строка, функция (группа сырья, которой не хватает) → цель, или null — без рейсов;
   //   onErr — куда сообщить, что рейс не начат (прогон пишет в события).
   // Возвращает { pick, route } — что копает баржа и в рейсе ли она.
+  // ПОТЕРЯ КОРАБЛЯ NPC (слова пользователя 2026-12-27: «чтоб не ломать мир, предлагаю возрождение потерянного корабля на планете приписки со списанием
+  // денег за него со счёта NPC в счёт банка игры. Это сделает экономику стабильной»; «если денег нет — тогда уже пересчитывать маршрут и экономику»):
+  // погибший корабль (бой, камни, голод, угон; не разобранный хозяином) снимается с маршрутов и заданий (Colony.shipGone — колония пересчитает план маршрутов
+  // и флота) и, если это корабль снабжения (supplyShip) и хозяину по средствам его цена (valueOfComps состава — ДОПУЩЕНИЕ: без наценки верфи), — тот же корабль (номер, сборка, приписка)
+  // встаёт у приписки целым, с полным ЖО и баком, без груза; деньги уходят из кошелька хозяина (банк игры — счёт REBORN). Не по средствам (после оплаты
+  // меньше денежного запаса: колония — Colony.haulFund, сверх UPKEEP_RESERVE_DAYS суток жалованья и флота, мера биржи; торговец и его станция — keepOf) — корабль
+  // списан навсегда (ship.lost). Остов в космосе остаётся отдельной записью (owner.wrecks): его так же разбирают и буксируют, живёт World.WRECK_MS.
+  // На тросе у спасателя — не трогаем: его везут домой.
+  // ДОЛГ БАНКУ (слово пользователя 2026-12-27: «колонии нет денег — замену оплачивает банк, да, фиксируй долг колонии банку, потом будем превращать его во
+  // что-то иное, пока просто фиксируем»): корабль снабжения колонии без денег восстанавливает банк, цена копится в col.bankDebt — только запись, на решения
+  // колонии она пока не влияет. Станции и торговцу банк не платит.
+  const REBORN = { n: 0, sum: 0, lost: 0, bank: 0, bankSum: 0, by: {} };
+  const wreckLive = s => !s.scrapped && (s.towedBy || Date.now() - (s.deadAt || 0) < (World.WRECK_MS || 3600000));
+  function reborn(tbl, ship, home, owner, now) {
+    if (ship.sx != null && !ship.stolen) {   // остов на месте гибели — отдельной записью
+      const w = JSON.parse(JSON.stringify(ship)); w.id = ship.id + 1e9 * ((ship.lives || 0) + 1); w.wreckOf = ship.id; w.route = null; w.mine = null;
+      (owner.wrecks = owner.wrecks || []).push(w); }
+    for (const k of ['deadAt', 'deadWhy', 'sx', 'sy', 'sh', 'deckDead', 'backFrom', 'shieldQ', 'rescueBy', 'fuel', 'lost', 'unpaid']) delete ship[k];
+    Object.assign(ship, { dead: false, stolen: false, scrapped: false, towedBy: null, tow: null, sos: null, route: null, mine: null, deckDmg: {}, cargo: {}, pax: 0,
+      star: home.star, planet: home.planet, landed: true, at: now, tank: SHIP_GEN_KEEP, charge: 0, lives: (ship.lives || 0) + 1 });
+    try { ship.food = Ship.lifeCap(tbl, Ship.stats(tbl, ship)); } catch (e) { ship.food = 0; }
+  }
+  // ships — корабли хозяина; pay(цена) → true, если оплачено; home(корабль) — приписка; owner — куда класть остовы; col — колония для уборки маршрутов
+  function lossStep(tbl, ships, pay, homeOf, owner, col, now, supply) {
+    if (owner.wrecks) owner.wrecks = owner.wrecks.filter(wreckLive);
+    for (const s of ships) {
+      if (!s || !s.dead || s.scrapped || s.lost || s.towedBy) continue;
+      const sup = !!(supply && supply(s));   // до уборки: маршрут и вахта ещё записаны
+      if (col) Colony.shipGone(col, s);
+      const d = findDesign(s.design), price = d && d.name === s.design ? Math.ceil(valueOfComps(shipCost(null, d))) : Infinity, h = homeOf(s), why = s.deadWhy || 'погиб';
+      const paid = sup && h && isFinite(price) ? pay(price) : false;
+      if (paid) {
+        reborn(tbl, s, h, owner, now); REBORN.n++; REBORN.sum += price; if (paid === 'bank') { REBORN.bank++; REBORN.bankSum += price; } const B = REBORN.by[s.design] = REBORN.by[s.design] || { n: 0, sum: 0 }; B.n++; B.sum += price;
+        if (col) Colony.note(col, 'Корабль ' + s.design + ' #' + s.id + ' (' + why + ') восстановлен у приписки за ' + price.toLocaleString('ru') + ' крипты' + (paid === 'bank' ? ' — заплатил банк, долг колонии банку ' + Math.round(col.bankDebt || 0).toLocaleString('ru') : ''));
+      } else { s.lost = true; REBORN.lost++; if (col) Colony.note(col, 'Корабль ' + s.design + ' #' + s.id + ' потерян (' + why + '): ' + (sup ? 'на замену ' + (isFinite(price) ? price.toLocaleString('ru') : '—') + ' крипты нет' : 'не корабль снабжения — не восстанавливается') + ' — маршруты пересчитаны без него'); }
+    }
+  }
+  // КОРАБЛЬ СНАБЖЕНИЯ (слово пользователя 2026-12-27: «все не надо, только снабжения»; 2026-12-25: «не касается военных кораблей и торговых — только кораблей
+  // снабжения и приписанных к вахтам»): ходил маршрутом колонии или станции, приписан к вахте или собран под добычу и снабжение (роли miner, sys, sysB,
+  // explorer). Военные, грузовые биржи, спасатель, колониальный и корабли торговца — не возрождаются.
+  const SUPPLY_ROLES = new Set(['miner', 'sys', 'sysB', 'explorer']);
+  const supplyShip = (col, s) => s !== col.rescuer && !militaryRole(shipRole(s)) && !(s.route && s.route.sup === 'exch') && (!!(col.lines || {})[s.id] || (col.subs || []).some(x => x.line === s.id) || SUPPLY_ROLES.has(shipRole(s)));
+  // кошелёк колонии — сверх денежного запаса (Colony.haulFund), нет — банк в долг (col.bankDebt); станции — кошелёк её торговца сверх keepOf
+  function colLoss(tbl, col, fleet, now) {
+    const list = fleet.concat(col.rescuer ? [col.rescuer] : []); if (!list.some(s => s && s.dead && !s.scrapped && !s.lost && !s.towedBy)) { if (col.wrecks) col.wrecks = col.wrecks.filter(wreckLive); return; }
+    const T = col.station && typeof World.traderList === 'function' ? World.traderList().find(x => x.station === col) : null;
+    const pay = p => { if (T) { if (T.crypto - p < keepOf(T)) return false; T.crypto -= p; return 'own'; }
+      if (Colony.haulFund(col) >= p) { col.crypto -= p; return 'own'; }
+      col.bankDebt = (col.bankDebt || 0) + p; return 'bank'; };   // денег нет — платит банк, долг колонии
+    lossStep(tbl, list, pay, s => s.home || { star: col.star, planet: col.planet }, col, col, now, s => supplyShip(col, s));
+  }
   function pilot(tbl, col, surf, now, env, opts = {}) {
     const fleet = opts.fleet || ownFleet(col), home = s => s.landed && s.star === col.star && s.planet === col.planet;
+    try { colLoss(tbl, col, fleet, now); } catch (e) { col.lossWhy = String(e && e.message || e).slice(0, 200); }
     Colony.payFleet(fleet, 1, col);                       // содержание флота (первый корабль бесплатен)
     const t = col.t + 1;
     // Чего колонии не хватает больше всего: цель стройки, энергия зданий и содержание на 6 часов вперёд.
@@ -2907,7 +2959,29 @@ const Npc = (() => {
   // Дальний вторым кораблём для близких полётов». Главный (t.ship, TRADER_DESIGN) — дальние рейсы, станция, колонии;
   // второй (t.ship2, TRADER_DESIGN2) — то же поведение, но только своя система и один скачок, без забот станции (t.near).
   // Работа второго хранится в t.job2; на время его шага t.ship/t.job подменяются — правило решения одно.
+  // РЕМОНТ КОРАБЛЕЙ ТОРГОВЦА (слово пользователя 2026-12-27: «проверь, что после боя при посещении космодрома NPC ремонтируются»): севший повреждённый корабль
+  // торговца чинится на космодроме — своей станции (даром, сверх её брони) или колонии NPC, у которой сел (по цене колонии с наценкой верфи, Colony.repairQuote),
+  // если после оплаты в кошельке остаётся его запас (keepOf). Правило — то же, что у корабля игрока.
+  function traderRepair(t) {
+    for (const s of [t.ship, t.ship2]) {
+      if (!s || s.dead || !s.landed || !Object.values(s.deckDmg || {}).some(v => v > 0)) continue;
+      const st = t.station && t.station.star === s.star && t.station.planet === s.planet ? t.station : null;
+      const e = st ? null : World.npcList().find(x => x.star === s.star && x.planet === s.planet), col = st || (e && (e.col || e)); if (!col) continue;
+      const q = Colony.repairQuote(s, col); if (!q.ok) continue;
+      if (q.price > 0 && t.crypto - q.price < keepOf(t)) continue;
+      Colony.repairDo(s, col, { get: () => t.crypto, set: v => { t.crypto = v; } });
+    }
+  }
+  // корабли торговца (главный, второй, спасатель) — торговые: не возрождаются (supply = null), только снимаются с маршрутов и заданий станции
+  function traderLoss(tbl, t, now) {
+    const list = [t.ship, t.ship2, t.rescue]; if (!list.some(s => s && s.dead && !s.scrapped && !s.lost && !s.towedBy)) { if (t.wrecks) t.wrecks = t.wrecks.filter(wreckLive); return; }
+    const e = World.npcList().find(x => x.star === t.colStar);
+    const homeOf = () => t.station ? { star: t.station.star, planet: t.station.planet } : e ? { star: e.star, planet: e.planet } : null;
+    lossStep(tbl, list, p => { if (t.crypto - p < keepOf(t)) return false; t.crypto -= p; return true; }, homeOf, t, t.station || null, now, null);   // торговые — не возрождаются
+  }
   function traderStep(tbl, t, surfaceOf, now) {
+    traderRepair(t);
+    try { traderLoss(tbl, t, now); } catch (e) { t.lossWhy = String(e && e.message || e).slice(0, 200); }
     if (!t.ship2 && !t.station && !t.supplyMoved && typeof TRADER_DESIGN2 === 'string') t.ship2 = traderShip(now, t.id + 1000000, TRADER_DESIGN2, t.ship.star, t.ship.planet != null ? t.ship.planet : 0);
     if (t.ship2 && t.ship2.cargo && t.ship2.cargo.food > foodLoad(t.ship2, Infinity) + ((t.extra || {})[t.ship2.id + ':food'] || 0) + 1) t.ship2.cargo.food = foodLoad(t.ship2, Infinity);   // сохранения до правки
     if (t.station && !t.station.camp) stationStart(tbl, t, surfaceOf, now);
@@ -3099,10 +3173,11 @@ const Npc = (() => {
       add(x.ship, o, x); add(x.ship2, o, x); add(x.rescue, o, x);
       for (const s of (x.station && x.station.fleet) || []) add(s, o, x);
       for (const s of x.prizes || []) add(s, o, x);
+      for (const s of x.wrecks || []) add(s, o, x); for (const s of (x.station && x.station.wrecks) || []) add(s, o, x);
     }
     for (const e of World.npcList()) { const c = e.col || e;
       for (const s of e.fleet || c.fleet || []) add(s, 'npc:' + e.star, null);
-      add(c.rescuer, 'npc:' + e.star, null); for (const s of c.prizes || []) add(s, 'npc:' + e.star, null); }
+      add(c.rescuer, 'npc:' + e.star, null); for (const s of c.prizes || []) add(s, 'npc:' + e.star, null); for (const s of c.wrecks || []) add(s, 'npc:' + e.star, null); }
     return out;
   }
   // Ключ корабля — хозяин и номер: номера флотов колоний повторяются (у каждой свои #1, #2, 1000+).
@@ -3763,5 +3838,5 @@ const Npc = (() => {
   }
 
   if (Colony.setBankProbe) Colony.setBankProbe({ mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake, makeUnit, makeQty, makeBuy });   // сразу: экраны читают цены до первого пульса
-  return { fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  return { fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();

@@ -59,14 +59,9 @@ const GunFx = (() => {
           vx: ux * v, vy: uy * v, aim: { x: from.x + ax, y: from.y + ay } });
       }
     } else if (A.kind === 'missile') {
-      // Стартовый курс отклонён от прямой на ±arc — отсюда дуга; дальше доворот turn рад/с.
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const a0 = Math.atan2(dy, dx) + side * A.arc, lv = (A.launch || 0) * SHIP_LIGHT;
-      // пусковой толчок — к цели, а дуга — только разворот носа: толчок вдоль дуги давал боковой снос, который ракета потом не гасила
-      // (замер 2026-12-26: мимо даже неподвижной цели на 1 000–1 500 ед.)
-      const ad = Math.atan2(dy, dx);
-      sh.parts.push({ at: 0, x: from.x, y: from.y, a: a0, live: false, done: false, trail: [],
-        vx: vel.x + Math.cos(ad) * lv, vy: vel.y + Math.sin(ad) * lv });
+      // пуск — общим правилом боя (missileLaunch, data.js): стартовая дуга по дальности цели, в сторону её кормы
+      const T0 = o.track ? o.track() : null, ml = missileLaunch(from, vel, to, T0 ? { x: T0.vx || 0, y: T0.vy || 0 } : null, tier);
+      sh.parts.push({ at: 0, x: from.x, y: from.y, a: ml.a, side: ml.side, d0: ml.d0, live: false, done: false, trail: [], vx: ml.vx, vy: ml.vy });
     } else {
       // Луч: ничего не летит, движется только фронт света.
       sh.parts.push({ at: 0, live: true, done: false, head: 0, arrive: d / muzzle });
@@ -113,30 +108,21 @@ const GunFx = (() => {
           burst(sh, p.x, p.y, hyp(p.vx, p.vy));
         }
       } else if (A.kind === 'missile') {
-        // Доворот на цель с ограничением turn рад/с — «корректирует курс по мере движения».
-        let gx = tgt.x, gy = tgt.y;
+        // Курс и разгон — общим правилом боя (missileSteer, data.js); цель — живая (track) или точка выстрела
         const T = sh.track && sh.track();
-        if (T) { const L = leadPoint({ x: p.x, y: p.y }, { x: p.vx, y: p.vy }, T, { x: T.vx || 0, y: T.vy || 0, h: T.vh || 0 }, leadMissile(hyp(p.vx, p.vy))); gx = L.x; gy = L.y; }
-        // рулит на нужную скорость (к точке встречи с нынешней скоростью), а не носом на цель: иначе боковой снос от стартовой дуги
-        // не гасится и ракета проскакивает мимо (замер 2026-12-26: мимо даже неподвижной цели на 1 500 ед.)
-        const gd = hyp(gx - p.x, gy - p.y) || 1, vs = Math.max(hyp(p.vx, p.vy), missileAccel() * 0.5);
-        const dvx = (gx - p.x) / gd * vs - p.vx, dvy = (gy - p.y) / gd * vs - p.vy;
-        const want = hyp(dvx, dvy) > 1e-6 ? Math.atan2(dvy, dvx) : Math.atan2(gy - p.y, gx - p.x);
-        const diff = ((want - p.a + Math.PI) % TAU + TAU) % TAU - Math.PI;
-        const lim = MISSILE_TURN[sh.tier - 1] * dt;   // предел поворота — по уровню (MISSILE_TURN)
-        p.a += Math.max(-lim, Math.min(lim, diff));
-        // Разгон от скорости корабля до скорости света со средним ускорением игры.
-        const acc = missileAccel() * dt * Math.max(0, Math.cos(diff)) ** 2;   // тянет, когда нос смотрит, куда нужно (как корабли)
-        p.vx += Math.cos(p.a) * acc; p.vy += Math.sin(p.a) * acc;
-        const v = hyp(p.vx, p.vy);
-        if (v > SHIP_LIGHT) { p.vx *= SHIP_LIGHT / v; p.vy *= SHIP_LIGHT / v; }
-        p.x += p.vx * dt; p.y += p.vy * dt;
+        missileSteer(p, T || { x: tgt.x, y: tgt.y, vx: 0, vy: 0 }, sh.tier, dt, p.side, p.d0);
+        const ax = p.x, ay = p.y; p.x += p.vx * dt; p.y += p.vy * dt;
         p.trail.push({ x: p.x, y: p.y, t: sh.t });
         while (p.trail.length && sh.t - p.trail[0].t > A.trail) p.trail.shift();
         // Дошла до цели или дальность иссякла — огненная вспышка.
-        const gone = hyp(p.x - sh.from.x, p.y - sh.from.y) >= sh.range;
-        if (gone || hyp(tgt.x - p.x, tgt.y - p.y) < v * dt * 1.5) {
-          p.done = true;
+        // Взрыватель как в ядре боя: ближайшая к цели (живой — track, иначе точке выстрела) точка ПУТИ за шаг ближе MISSILE_FUSE — взрыв там;
+        // промахнулась — летит до конца дальности (там тоже вспышка).
+        const G = T || tgt, sx = p.x - ax, sy = p.y - ay, sl = sx * sx + sy * sy;
+        const k = sl > 0 ? Math.max(0, Math.min(1, ((G.x - ax) * sx + (G.y - ay) * sy) / sl)) : 1, cx = ax + sx * k, cy = ay + sy * k;
+        const hit = hyp(G.x - cx, G.y - cy) < MISSILE_FUSE, gone = hyp(p.x - sh.from.x, p.y - sh.from.y) >= sh.range;
+        if (hit || gone) {
+          if (hit) { p.x = cx; p.y = cy; }
+          p.done = true; p.hit = hit;
           sh.booms.push({ t: 0, x: p.x, y: p.y });
         }
       }

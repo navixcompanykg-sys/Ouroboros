@@ -629,3 +629,11 @@ body.map:has(:is(#card, #pt-card, #nb-card):not([hidden])) #hint { visibility: h
 @keyframes gwarn { from { opacity: 0.65; } to { opacity: 1; } }
 #g-lock { color: #ff8f7a; font-size: 12px; margin-top: 2px; }
 #g-lock[hidden] { display: none; }
+
+/* Боевая панель справа внизу карты системы (ТЗ §10.8, js/system.js drawCPanel): в стычке — палубы, щиты, орудия, боезапас, цель */
+body.map #bot-r { display: flex; justify-content: flex-end; min-width: 0; }
+body.map #cpanel { pointer-events: auto; padding: 6px; cursor: pointer; }
+body.map #cpanel[hidden] { display: none; }
+body.map #cp-cv { display: block; width: 264px; max-width: calc(100vw - 32px); }
+@media (max-width: 900px) { body.map #bot-r { justify-content: center; } }
+body.map:has(#cpanel:not([hidden])) #alerts { bottom: calc(var(--cpanel, 190px) + 16px + env(safe-area-inset-bottom)); }

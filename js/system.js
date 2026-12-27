@@ -152,31 +152,7 @@
     }));
     // Камни — у КАЖДОГО поля (их бывает несколько, ТЗ §5.10). Первое поле берёт прежние броски rng,
     // остальные — свой поток, чтобы фон и камни первого не сдвинулись.
-    belt = [];
-    sys.planets.filter(p => p.type === 'asteroid').forEach((bp, fi) => {
-      const r2 = fi ? mulberry32(hashSeed(gstar.seed ^ Math.imul(fi + 1, 0x51ed27)) >>> 0) : rng;
-      for (let n = 0; n < 420; n++) belt.push({ f: bp, r: bp.a + (r2() - 0.5) * 2 * bp.beltHalfWidth, ang: r2() * Math.PI * 2, s: r2() * 1.4 + 1 });
-    });
-    // Форма каждого астероида — своим rng от seed системы (броски выше не сдвигаются): неровный
-    // многоугольник на 5–9 вершин, часть вытянуты; размер — мировые ед. (много мелких, мало крупных),
-    // медленное вращение, оттенок серо-бурый (пользователь: «крупнее, чтоб узнавались разные формы»).
-    const srng = mulberry32(hashSeed(gstar.seed) ^ 0xa57e);
-    for (const b of belt) {
-      const n = 5 + Math.floor(srng() * 5), stretch = 1 + srng() * srng() * 1.2;
-      let prev = 0.75 + srng() * 0.25;
-      b.pts = Array.from({ length: n }, (_, i) => {
-        prev = Math.max(0.55, Math.min(1, prev + (srng() - 0.5) * 0.45)); // соседние вершины — похожей длины
-        const a = (i + srng() * 0.6) / n * Math.PI * 2;
-        return [Math.cos(a) * prev * stretch, Math.sin(a) * prev];
-      });
-      b.size = 0.15 + 0.85 * srng() ** 2.5;      // радиус, мировые ед.
-      b.rot = srng() * Math.PI * 2; b.spin = (srng() - 0.5) * 0.8;
-      const t = 150 + Math.floor(srng() * 60);
-      b.col = [t, t - 10 - Math.floor(srng() * 20), t - 25 - Math.floor(srng() * 25)];
-      b.craters = Array.from({ length: 2 + Math.floor(srng() * 2) }, () => [(srng() - 0.5) * 0.9, (srng() - 0.5) * 0.9, 0.08 + srng() * 0.12]);
-    }
-    // Донор чёрной дыры: камней пояса меньше (bhStrip в gen.js). Прореживание ПОСЛЕ бросков формы — у оставшихся она та же.
-    if (gstar.bh) { const keep = 1 - BH_STRIP.belt * gstar.bh.index; belt = belt.filter((b, i) => (i * 0.6180339887) % 1 < keep); }
+    belt = Scene3D.makeBelt(sys, gstar, rng);   // камни полей — общая сборка (scene3d.js): тот же поток rng, что был здесь
     const palette = ['#7a4cff', '#ff4f9a', '#3fb6ff', '#5fffc0'];
     nebula = sys.star.type.key !== 'nebula' ? [] : Array.from({ length: 16 }, () => {
       const ang = rng() * Math.PI * 2, d = Math.sqrt(rng()) * sys.radius * 1.2;
@@ -774,7 +750,7 @@
   // (weapon1…3) из трюма, GUN_AMMO на нажатие (очередь кинетики — 1, ракета — 1, луч — 0); сперва своего уровня, нет — любого.
   // Ракета берёт ещё энергоблок своего уровня (GUN_CELL, батарея energy<ур.>). Энергия — потребление орудия в секунду (PART_ENERGY_VALUE) × время выстрела
   // (GUN_ANIM.time), из бака и заряда той же долей запаса, что тяга (useFuel); без бака (реактор) — даром. Не хватает — орудие молчит.
-  const shots = [], gunReady = {};
+  const shots = [], gunReady = {}, gunQ = {}, beamEnd = {};   // gunQ — заряд луча 0…1, beamEnd — когда погас луч (с него идёт зарядка)
   // СЕКТОРЫ ОБСТРЕЛА (слово пользователя 2026-12-19: «у разных орудий разная дальность и сектор обстрела в зависимости от
   // расположения на корабле»). Палуба орудия — в осях силуэта (как shipCells: столбец — к носу, строка — поперёк, от центра рамки
   // палуб): сектор в сторону от центра корабля, орудие в центре — вперёд, как носовое; ширина — по виду орудия (GUN_ARC: кинетика 180°,
@@ -787,7 +763,23 @@
     gunsList = gunMounts(d);   // направление и сектор по виду орудия — ships.js (общее с ядром боя)
     return gunsList;
   }
-  const gunReadyK = g => Math.max(0, Math.min(1, 1 - ((gunReady[g.id] || 0) - simT) / gunCycle(g.key)));   // 1 — готово
+  const gunReadyK = g => Math.max(0, Math.min(1, 1 - ((gunReady[g.id] || 0) - simT) / gunCycle(g.key), g.key === 'gun_energy' ? (gunQ[g.id] ?? 1) : 1));   // 1 — готово
+  // ЛУЧ ЗАРЯЖАЕТСЯ, А НЕ ПЛАТИТ В МОМЕНТ ВЫСТРЕЛА — правило ядра боя (battle-sim.js gunCharge; слова пользователя 2026-12-26: «лазер потребляет
+  // энергию, пока заряжается… скорость зарядки падает, если подача энергии не полная»; «в режим боя тоже в игре»): погасший луч берёт из энергии
+  // корабля (бак и заряд, shipEnergy) до PART_ENERGY_VALUE в секунду; полный заряд — за gunReload при полной подаче, при нехватке — дольше.
+  // Выстрел — только полным зарядом. Снятия тяги на зарядке, как в бою, в полёте нет: двигатель здесь жжёт бак, а не накопленное.
+  function laserCharge(dt) {
+    if (!(dt > 0)) return;
+    const W = World.active(); if (!W) return;
+    const Tk = shipTank(W);
+    for (const g of shipGuns()) {
+      if (g.key !== 'gun_energy' || (gunQ[g.id] ?? 1) >= 1 || simT < (beamEnd[g.id] || 0)) continue;
+      const rate = (PART_ENERGY_VALUE[g.key] || [])[g.tier - 1] || 0; if (!rate) { gunQ[g.id] = 1; continue; }
+      const have = Tk ? Math.max(0, shipEnergy(W, Tk)) : Math.max(0, W.charge || 0), take = Math.min(rate * dt, have);
+      if (take > 0) { if (Tk) useFuel(take / Tk.full * ship.fuelMax); else W.charge = have - take; }
+      gunQ[g.id] = Math.min(1, (gunQ[g.id] || 0) + take / (rate * gunReload(g.key)));
+    }
+  }
   // ВКЛ/ВЫКЛ И АВТООГОНЬ ПО ОРУДИЮ (слово пользователя 2026-12-19: «нажимая на орудия, можно отключить или включить их, а также включить
   // и выключить автоогонь»). Хранится на корабль (localStorage ouro.v3.guns.<номер>): { off: {id: true}, auto: {id: true} }.
   // Автоогонь — по выделенной цели (pick), как только орудие готово, цель в его секторе и на дальности.
@@ -816,6 +808,7 @@
   function fireAt(T, opts = {}) {
     const W = World.active(), P = gunPrefs(), guns = shipGuns().filter(g => !P.off[g.id] && (!opts.only || opts.only(g)) && (!T.rk || g.key === 'gun_kinetic'));
     if (!shipGuns().length) { say('Орудий нет — на корабле нет оружия (конструктор: кинетическое, энергетическое, ракеты)'); return; }
+    if (T.key && T.key.slice(0, 2) === 'sh' && typeof BattleSim !== 'undefined') return fightFire(T, guns, opts);   // корабль NPC — настоящий бой (стычка)
     if (T.rk && !shipGuns().some(g => g.key === 'gun_kinetic')) { if (!opts.quiet) say('Астероид разбивает только кинетическое орудие — его на корабле нет'); return 0; }
     const p0 = T.at(); if (!p0) return;
     const aim = { x: p0.x, y: p0.y, at: T.at, h: targetH(T) }, Tk = shipTank(W), C = W.cargo = W.cargo || {};
@@ -831,24 +824,239 @@
         if (!ak) { why.add('нет боеприпасов («Оружие» в трюме)'); return; }
       }
       if (cells > 0 && (C[ck] || 0) < cells) { why.add('нет энергоблока ' + g.tier + ' ур. для ракеты'); return; }
-      const E = ((PART_ENERGY_VALUE[g.key] || [])[g.tier - 1] || 0) * (A.time || 0);
-      if (E > 0 && Tk && shipEnergy(W, Tk) < E) { why.add('не хватает энергии'); return; }
+      if (g.key === 'gun_energy' && (gunQ[id] ?? 1) < 1) { why.add('луч заряжается (' + Math.round((gunQ[id] || 0) * 100) + ' %)'); return; }
       let to = aim;
       if (g.key === 'gun_energy') { const r = Scene3D.rockOnSeg(sys.planets, simT, ship.x, ship.y, shipH(), p0.x, p0.y, aim.h || shipH()); if (r) to = { x: ship.x + (p0.x - ship.x) * r.k, y: ship.y + (p0.y - ship.y) * r.k, h: aim.h }; }   // луч обрывается на камне (камень цел)
       const sh = GunFx.fire(g.key, g.tier, { x: ship.x, y: ship.y }, to, { vel: { x: ship.vx, y: ship.vy }, track: to === aim ? trackOf(T) : null, src: srcOf });   // упреждение — gunfx
       if (!sh) return;
       if (ak) { C[ak] -= per; ammo += per; if (C[ak] <= 1e-9) delete C[ak]; }
       if (cells > 0) { C[ck] -= cells; cellsUsed += cells; if (C[ck] <= 1e-9) delete C[ck]; }
-      if (E > 0 && Tk) { useFuel(E / Tk.full * ship.fuelMax); energy += E; }
+      if (g.key === 'gun_energy') { gunQ[id] = 0; beamEnd[id] = simT + (A.time || 0); energy += ((PART_ENERGY_VALUE[g.key] || [])[g.tier - 1] || 0) * gunReload(g.key); }
       shots.push(sh); gunReady[id] = simT + gunCycle(g.key); n++;
       if (T.rk) rockKill.push({ rk: T.rk, t: simT + (typeof gunFlightTime === 'function' ? gunFlightTime(g.key, g.tier, Math.hypot(p0.x - ship.x, p0.y - ship.y)) : 0.5) });
     });
     if (n) { takeHit(); World.save(); }   // свой выстрел тоже закрывает посадку и выход на COMBAT_LOCK_T (слово пользователя 2026-12-26: «после получения урона или выстрела»)
     if (opts.quiet) return n;
     if (!guns.length) { say('Все орудия выключены — включите щелчком по орудию вверху'); return 0; }
-    say(n ? (T.rk ? 'Огонь по астероиду: орудий ' + n : 'Огонь по цели «' + T.name + '»: орудий ' + n) + (ammo ? ', «Оружия» ' + ammo : '') + (cellsUsed ? ', энергоблоков ' + cellsUsed : '') + (energy ? ', энергии ' + Math.round(energy) : '') +
+    say(n ? (T.rk ? 'Огонь по астероиду: орудий ' + n : 'Огонь по цели «' + T.name + '»: орудий ' + n) + (ammo ? ', «Оружия» ' + ammo : '') + (cellsUsed ? ', энергоблоков ' + cellsUsed : '') + (energy ? ', луч зарядится на ' + Math.round(energy) + ' энергии' : '') +
       (why.size ? ' · остальные: ' + [...why].join(', ') : '') + (T.rk ? '' : ' (урона пока нет — боя в игре ещё нет)')
       : 'Не стреляет: ' + [...why].join(', '));
+  }
+  // СТЫЧКА — БОЙ В ИГРЕ (слова пользователя 2026-12-27: «вшивай бой в игру»; противник — «корабли NPC по выбору»: игрок атакует выбранный корабль NPC,
+  // атакованный и его союзники отвечают). Первый выстрел по кораблю NPC поднимает ядро боя (BattleSim.skirmish) в этой системе: корабль игрока — внешний
+  // (его ведёт игра, стреляет по запросу — fireReq, боезапас — трюм), атакованный и корабли того же хозяина в радаре (radarRange 1 ур.) — под ИИ боя.
+  // Каждый кадр: положение игрока — в ядро, шаги ядра по 0,05 с, обратно — прочность палуб (deckDmg), щиты (shieldQ), боезапас (трюм), готовность орудий.
+  // Корабли NPC в стычке летят по ядру, а не по маршруту; рисунок выстрелов — общий BattleDraw. Конец — врагов не осталось, игрок погиб или оторвался
+  // дальше FIGHT_FAR на FIGHT_LOST с: урон и гибель кораблей NPC пишутся им (deckDmg, dead), выжившие возвращаются на маршрут. Остов — следующий этап (План).
+  let fight = null;
+  const FIGHT_DT = 0.05, FIGHT_FAR = 2 * radarRange(1), FIGHT_LOST = 15;
+  // хозяин корабля NPC — ключ вражды: колония — по звезде, торговец — по номеру
+  const hostKey = v => v.kind === 'trader' ? 'trader:' + ((String(v.owner || '').match(/#(\d+)/) || [])[1] || v.home) : 'npc:' + v.home;
+  // ВРАЖДЕБНЫЕ НАПАДАЮТ САМИ, КОГДА ШАНСЫ ВЫШЕ (слово пользователя 2026-12-27: «атакуют сами тогда, когда шансы победы выше, для чего нужно оценивать
+  // соотношение урона и прочности кораблей»): раз в HOST_DT с корабли враждебного хозяина, видящие игрока радаром (radarRange 1 ур.), считают размен
+  // Combat.trade (combat.js: урон в секунду с дальностями и спадом, прочность; несколько — складываются): прочность — оставшаяся (палубы минус урон) плюс заряд
+  // щитов. Добивают игрока быстрее, чем он их, в HOST_EDGE раз и больше — начинают стычку сами. Числа — ДОПУЩЕНИЯ.
+  const HOST_DT = 3, HOST_EDGE = 1.2;
+  let hostT = 0, hostLast = null;   // последняя оценка — для отладки (__dbg().host())
+  function hpNow(sh, shQ) {
+    const M = sh.deckDmg || {}; let hp = 0; for (const x of Colony.deckDurs(sh)) if (x.dur > 0) hp += Math.max(0, x.dur - Math.min(x.dur, M[x.key] || 0));
+    for (const h of shieldMounts(shipDesign(sh))) hp += shQ && shQ[h.id] != null ? shQ[h.id] : h.cap; return hp;
+  }
+  function profNow(sh, shQ) { const d = shipDesign(sh), tbl = partsTable(); if (!d || !tbl) return null; const p = Combat.profile(tbl, d, 1); p.hp = hpNow(sh, shQ); return p; }
+  function hostileStep(dt) {
+    if (fight || (hostT += dt) < HOST_DT) return; hostT = 0;
+    const a = World.active(); if (!a || a.dead || !World.hostile || ['landed', 'landing'].includes(ship.state)) return;
+    const R = radarRange(1), groups = {};
+    for (const v of npcView) { if (v.ship.dead || npcGrounded(v) || !World.hostile(hostKey(v))) continue; const P = npcPosAt(v, simT); if (!P || Math.hypot(P.w.x - ship.x, P.w.y - ship.y) > R) continue;
+      (groups[hostKey(v)] = groups[hostKey(v)] || []).push(v); }
+    for (const k in groups) { const G = groups[k], foe = G.map(v => profNow(v.ship)).filter(Boolean), me = profNow(a, a.shieldQ); if (!foe.length || !me) continue;
+      if (!foe.some(p => p.guns.length)) continue;
+      const t = Combat.trade(Combat.side(foe), me, 'ratio', 'attack'); hostLast = { key: k, edge: t.edge, meHp: me.hp, foeHp: foe.reduce((x, p) => x + p.hp, 0), n: G.length };
+      if (t.edge >= HOST_EDGE) { if (fightStart(G[0].ship.id)) hzFeed('На вас напали: ' + (G[0].owner || 'враждебные корабли') + ' — у них перевес (размен ' + (t.edge === Infinity ? '∞' : t.edge.toFixed(1).replace('.', ',')) + ')', true); return; } }
+  }
+  const fightShip = id => fight && fight.byNpc.get(id);
+  function fightStart(npcId) {
+    const v = npcView.find(x => x.ship.id === npcId), P0 = v && npcPosAt(v, simT); if (!v || !P0) return null;
+    const a = World.active(), d = shipDesign(a), C = a.cargo || {}, ammo = {};
+    for (const k of ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3']) ammo[k] = C[k] || 0;
+    const ships = [{ key: 'me', design: d.name, side: 0, ext: true, x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, h: shipH(), deckDmg: a.deckDmg || {}, ammo }];
+    const R = radarRange(1), join = [];
+    for (const u of npcView) { if (u.ship.dead || npcGrounded(u)) continue; const Q = npcPosAt(u, simT); if (!Q || !isFinite(Q.w.x) || !isFinite(Q.w.y)) continue;
+      if (u !== v && !(u.owner && u.owner === v.owner && Math.hypot(Q.w.x - P0.w.x, Q.w.y - P0.w.y) <= R)) continue;
+      const tr = npcTrack(u.ship.id, simT), sd = shipDesign(u.ship); if (!sd) continue;
+      ships.push({ key: 'n' + u.ship.id, design: sd.name, side: 1, wing: String(u.owner || u.ship.id), x: Q.w.x, y: Q.w.y, vx: tr ? tr.vx : 0, vy: tr ? tr.vy : 0, heading: Q.h, deckDmg: u.ship.deckDmg || {} });
+      join.push(u); }
+    let B; try { B = BattleSim.skirmish({ sys, star: sys.gstar, tbl: partsTable(), seed: (Date.now() % 100000) + 1, ships }); } catch (e) { say('Бой не начался: ' + e.message); return null; }
+    const me = B.ships.find(x => x.ext), byNpc = new Map();
+    for (const u of join) { const x = B.ships.find(y => y.key === 'n' + u.ship.id); if (x) byNpc.set(u.ship.id, x); }
+    for (const h of me.shields) { const q = (a.shieldQ || {})[h.id]; if (q != null) h.charge = Math.min(h.cap, q); }
+    fight = { B, me, byNpc, views: join, acc: 0, farT: 0, owner: v.owner };
+    if (World.setHostile) World.setHostile(hostKey(v));   // хозяин атакованного — враждебен
+    hzFeed('Бой: «' + (v.ship.design || 'корабль') + ' #' + v.ship.id + '»' + (join.length > 1 ? ' и ещё ' + (join.length - 1) + ' корабля того же хозяина' : '') + ' — отвечают огнём', true);
+    return fight;
+  }
+  function fightFire(T, guns, opts) {
+    const id = +T.key.slice(2); if (!fight && !fightStart(id)) return 0;
+    let S = fightShip(id);
+    if (!S) { fightEnd('новая цель'); if (!fightStart(id)) return 0; S = fightShip(id); }
+    if (!S || !BattleSim.alive(S)) { if (!opts.quiet) say('Цель уже уничтожена'); return 0; }
+    const me = fight.me; me.target = S.id;
+    const ids = new Set(guns.map(g => g.id)); me.fireReq = { until: fight.B.t + 0.3, ids };
+    takeHit(); World.save();
+    if (!opts.quiet) say('Огонь по «' + T.name + '»: орудия ' + guns.length + ' — стреляют, как только цель в секторе и на дальности');
+    return guns.length;
+  }
+  function fightStep(dt) {
+    if (!fight) return;
+    const a = World.active(), { B, me } = fight;
+    if (!a || a.dead) { fightEnd('корабль игрока погиб'); return; }
+    Object.assign(me, { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, thrust: !!ship.thrust, h: shipH() });
+    const hit0 = me.hitT;
+    fight.acc += Math.min(dt, 1); let n = 0;
+    while (fight.acc >= FIGHT_DT && n < 40) { BattleSim.step(B, FIGHT_DT); fight.acc -= FIGHT_DT; n++; me.x += me.vx * FIGHT_DT; me.y += me.vy * FIGHT_DT; }
+    // обратно в игру: палубы, щиты, боезапас, готовность орудий
+    const M = a.deckDmg = a.deckDmg || {}, was = a.deckDead || [];
+    for (const d of me.decks) if (d.dmg > 0) M[d.key] = d.dmg;
+    const lost = me.decks.filter(d => d.dead && !was.includes(d.key)).map(d => d.key);
+    if (lost.length) { a.deckDead = was.concat(lost); for (const k of lost) { const [rr, cc] = k.split(':').map(Number); hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); } }
+    a.shieldQ = a.shieldQ || {}; for (const h of me.shields) a.shieldQ[h.id] = h.charge;
+    const C = a.cargo = a.cargo || {}; for (const k in me.ammo) { if (me.ammo[k] > 1e-9) C[k] = me.ammo[k]; else delete C[k]; }
+    for (const g of me.guns) { gunReady[g.id] = simT + Math.max(0, (g.ready || 0) - B.t); if (g.key === 'gun_energy') { gunQ[g.id] = g.q ?? 1; beamEnd[g.id] = g.beam ? simT + 1 : 0; } }
+    if (me.hitT !== hit0) takeHit();
+    if (!BattleSim.alive(me)) {
+      Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою' }); wreckOut(a, me); shipLost(a, 'бой', me.decks.some(d => d.sector === CITADEL_SECTOR && d.dead));
+      fightEnd('корабль игрока погиб'); return;
+    }
+    // конец: врагов не осталось или игрок оторвался
+    const foes = [...fight.byNpc.values()].filter(x => BattleSim.alive(x));
+    if (!foes.length) { fightEnd('противник уничтожен или ушёл'); return; }
+    const near = Math.min(...foes.map(x => Math.hypot(x.x - ship.x, x.y - ship.y)));
+    fight.farT = near > FIGHT_FAR ? fight.farT + dt : 0;
+    if (fight.farT > FIGHT_LOST) fightEnd('оторвались от противника');
+  }
+  // ОСТОВ И ГРУЗ (слово пользователя 2026-12-27: «остаётся остов корабля из неуничтоженных палуб и модулей на них, весь груз за вычетом доли, приходящейся на
+  // уничтоженные палубы грузовых отсеков; остов можно отбуксировать или разобрать на запчасти, а груз подобрать в трюм»): погибший в стычке корабль остаётся на
+  // месте гибели (star, sx, sy, sh — курс) из уцелевших палуб (deckDead — разрушенные); груз — сундуком рядом (World.lootAdd, подбор лучом захвата), в доле
+  // вместимости трюма уцелевших палуб к полной (cargoCapacity). Живёт World.WRECK_MS, как прочие останки; разбирают его спасатели NPC (npc.js) и — этап 4 — игрок.
+  function wreckOut(sh, x) {
+    const D = shipDesign(sh), gone = new Set(sh.deckDead || []);
+    const full = D ? cargoCapacity(D) : 0, left = D ? cargoCapacity(Object.assign({}, D, { decks: D.decks.map(k => gone.has(k[0] + ':' + k[1]) ? [k[0], k[1], []] : k) })) : 0;
+    const k = full > 0 ? left / full : 1, goods = {};
+    for (const g in sh.cargo || {}) { const q = Math.floor((sh.cargo[g] || 0) * k); if (q >= 1) goods[g] = q; }
+    Object.assign(sh, { star: sys.gstar.id, planet: null, landed: false, sx: x.x, sy: x.y, sh: x.heading, cargo: {}, route: null, mine: null, deadAt: sh.deadAt || Date.now() });
+    if (Object.keys(goods).length && World.lootAdd) World.lootAdd({ star: sys.gstar.id, planet: null, x: x.x + 6, y: x.y + 6, goods, from: (sh.design || '') + ' #' + sh.id, t: Date.now() });
+    return { k, goods };
+  }
+  function fightEnd(why) {
+    if (!fight) return; const f = fight; fight = null; drawCPanel();
+    const a = World.active(); if (a && a.dead && !BattleSim.alive(f.me) && a.sx == null) wreckOut(a, f.me);
+    let dead = 0;
+    for (const u of f.views) { const x = f.byNpc.get(u.ship.id); if (!x) continue;
+      const M = u.ship.deckDmg = u.ship.deckDmg || {}; for (const d of x.decks) if (d.dmg > 0) M[d.key] = d.dmg;
+      u.ship.deckDead = x.decks.filter(d => d.dead).map(d => d.key);
+      if (x.dead) { dead++; Object.assign(u.ship, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою с игроком' }); wreckOut(u.ship, x); }
+      else u.ship.backFrom = { x: x.x, y: x.y, t: simT }; }   // выживший — плавно на свой маршрут (npcPosAt)
+    hzFeed('Бой окончен: ' + why + (dead ? ' · уничтожено кораблей: ' + dead : ''), true);
+    World.save();
+  }
+  // ОСТОВЫ В ЭТОЙ СИСТЕМЕ: погибшие корабли игрока, колоний NPC, торговцев и их станций с местом в космосе (sx, sy), не разобранные, не на тросе, моложе
+  // World.WRECK_MS. Рисунок — серый корпус из уцелевших палуб; наведение — что это и сколько палуб уцелело.
+  let wreckDrawn = [];
+  function wrecksHere() {
+    const here = sys.gstar.id, now = Date.now(), out = [], ttl = World.WRECK_MS || 3600000;
+    const me = World.active(), mine = sh => me && sh.towedBy === me.id;   // свой трос — остов при корабле, срок не идёт
+    const add = (sh, who) => { if (sh && sh.dead && !sh.scrapped && !sh.stolen && (!sh.towedBy || mine(sh)) && sh.star === here && sh.sx != null && (mine(sh) || now - (sh.deadAt || now) < ttl) && !out.some(x => x.sh === sh)) out.push({ sh, who }); };
+    for (const sh of World.fleet()) if (sh !== World.active()) add(sh, 'ваш корабль');   // активный рисует экран сам
+    for (const sh of (World.wrecks ? World.wrecks() : [])) add(sh, 'ваш прежний корабль');
+    for (const e of World.npcList()) { const c = e.col || {}; for (const sh of (c.fleet || []).concat(c.rescuer ? [c.rescuer] : [], c.prizes || [], c.wrecks || [])) add(sh, 'колония NPC'); }
+    for (const t of (World.traderList ? World.traderList() : [])) for (const sh of [t.ship, t.ship2, t.rescue].concat((t.station && t.station.fleet) || [], t.prizes || [], t.wrecks || [], (t.station && t.station.wrecks) || [])) add(sh, 'торговец #' + (t.id - Npc.TRADER_ID));
+    return out;
+  }
+  const wreckDesign = sh => { const D = shipDesign(sh); if (!D) return null; const gone = new Set(sh.deckDead || []); return Object.assign({}, D, { decks: D.decks.filter(k => !gone.has(k[0] + ':' + k[1])) }); };
+  function drawWrecks() {
+    wreckDrawn = [];
+    const style = { fill: '#5d6270', stroke: '#2f333c', line: 1 };
+    for (const w of wrecksHere()) { const d = wreckDesign(w.sh); if (!d || !d.decks.length) continue;
+      if (w.sh.towedBy) { const back = (Scene3D.hullLen(d) + Scene3D.hullLen(shipDesign(World.active()))) * 0.8; w.sh.sx = ship.x - Math.cos(ship.heading) * back; w.sh.sy = ship.y - Math.sin(ship.heading) * back; w.sh.sh = ship.heading; }   // на тросе — за кормой
+      const hh = v3 ? Scene3D.shipHeight(d) : 0, p = toScreen(w.sh.sx, w.sh.sy, hh); if (p.behind || p.x < -30 || p.y < -30 || p.x > cam.W + 30 || p.y > cam.H + 30) continue;
+      wreckDrawn.push({ x: p.x, y: p.y, w });
+      if (v3) { npcMesh.push({ id: 'w' + w.sh.id, design: d, style, x: w.sh.sx, y: w.sh.sy, h: hh, heading: w.sh.sh || 0 }); continue; }
+      const L = Math.max(7, Scene3D.hullLen(d) * kAt(w.sh.sx, w.sh.sy, 0));
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(w.sh.sh || 0); drawShipBody(ctx, d, L, style); ctx.restore(); }
+  }
+  const wreckAt = (sx, sy) => { let best = null; for (const n of wreckDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < 12 && (!best || d < best.d)) best = { d, w: n.w }; } return best; };
+  // рисунок стычки: выстрелы, вспышки, аппараты, щиты и прочность кораблей в бою (общий BattleDraw)
+  function drawFight() {
+    if (!fight) return; const B = fight.B;
+    BattleDraw.shots(ctx, B, toScreen); BattleDraw.fx(ctx, B, toScreen, kAt);
+    for (const x of B.ships) { if (!BattleSim.alive(x)) continue; const hh = BattleDraw.hOf(x), p = toScreen(x.x, x.y, hh); if (p.behind) continue;
+      const L = Math.max(x.craft ? 5 : 9, x.len * kAt(x.x, x.y, hh) * 0.6);
+      if (x.craft) BattleDraw.craft(ctx, x, p, L); else BattleDraw.bars(ctx, x, p, L); }
+  }
+  // БОЕВАЯ ПАНЕЛЬ (ТЗ §10.8, этап 6 боя в игре, слово пользователя 2026-12-27: «да, этап 6»): справа внизу, только в стычке — схема палуб своего корабля
+  // (сетка 5 × 7 конструктора, нос вправо, цвет — доля прочности: зелёный → жёлтый → красный, разрушенная — тёмная с крестом, цитадель — золотая рамка,
+  // орудие — точка цвета уровня, щит — синяя рамка), заряд щитов полосками, орудия значками (квадрат — кинетика, круг — луч, треугольник — ракеты; заливка
+  // снизу — готовность, крест — палуба разрушена), боезапас трюма («Оружие» и энергоблоки по уровням) и цель — её палубы и прочность. Числа — из ядра боя
+  // (fight.me / fight.B), своих расчётов нет. Щелчок — свернуть до строки (помнится в localStorage). Радар вне боя — План.
+  const cpEl = document.getElementById('cpanel'), cpCv = document.getElementById('cp-cv'), CP_KEY = 'ouro.v3.cpanel';
+  let cpMin = false, cpT = 0; try { cpMin = localStorage.getItem(CP_KEY) === 'min'; } catch (e) {}
+  if (cpEl) cpEl.addEventListener('click', () => { cpMin = !cpMin; try { localStorage.setItem(CP_KEY, cpMin ? 'min' : ''); } catch (e) {} cpT = 0; drawCPanel(true); });
+  const cpGun = t => (gunColor(t) || {}).body || '#ffd84d';
+  const cpHue = f => 'hsl(' + Math.round(120 * Math.max(0, Math.min(1, f))) + ',62%,' + (38 + 8 * f) + '%)';
+  const cpShare = S => { let d = 0, t = 0; for (const x of S.decks) { t += x.dur; d += Math.min(x.dur, x.dmg || 0); } const sh = S.shields.reduce((a, h) => a + h.charge, 0), shT = S.shields.reduce((a, h) => a + h.cap, 0);
+    return { hull: t ? 1 - d / t : 0, sh: shT ? sh / shT : null }; };
+  function cpDecks(g, S, x0, y0, cell) {
+    const gunDeck = {}; for (const q of S.guns) gunDeck[q.deck[0] + ':' + q.deck[1]] = Math.max(gunDeck[q.deck[0] + ':' + q.deck[1]] || 0, q.tier);
+    const shDeck = new Set(S.shields.map(h => h.deck));
+    for (const d of S.decks) { const x = x0 + d.c * cell, y = y0 + d.r * cell, w = cell - 2;
+      if (d.dead || !(d.dur > 0)) { g.fillStyle = '#23262d'; g.fillRect(x, y, w, w); g.strokeStyle = '#6b707c'; g.lineWidth = 1; g.beginPath(); g.moveTo(x + 2, y + 2); g.lineTo(x + w - 2, y + w - 2); g.moveTo(x + w - 2, y + 2); g.lineTo(x + 2, y + w - 2); g.stroke(); continue; }
+      g.fillStyle = cpHue(1 - Math.min(d.dur, d.dmg || 0) / d.dur); g.fillRect(x, y, w, w);
+      if (d.sector === CITADEL_SECTOR) { g.strokeStyle = '#e8c35a'; g.lineWidth = 1.5; g.strokeRect(x + 0.75, y + 0.75, w - 1.5, w - 1.5); }
+      if (shDeck.has(d.key)) { g.strokeStyle = '#7fc4ff'; g.lineWidth = 1.5; g.strokeRect(x + 2.5, y + 2.5, w - 5, w - 5); }
+      const gt = gunDeck[d.key]; if (gt && cell >= 12) { g.fillStyle = cpGun(gt); g.beginPath(); g.arc(x + w / 2, y + w / 2, Math.max(2, cell * 0.16), 0, Math.PI * 2); g.fill(); } }
+  }
+  function drawCPanel(force) {
+    if (!cpEl) return;
+    if (!fight) { if (!cpEl.hidden) cpEl.hidden = true; return; }
+    const now = performance.now(); if (!force && now - cpT < 100) return; cpT = now;
+    if (cpEl.hidden) cpEl.hidden = false;
+    const { B, me } = fight, dpr = window.devicePixelRatio || 1, W = 264;
+    const tgt = B.ships.find(x => x.id === me.target && BattleSim.alive(x)) || [...fight.byNpc.values()].filter(x => BattleSim.alive(x)).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
+    const perRow = 13, gunRows = Math.ceil(me.guns.length / perRow) || 0, H = cpMin ? 20 : 150 + gunRows * 20;
+    if (cpCv.width !== Math.round(W * dpr) || cpCv.height !== Math.round(H * dpr)) { cpCv.width = Math.round(W * dpr); cpCv.height = Math.round(H * dpr); cpCv.style.height = H + 'px'; document.body.style.setProperty('--cpanel', cpEl.getBoundingClientRect().height + 'px'); }
+    const g = cpCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    g.font = '11px system-ui, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
+    const my = cpShare(me), pct = v => Math.round(v * 100) + ' %';
+    g.fillStyle = '#e6ecf7'; g.fillText('Бой · корпус ' + pct(my.hull) + (my.sh != null ? ' · щиты ' + pct(my.sh) : ''), 2, 9);
+    g.textAlign = 'right'; g.fillStyle = '#8b97ad'; g.fillText(cpMin ? '▴' : '▾', W - 2, 9); g.textAlign = 'left';
+    if (cpMin) return;
+    // свой корабль — сетка 5 × 7, нос вправо
+    cpDecks(g, me, 2, 22, 17);
+    // щиты — полоски под схемой
+    let y = 22 + 5 * 17 + 4;
+    me.shields.forEach((h, i) => { const x = 2 + i * 30; g.fillStyle = '#1b2333'; g.fillRect(x, y, 26, 6); g.fillStyle = '#7fc4ff'; g.fillRect(x, y, 26 * (h.cap ? h.charge / h.cap : 0), 6); });
+    if (!me.shields.length) { g.fillStyle = '#6b7690'; g.fillText('щитов нет', 2, y + 3); }
+    // цель — справа
+    const tx = 128;
+    if (tgt) { const ts = cpShare(tgt), nm = (tgt.design || '') ;
+      g.fillStyle = '#ff9a8a'; g.fillText('Цель', tx, 22 + 4); g.fillStyle = '#c9d3e6'; g.fillText(nm.length > 20 ? nm.slice(0, 19) + '…' : nm, tx + 30, 22 + 4);
+      cpDecks(g, tgt, tx, 34, 10);
+      const by = 34 + 5 * 10 + 4; g.fillStyle = '#1b2333'; g.fillRect(tx, by, 128, 6); g.fillStyle = cpHue(ts.hull); g.fillRect(tx, by, 128 * ts.hull, 6);
+      if (ts.sh != null) { g.fillStyle = '#1b2333'; g.fillRect(tx, by + 9, 128, 4); g.fillStyle = '#7fc4ff'; g.fillRect(tx, by + 9, 128 * ts.sh, 4); }
+      g.fillStyle = '#8b97ad'; g.fillText(pct(ts.hull) + (ts.sh != null ? ' · щиты ' + pct(ts.sh) : '') + ' · ' + Math.round(Math.hypot(tgt.x - me.x, tgt.y - me.y)) + ' ед.', tx, by + 22); }
+    else { g.fillStyle = '#6b7690'; g.fillText('цели нет', tx, 26); }
+    // орудия — значки: форма по типу, цвет по уровню, заливка снизу — готовность
+    y = 122; const dead = new Set(me.decks.filter(d => d.dead).map(d => d.key));
+    me.guns.forEach((q, i) => { const x = 2 + (i % perRow) * 20, yy = y + Math.floor(i / perRow) * 20, s = 15, c = cpGun(q.tier);
+      const rd = q.key === 'gun_energy' ? (q.q ?? 1) : Math.max(0, Math.min(1, 1 - ((q.ready || 0) - B.t) / gunCycle(q.key)));
+      const path = () => { g.beginPath(); if (q.key === 'gun_energy') g.arc(x + s / 2, yy + s / 2, s / 2, 0, Math.PI * 2); else if (q.key === 'gun_missile') { g.moveTo(x + s / 2, yy); g.lineTo(x + s, yy + s); g.lineTo(x, yy + s); g.closePath(); } else g.rect(x, yy, s, s); };
+      g.save(); path(); g.clip(); g.fillStyle = '#1b2333'; g.fillRect(x, yy, s, s); g.globalAlpha = rd >= 1 ? 1 : 0.55; g.fillStyle = c; g.fillRect(x, yy + s * (1 - rd), s, s * rd); g.restore();
+      path(); g.strokeStyle = rd >= 1 ? c : '#55607a'; g.lineWidth = 1.2; g.stroke();
+      if (dead.has(q.deck[0] + ':' + q.deck[1])) { g.strokeStyle = '#ff5a4a'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(x, yy); g.lineTo(x + s, yy + s); g.moveTo(x + s, yy); g.lineTo(x, yy + s); g.stroke(); } });
+    if (!me.guns.length) { g.fillStyle = '#6b7690'; g.fillText('орудий нет', 2, y + 7); }
+    // боезапас — «Оружие» и энергоблоки по уровням
+    const A = me.ammo || {}, part = (p, nm) => [1, 2, 3].map(t => A[p + t] > 0 ? t + ':' + Math.floor(A[p + t]) : '').filter(Boolean).join(' ') || '0';
+    g.fillStyle = '#c9d3e6'; g.fillText('Оружие ' + part('weapon') + ' · энергоблоки ' + part('energy'), 2, y + gunRows * 20 + 8);
   }
   // ПРИОРИТЕТ ЦЕЛЕЙ АВТООГНЯ (слово пользователя 2026-12-19: «а также выбор приоритета целей»), на орудие (prefs.prio[id]):
   // выделенная цель; ближайший корабль; ближайшая станция. Цель годится, если она в секторе и на дальности орудия.
@@ -1248,7 +1456,10 @@
   function updateShip(dt) {
     const s = ship;
     stepShots(dt);
+    laserCharge(dt);
     autoFire();
+    fightStep(dt);
+    hostileStep(dt);
     if (s.tp) tpStep();
     // SOS в полёте: маршрут сброшен, корабль гасит скорость и встаёт (как без энергии — чтоб его можно было найти).
     if ((s.state === 'flying' || s.state === 'coast') && Ship.sosOf(World.active())) {
@@ -1654,8 +1865,11 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     drawStations(c);
     drawOwners();
     drawNpcShips();
+    drawWrecks();
     drawPick();
     drawShots();
+    drawFight();
+    drawCPanel();
 
     // Точка назначения.
     if (ship.state === 'flying' && ship.target) {
@@ -2322,6 +2536,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   }
   // Где корабль NPC в мире системы в момент t (simT): { w — точка, h — курс, L — размер рисунка } или null (не в этой системе).
   // Одна функция на рисунок и на погоню за кораблём (npcTrack).
+  const BACK_T = 20;
   function npcPosAt(v, tt) {
     const here = sys.gstar.id, a0 = v.at; let w = null, h = 0, L = 7;
     // доля пути — по часам кадра, не из снимка раз в секунду (Npc.flyK): иначе корабль стоял секунду и прыгал
@@ -2345,11 +2560,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       w = { x: p.x + Math.cos(ang) * rr, y: p.y + Math.sin(ang) * rr }; h = ang + Math.PI / 2;
       if (a.landed) L = 6;
     }
+    // ПОСЛЕ СТЫЧКИ — ПЛАВНО НА МАРШРУТ: BACK_T с от места, где корабль кончил бой, к точке маршрута (иначе он прыгал на неё)
+    const bf = v.ship.backFrom; if (bf && w) { const k = (tt - bf.t) / BACK_T; if (k < 0 || k >= 1) delete v.ship.backFrom; else { const e = k * k * (3 - 2 * k); w = { x: bf.x + (w.x - bf.x) * e, y: bf.y + (w.y - bf.y) * e }; } }
     return w ? { w, h, L } : null;
   }
   // ПОГОНЯ ЗА КОРАБЛЁМ (слово пользователя 2026-12-18: «пока корабль летел на станцию, станция улетела — нет корректировки курса
   // под движение»): цель-корабль — где он в момент t и с какой скоростью (по разности положений), null — ушёл из системы.
   function npcTrack(id, tt) {
+    const F = fightShip(id); if (F) return BattleSim.alive(F) ? { x: F.x, y: F.y, vx: F.vx, vy: F.vy } : null;   // в стычке — по ядру боя
     const v = npcView.find(x => x.ship.id === id); if (!v) return null;
     const a = npcPosAt(v, tt), b = npcPosAt(v, tt + 0.25); if (!a) return null;
     return { x: a.w.x, y: a.w.y, vx: b ? (b.w.x - a.w.x) / 0.25 : 0, vy: b ? (b.w.y - a.w.y) / 0.25 : 0 };
@@ -2368,13 +2586,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const here = sys.gstar.id; npcDrawn = [];
     let i = 0;
     for (const v of npcView) {
-      const P = npcPosAt(v, simT); i++;
-      if (!P || npcGrounded(v)) continue;
+      const F = fightShip(v.ship.id); if (F && !BattleSim.alive(F)) continue;   // погиб в стычке
+      const P = F ? { w: { x: F.x, y: F.y }, h: F.heading, L: 7 } : npcPosAt(v, simT); i++;
+      if (!P || (!F && npcGrounded(v)) || v.ship.dead) continue;
       const { h } = P, d = typeof shipDesign === 'function' ? shipDesign(v.ship) : null;
       let { w, L } = P, hh = 0;
       if (v3) {                                       // на слое по размеру, в секторе поля — у камней
         const b = !v.at.fly && v.at.planet != null ? sysBody(sys, v.at.planet) : null;
-        const q = poseAt(w.x, w.y, npcH(v, w), v.at.landed ? b : null, v.at.landed ? 1 : 0);
+        const q = F ? { x: F.x, y: F.y, h: BattleDraw.hOf(F) } : poseAt(w.x, w.y, npcH(v, w), v.at.landed ? b : null, v.at.landed ? 1 : 0);   // в стычке — высота из ядра
         w = q; hh = q.h; L = Math.max(Scene3D.SHIP_MIN_PX, S3.shipLen(d) * kAt(q.x, q.y, hh)) / 1.7;
       }
       const s = toScreen(w.x, w.y, hh);
@@ -2624,6 +2843,16 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (nb) {
       hoverKey = null;
       tip.innerHTML = '<b>' + nb.s.name + '</b><div class="note">' + nb.s.type.name + ' · ' + lyOf(nb.kpc) + ' · щелчок — перелёт</div>' + nbEstimate(nb).rows.join('');
+      tip.hidden = false;
+      tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
+      tip.style.top = Math.min(sy + 16, cam.H - tip.offsetHeight - 8) + 'px';
+      return true;
+    }
+    const wr = wreckAt(sx, sy);
+    if (wr) {
+      hoverKey = null; const sh = wr.w.sh, D = shipDesign(sh), all = D ? D.decks.length : 0, alive = all - (sh.deckDead || []).length;
+      const min = Math.max(0, Math.ceil(((World.WRECK_MS || 3600000) - (Date.now() - (sh.deadAt || Date.now()))) / 60000));
+      tip.innerHTML = `<b>Остов: ${sh.design || 'корабль'} #${sh.id}</b><div class="note">${wr.w.who} · ${sh.deadWhy || 'погиб'}</div><div>Уцелело палуб: ${alive} из ${all} · исчезнет через ${min} мин</div><div class="note">Груз — сундуком рядом (подобрать лучом захвата); буксир и разбор на запчасти — скоро</div>`;
       tip.hidden = false;
       tip.style.left = Math.min(sx + 16, cam.W - tip.offsetWidth - 8) + 'px';
       tip.style.top = Math.min(sy + 16, cam.H - tip.offsetHeight - 8) + 'px';
@@ -3130,7 +3359,23 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   const RESCUE_R = 2 * AU;   // «рядом» — допущение
   const fleetPos = f => f.planet != null ? (b => b ? planetPos(b, simT) : null)(sysBody(sys, f.planet))
     : f.sx != null ? { x: f.sx, y: f.sy } : null;
-  const fleetHere = () => { const a = World.active(); return World.fleet().filter(f => f !== a && f.star === sys.gstar.id && !f.route); };
+  // свои корабли и остовы этой системы (чужие — для троса и разбора, слово пользователя 2026-12-27: «остов можно отбуксировать или разобрать на запчасти»)
+  const fleetHere = () => { const a = World.active(), own = World.fleet().filter(f => f !== a && f.star === sys.gstar.id && !f.route);
+    return own.concat(wrecksHere().map(w => w.sh).filter(sh => !own.includes(sh) && sh !== a)); };
+  const shipById = id => fleetHere().find(x => x.id === id) || World.fleet().find(x => x.id === id);
+  // РАЗБОР ОСТОВА НА ЗАПЧАСТИ — то же правило, что у спасателей NPC (Npc.wreckComps): компоненты уцелевших палуб (повреждённой — по остатку прочности)
+  // — в трюм, сколько влезет; груз трюма остова — сундуком на месте; остов исчезает. Нужен ремонтный модуль и остов рядом (RESCUE_R).
+  function salvage(me, f) {
+    if (!Ship.hasRepair(me)) return { err: 'нет ремонтного модуля' };
+    if (!f.dead) return { err: 'корабль цел — разбирают только остов' };
+    const comps = Npc.wreckComps(f), got = Ship.pickUp(me, comps), n = Object.values(got).reduce((a, v) => a + v, 0), goods = {};
+    for (const k in f.cargo || {}) if (f.cargo[k] >= 1) goods[k] = Math.floor(f.cargo[k]);
+    if (Object.keys(goods).length) World.lootAdd({ star: sys.gstar.id, planet: null, x: f.sx, y: f.sy, goods, from: (f.design || '') + ' #' + f.id, t: Date.now() });
+    if (f.towedBy) Ship.towDetach(me, f);
+    Object.assign(f, { scrapped: true, cargo: {}, deadWhy: (f.deadWhy || 'погиб') + ' · разобран игроком' });
+    const lost = Object.keys(comps).filter(k => (comps[k] || 0) > (got[k] || 0));
+    return { ok: true, msg: 'Разобрано: ' + (n ? Object.keys(got).map(k => k + ' ' + got[k]).join(', ') : 'ничего не влезло') + (lost.length ? ' · не влезло в трюм — пропало' : '') + (Object.keys(goods).length ? ' · груз остова — сундуком рядом' : '') };
+  }
   let rescueT = 0, rescueKey = '';
   function rescueStep(dt) {
     const a = World.active(); if (!a) return;
@@ -3151,13 +3396,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       $('bot-l').prepend(box);
       box.addEventListener('click', e => {
         const b = e.target.closest('button[data-r]'); if (!b) return;
-        const f = World.fleet().find(x => x.id === +b.dataset.id), me = World.active(), tb = typeof partsTable === 'function' ? partsTable() : null;
+        const f = shipById(+b.dataset.id), me = World.active(), tb = typeof partsTable === 'function' ? partsTable() : null;
         if (!f || !tb) return;
         let r = null;
         if (b.dataset.r === 'give') r = Ship.lifeGive(tb, me, f);
         if (b.dataset.r === 'tow') { r = Ship.towAttach(tb, me, f); World.towSync(); }
         if (b.dataset.r === 'untow') { Ship.towDetach(me, f); f.sx = ship.x; f.sy = ship.y; r = { ok: true }; }
         if (b.dataset.r === 'go') { const p = fleetPos(f); if (p) orderFlyTo({ x: p.x, y: p.y }); return; }
+        if (b.dataset.r === 'salvage') { r = salvage(me, f); if (r.msg) say(r.msg); }
         if (r && r.err) say(r.err); else if (r && r.got) say('Передано пищи: ' + Math.round(r.got));
         Object.assign(ship, (({ x, y, vx, vy }) => ({ x, y, vx, vy }))(ship), (({ accel, stats, turnW, turnSpin }) => ({ accel, stats, turnW, turnSpin }))(shipFromDesign()));   // трос и груз меняют и разгон, и инерцию поворота
         World.save(); rescueKey = '';
@@ -3172,7 +3418,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       const btn = (r, t, off) => `<button data-r="${r}" data-id="${f.id}" ${off ? 'disabled' : ''}>${t}</button> `;
       const acts = !rep ? (near ? '' : btn('go', 'Лететь')) + '<span class="note">Помочь может корабль с ремонтным модулем</span>'
         : !near ? btn('go', 'Лететь')
-        : (f.dead ? '' : btn('give', 'Передать пищу в ЖО', !((a.cargo || {}).food > 0))) + (a.tow === f.id ? btn('untow', 'Отцепить') : btn('tow', 'Взять на трос', !!a.tow));
+        : (f.dead ? '' : btn('give', 'Передать пищу в ЖО', !((a.cargo || {}).food > 0))) + (a.tow === f.id ? btn('untow', 'Отцепить') : btn('tow', 'Взять на трос', !!a.tow)) + (f.dead ? btn('salvage', 'Разобрать на запчасти') : '');
       return `<div style="margin:2px 0">${shipName(f)} · ${st} · ${where}<br>${acts}</div>`;
     }).join('');
   }
@@ -3227,14 +3473,20 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     hzFx.push({ t: simT, x, y, h, txt: '−' + Math.round(r.dmg), kind: 'num' });
     for (const k of r.lost || []) { const [rr, cc] = k.split(':').map(Number);
       hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); }
-    if (r.dead) {
+    if (r.dead) shipLost(a, why, r.citadel);
+    else if (!quiet && !(r.lost || []).length) hzFeed('Удар: ' + why + ' −' + Math.round(r.dmg) + ' прочности (осталось ' + Math.round(r.left) + ' из ' + Math.round(r.total) + ')');
+    World.save();
+  }
+  // КОРАБЛЬ ИГРОКА ПОГИБ — одна точка (удар камня и потока — hzHit, бой — fightStep): лента, оповещение, корабль без хода
+  function shipLost(a, why, citadel) {
+    {
       const alive = World.fleet().filter(s => !s.dead).length;
-      hzFeed(r.citadel ? 'Разрушена цитадель — экипаж погиб' : 'Корабль разрушен: ' + why, true);
+      hzFeed(citadel ? 'Разрушена цитадель — экипаж погиб' : 'Корабль разрушен: ' + why, true);
       if (alive) hzFeed('Другой корабль флота — в меню корабля («К кораблю» в оповещении)', true);
       if (typeof Notify !== 'undefined') Notify.shipAlert(a, 'wreck', 'Корабль ' + (a.name || a.design) + ' погиб: ' + a.deadWhy, 'bad');
       ship.state = 'adrift'; ship.eco = null; ship.target = null; ship.planet = null; ship.tp = null; ship.thrust = 0;
       say('Корабль погиб: ' + a.deadWhy); renderCard(true);
-    } else if (!quiet && !(r.lost || []).length) hzFeed('Удар: ' + why + ' −' + Math.round(r.dmg) + ' прочности (осталось ' + Math.round(r.left) + ' из ' + Math.round(r.total) + ')');
+    }
     World.save();
   }
   // МАНЁВР И УГРОЗА НА КУРСЕ (клавиши — огонь Пробел, манёвр F: «лучше наоборот — пробелом стрельба по выделенной цели, а манёвр уклонения F»;
@@ -3451,7 +3703,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     // берёт урон на себя и светится кромкой, вспышки — с этого же борта; щита нет или сел — урон в корпус
     const streamHitNow = () => {
       const L = shieldOnList(a), sec = sectorOfAngle(flowDir - (ship.heading || 0)), r = shieldTake(L, sec, msAcc);
-      if (r.hit.length) { shieldSave(a, L); hzFx.push({ t: simT, x: ship.x, y: ship.y, h: sh, txt: 'щит −' + Math.max(1, Math.round(r.took)), kind: 'num', blue: true }); }
+      if (r.hit.length) { shieldSave(a, L); hzFx.push({ t: simT, x: ship.x, y: ship.y, h: sh, txt: 'щит −' + Math.max(1, Math.round(r.took)), kind: 'num', blue: true }); if (r.left > 1e-9) hzHit(r.left, ++hzN, 'метеорный поток', ship.x, ship.y, sh, true); }   // щит снял не всё — остаток в корпус
       else hzHit(msAcc, ++hzN, 'метеорный поток', ship.x, ship.y, sh, true);
       msAcc = 0; msAccT = 0;
     };
@@ -3559,7 +3811,12 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // Отладка из консоли: __dbg().ship, __dbg().screenOf(2) — экранные координаты планеты.
   window.__dbg = () => ({ sys, ship, cam, simT, selected, belt, shots,   // shots — летящие выстрелы боевого режима
     cam3: dt => { stepView3(dt); return { base: view3.base, course: course3() }; },   // шаг камеры и её курс (проверка)
-    fire: () => pick && fireAt(pick),   // огонь по выделенной цели (проверка выстрелов)
+    fire: () => pick && fireAt(pick),
+    // стычка: огонь по кораблю NPC по номеру, состояние боя (проверка боя в игре)
+    fireShip: id => fireAt({ key: 'sh' + id, name: 'корабль #' + id, at: () => npcTrack(id, simT) }),
+    npcHere: () => npcView.filter(v => npcPosAt(v, simT) && !npcGrounded(v)).map(v => { const P = npcPosAt(v, simT); return { id: v.ship.id, design: v.ship.design, owner: v.owner, key: hostKey(v), dead: !!v.ship.dead, x: Math.round(P.w.x), y: Math.round(P.w.y) }; }),
+    host: () => hostLast,
+    fight: () => fight && { t: fight.B.t, me: { hp: fight.me.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0), sh: fight.me.shields.map(h => Math.round(h.charge)) }, foes: [...fight.byNpc.values()].map(x => ({ id: x.key, alive: BattleSim.alive(x), hp: Math.round(x.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0)), x: Math.round(x.x), y: Math.round(x.y) })) },   // огонь по выделенной цели (проверка выстрелов)
     est: (x, y, cap) => estimateFast({ x, y }, cap),   // прикидка полёта в точку (проверка облёта звезды)
     screenOf: i => { const p = planetPos(sysBody(sys, i), simT); return toScreen(p.x, p.y); },
     v3: () => ({ on: v3, view: view3, S3, h: shipH(), me: meOnScreen() }),   // 3D-вид: камера, сцена, место корабля

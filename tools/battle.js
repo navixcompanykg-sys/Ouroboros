@@ -19,19 +19,35 @@ const S = G.BattleSim;
 // щитами; кинетическое выигрывает на близких дистанциях и проигрывает на дальности, если не хватает скорости сократить дистанцию»): один
 // корпус (Лучевой Рейдер Скоростной: реактор 3, четыре двигателя), четыре орудия 2 ур. одного вида; «щ» — два щита 2 ур. (нос и левый борт)
 // вместо брони. Живут только в прогоне — библиотеку игры не трогают.
-const TEST_DESIGNS = (() => { const mk = (name, gun, sh) => ({ name, kind: 'military', battle: true, test: true, decks: [
-  [2, 2, ['reactor_atomic@3']], [3, 3, ['engine', 'engine', 'engine', 'engine']],
+// ПИТАНИЕ — ГЕНЕРАТОР (слово пользователя 2026-12-27: «пока исключи корабли с реакторами из теста, пусть бьются на генераторах корабли»): на палубе реактора —
+// генератор 2 ур. и два аккумулятора; ТА1 / ТА2 / ТА3 — носители библиотеки с той же заменой.
+const TEST_DESIGNS = (() => { const GEN_DECK = ['generator@2', 'battery', 'battery'], LIB = typeof G !== 'undefined' ? G.SHIP_LIBRARY : SHIP_LIBRARY; const mk = (name, gun, sh) => ({ name, kind: 'military', battle: true, test: true, decks: [
+  [2, 2, GEN_DECK], [3, 3, ['engine', 'engine', 'engine', 'engine']],
   [3, 4, [gun + '@2', gun + '@2']], [1, 4, [gun + '@2', gun + '@2']],
   [1, 3, ['life_support', 'cargo'].concat(sh ? ['shield@2'] : ['armor', 'armor'])],
-  [2, 3, ['life_support', 'radar', 'battery', 'battery'].concat(sh ? ['shield@2'] : ['armor', 'armor'])]] });
+  // кинетике аккумуляторы не нужны — на их место пятое орудие (слово пользователя 2026-12-26: «лучи занимают место, так что кинетики можно поставить
+  // больше на то же число модулей и подавить плотностью огня, если подойти»)
+  [2, 3, ['life_support', 'radar'].concat(gun === 'gun_kinetic' ? [gun + '@2'] : ['battery', 'battery']).concat(sh ? ['shield@2'] : ['armor', 'armor'])]] });
   // «0» — без аккумуляторов: вместо двух — броня (запас — только накопители реактора и щитов)
   const nb = d => Object.assign({}, d, { name: d.name + '0', decks: d.decks.map(k => k[0] === 2 && k[1] === 3 ? [2, 3, k[2].map(m => m === 'battery' ? 'armor' : m)] : k) });
   const L = [mk('ТК', 'gun_kinetic', false), mk('ТЛ', 'gun_energy', false), mk('ТКщ', 'gun_kinetic', true), mk('ТЛщ', 'gun_energy', true)];
-  return L.concat([nb(L[1]), nb(L[3])]); })();
+  // ТР / ТРщ — тот же корпус, четыре ракетных 2 ур. (шаг ракет, слово пользователя 2026-12-26: «далее смотрим на ракеты, добавив их по тем же принципам»)
+  const carrier = (name, from) => { const C = LIB.find(x => x.name === from); return { name, kind: 'military', battle: true, test: true, decks: C.decks.map(k => k[2].some(m => /^reactor_atomic/.test(m)) ? [k[0], k[1], GEN_DECK.slice()] : [k[0], k[1], k[2].slice()]) }; };
+  return L.concat([nb(L[1]), nb(L[3]), mk('ТР', 'gun_missile', false), mk('ТРщ', 'gun_missile', true),
+    carrier('ТА1', 'Носитель Истребителей'), carrier('ТА2', 'Носитель Штурмовой'), carrier('ТА3', 'Носитель Торпедный')]); })();
 // --laserK / --kinK / --misK — множитель урона вида орудия только в прогоне (подбор отношений, этап 6); в игру не пишется
 if (arg('shieldK')) for (let i = 0; i < 3; i++) G.SHIELD_CAP[i] *= +arg('shieldK');   // ёмкость щитов × K (только в прогоне)
 for (const [k, g] of [['laserK', 'gun_energy'], ['kinK', 'gun_kinetic'], ['misK', 'gun_missile']]) if (arg(k)) G.GUN_BASE[g] = G.GUN_BASE[g].map(v => v * +arg(k));
+// --evadeK — уклонение аппаратов от луча × K, --asK — урон штурмовика × K (только в прогоне, калибровка «камень — ножницы — бумага»)
+if (arg('evadeK')) for (const t of [1, 2, 3]) G.CRAFT_KIND[t].evade *= +arg('evadeK');
+if (arg('asK')) G.CRAFT_KIND[2].dmgK = (G.CRAFT_KIND[2].dmgK || 1) * +arg('asK');
+// --laserE — энергия луча на зарядку × K (только в прогоне)
+if (arg('laserE')) G.PART_ENERGY_VALUE.gun_energy = G.PART_ENERGY_VALUE.gun_energy.map(v => v * +arg('laserE'));
 for (const d of TEST_DESIGNS) if (!G.SHIP_LIBRARY.some(x => x.name === d.name)) G.SHIP_LIBRARY.push(d);
+// --aiset=FACE=ready,FACE_SH=2 — числа и режимы ИИ боя (BattleSim.AI) только в прогоне (опыты тактик)
+if (arg('aiset')) for (const kv of arg('aiset').split(',')) { const [k, v] = kv.split(':').length > 1 ? kv.split(':') : kv.split('~'); S.AI[k] = isNaN(+v) ? v : +v; }
+// --designs=<файл.json> — свои сборки только в прогоне (перебор компоновок, tools/battle-fit.js)
+if (arg('designs')) for (const d of JSON.parse(fs.readFileSync(arg('designs'), 'utf8'))) if (!G.SHIP_LIBRARY.some(x => x.name === d.name)) G.SHIP_LIBRARY.push(d);
 // --fleet="ТК*3,ТК*3|ТЛ*3,ТЛ*3": звенья стороны А | стороны Б (имя*число кораблей в звене; несколько имён в звене — через +: «ТК+ТЛ+ТЛ»)
 const parseFleet = spec => spec.split('|').map(side => side.split(',').map(w => w.includes('*') ? Array(+w.split('*')[1]).fill(w.split('*')[0]) : w.split('+')));
 const FLEET = arg('fleet') ? parseFleet(arg('fleet')) : null;
@@ -237,7 +253,7 @@ function calibrate() {
   };
   const run = () => {
     while (running < jobs && next < seeds.length) { const k = seeds[next++]; running++;
-      cp.execFile(process.execPath, [__filename, '--ai', '--json', '--seed=' + k, '--sec=' + sec].concat(['wings', 'fleet', 'sep', 'laserK', 'kinK', 'misK', 'shieldK', 'name'].filter(k => arg(k)).map(k => '--' + k + '=' + arg(k))), { maxBuffer: 1 << 24 }, (err, out) => {
+      cp.execFile(process.execPath, [__filename, '--ai', '--json', '--seed=' + k, '--sec=' + sec].concat(['wings', 'fleet', 'sep', 'laserK', 'kinK', 'misK', 'shieldK', 'name', 'designs', 'aiset', 'evadeK', 'asK', 'laserE'].filter(k => arg(k)).map(k => '--' + k + '=' + arg(k))), { maxBuffer: 1 << 24 }, (err, out) => {
         running--; try { res.push(JSON.parse(out.trim().split('\n').pop())); } catch (e) { console.log('зерно ' + k + ': ошибка ' + (err ? err.message : out.slice(0, 300))); }
         if (next < seeds.length) run(); else if (!running) done(); }); }
   };
@@ -336,6 +352,71 @@ function writeReport(res, argsLine) {
   P('   ПВО: ракет сбито ', tot('missilesShot'), ' из ', res.reduce((a, r) => a + r.mis, 0), '; решений ПВО (орудие взяло ракету) ', tot('aaPick'));
   P('   Не стреляли: «близко для ракеты» (шагов) ', tot('tooClose'), ', «свой на линии огня» (шагов) ', tot('holdFire'), '; урон своим ', Math.round(tot('dmgFriendly')), '; столкновений ', tot('collisions'), '; ударов камней ', tot('rocks'), '; секунд в потоке ', Math.round(tot('streamSec')));
   P('');
+  // ПОЛНАЯ СВОДКА ПО ВИДАМ ОРУЖИЯ И ПЕРЕХВАТ (вопросы пользователя 2026-12-26: «нужна будет полная статистика — процент урона по каждому типу
+  // оружия»; «сколько ракет и чем перехвачено»). Орудия кораблей и аппаратов ангара — раздельно; урон по аппаратам — отдельным столбцом.
+  // аппараты — по виду (слова пользователя 2026-12-26: «в статистике не хватает урона аппаратов по кораблям» — «и другим объектам»)
+  { const WK = {}, KL = {}; for (const r of res) for (const s of r.ships) { const kk0 = s.craft ? 'c' + s.craft : null;
+      for (const [g, x] of Object.entries(s.st.w || {})) { const key = kk0 || g, w = WK[key] = WK[key] || {}; for (const [kk, v] of Object.entries(x)) w[kk] = (w[kk] || 0) + v; }
+      for (const g of Object.keys(s.st.w || {}).slice(0, 1)) { const key = kk0 || g, L = KL[key] = KL[key] || { s: 0, c: 0 }; if (kk0 || Object.keys(s.st.w).length === 1) { L.s += s.st.killsShip || 0; L.c += s.st.killsCraft || 0; } } }
+    const NM = { gun_kinetic: 'кинетика', gun_energy: 'лучи', gun_missile: 'ракеты', c1: 'истребители (луч)', c2: 'штурмовики (кинетика)', c3: 'бомбардировщики (торпеды)' }, nm = k => NM[k] || k;
+    const keys = ['gun_kinetic', 'gun_energy', 'gun_missile', 'c1', 'c2', 'c3'].filter(k => WK[k]);
+    const sum = f => keys.reduce((a, k) => a + (f(WK[k]) || 0), 0), dAll = sum(w => w.dmg), sAll = sum(w => w.dmgSh), cAll = sum(w => w.dmgCraft);
+    const ffNo = tot('ff_wave') + tot('ff_blast') + tot('ff_impact'), ffAll = sum(w => w.ff) + ffNo;
+    P('6а. УРОН ПО ВИДАМ ОРУЖИЯ — ПОЛНАЯ СВОДКА (сумма по зёрнам; доля — от всего урона этого столбца)');
+    P('   вид                          нажатий   попаданий (доля)   в палубы кораблей врага   в щиты врага        по аппаратам врага   по своим        сбито ракет   уничтожено кораблей / аппаратов*');
+    for (const k of keys) { const w = WK[k], gk = k === 'c1' ? 'gun_energy' : k === 'c2' ? 'gun_kinetic' : k === 'c3' ? 'gun_missile' : k, n = gk === 'gun_kinetic' ? w.shells : gk === 'gun_energy' ? w.pulses : w.shots, L = KL[k];
+      P('   ', pad(nm(k), 27), lp(w.shots || 0, 8), lp((w.hits || 0) + (w.nearHits ? '+' + w.nearHits : '') + ' (' + pc((w.hits || 0) + (w.nearHits || 0), n) + ')', 19),
+        lp(Math.round(w.dmg || 0) + ' (' + pc(w.dmg || 0, dAll) + ')', 26), lp(Math.round(w.dmgSh || 0) + ' (' + pc(w.dmgSh || 0, sAll) + ')', 18),
+        lp(Math.round(w.dmgCraft || 0) + ' (' + pc(w.dmgCraft || 0, cAll) + ')', 21), lp(Math.round(w.ff || 0), 11), lp((w.aaKill || 0) + (w.aaKillFlak || 0), 14), lp(L ? L.s + ' / ' + L.c : '—', 18)); }
+    P('   * уничтожено — по кораблям одного вида оружия и по аппаратам (у кораблей с разным оружием добивание не делится по видам)');
+    P('   ', pad('без оружия (волна реактора, взрыв рядом, столкновения)', 56), lp('по своим ' + Math.round(ffNo), 46));
+    P('   всего: в палубы врага ', Math.round(dAll), ', в щиты ', Math.round(sAll), ', по аппаратам ', Math.round(cAll), ', по своим ', Math.round(ffAll), ' (', pc(ffAll, dAll + ffAll), ' всего урона по палубам)');
+    const mis = res.reduce((a, r) => a + r.mis, 0), down = tot('missilesShot'), M = WK.gun_missile || {}, MC = WK.c3 || {};
+    P('');
+    P('6б. ПЕРЕХВАТ РАКЕТ (ракеты кораблей и торпеды бомбардировщиков вместе)');
+    P('   пущено ', mis, ', сбито всего ', down, ' (', pc(down, mis), '); долетело и попало ', (M.hits || 0) + (MC.hits || 0), ' + рядом ', (M.nearHits || 0) + (MC.nearHits || 0));
+    if (MC.shots) P('   из них торпеды бомбардировщиков: пущено ', MC.shots, ', сбито ', MC.shotDown || 0, ' (', pc(MC.shotDown || 0, MC.shots), '), попали ', MC.hits || 0, ' + рядом ', MC.nearHits || 0, '; ракеты кораблей: пущено ', M.shots || 0, ', сбито ', M.shotDown || 0, ' (', pc(M.shotDown || 0, M.shots || 0), ')');
+    P('   кем сбито               сбито   доля сбитых   взято на прицел ПВО (решений)   выстрелов по ракетам   попаданий по ракетам');
+    for (const [k, lab] of [['gun_energy', 'лучи кораблей'], ['gun_kinetic', 'кинетика кораблей'], ['c1', 'истребители (луч)'], ['c2', 'штурмовики (кинетика)']]) { const w = WK[k]; if (!w) continue;
+      const beam = k === 'gun_energy' || k === 'c1', kill = (w.aaKill || 0) + (w.aaKillFlak || 0), shots = beam ? (w.aaFire || 0) : (w.aaShells || 0), hit = beam ? (w.aaBeam || 0) : (w.aaHits || 0) + (w.aaFlak || 0);
+      P('   ', pad(lab, 24), lp(kill, 6), lp(pc(kill, down), 13), lp(w.aaPick || 0, 32), lp(shots, 23), lp(hit, 23), !beam && (w.aaKillFlak || 0) ? '   (подрывом рядом ' + w.aaKillFlak + ')' : ''); }
+    P('');
+    // ПРОСТОЙ ВНЕ СЕКТОРА (слово пользователя 2026-12-27: «у лучей уже угол атаки; возможно, ещё проблема в том, что корабли слишком быстро вращаются и
+    // угол атаки не играет роли»): сколько секунд орудие корабля ждало, пока цель войдёт в его сектор (arcWait), на орудие за бой и в доле активной фазы.
+    { const N = {}, act = res.reduce((x, r) => x + (r.act || 0), 0);
+      for (const r of res) for (const x of r.ships) if (!x.craft) for (const p of G.designPlaced(G.findDesign(x.d))) if (/^gun_/.test(p.key)) N[p.key] = (N[p.key] || 0) + 1;
+      P('6г. ПРОСТОЙ ОРУДИЙ ВНЕ СЕКТОРА (цель есть, но вне сектора стрельбы; сектор: кинетика ±90°, луч ±45°, ракеты — круг)');
+      for (const g of ['gun_kinetic', 'gun_energy', 'gun_missile']) { const w = WK[g]; if (!w || !N[g]) continue; const per = (w.arcWait || 0) / N[g];
+        P('   ', pad(nm(g), 12), ' орудий ', lp(N[g], 5), ', простой ', lp(n1(per), 6), ' с на орудие за бой — ', pc(per * res.length, act), ' активной фазы'); }
+      P('');
+    }
+    // ОКУПАЕМОСТЬ (слова пользователя 2026-12-26: «нужен показатель урона относительно стоимости, чтоб понять окупаемость орудий в урон» — «с учётом
+    // расхода боезапаса на попадание»): цена модулей — partPrice установленных орудий (у аппаратов — их ангары), сумма по зёрнам и обеим сторонам;
+    // боезапас — «Оружие» и энергоблоки по compValue уровня орудия, энергия лучей — по цене энергии в батарее 1 ур. (compValue ÷ FUEL.yield, ДОПУЩЕНИЕ:
+    // энергия реактора бесплатной не считается).
+    { const COST = {}, AMMO = {}, add = (o, k, v) => { o[k] = (o[k] || 0) + v; };
+      const eUnit = G.compValue('energy', 1) / G.FUEL.energy1.yield;
+      for (const r of res) for (const x of r.ships) {
+        if (x.craft) { const C = G.CRAFT_KIND[x.craft], k = 'c' + x.craft, w = (x.st.w || {})[C.gun] || {}, t = C.gt;
+          add(AMMO, k, (w.shots || 0) * ((G.GUN_AMMO[C.gun] || 0) * G.compValue('weapon', t) + (G.GUN_CELL[C.gun] || 0) * G.compValue('energy', t)) + (C.gun === 'gun_energy' ? (x.st.gunEnergy || 0) * eUnit : 0)); continue; }
+        const D = G.findDesign(x.d), tierOf = {};
+        for (const p of G.designPlaced(D)) { if (/^gun_/.test(p.key)) { add(COST, p.key, G.partPrice(p.key, p.tier)); tierOf[p.key] = Math.max(tierOf[p.key] || 0, p.tier); }
+          else if (p.key === 'hangar') add(COST, 'c' + p.tier, G.partPrice('hangar', p.tier)); }
+        for (const [g, w] of Object.entries(x.st.w || {})) { const t = tierOf[g] || 1;
+          add(AMMO, g, (w.shots || 0) * ((G.GUN_AMMO[g] || 0) * G.compValue('weapon', t) + (G.GUN_CELL[g] || 0) * G.compValue('energy', t))); }
+        if (tierOf.gun_energy) add(AMMO, 'gun_energy', (x.st.gunEnergy || 0) * eUnit);
+      }
+      const cAllC = keys.reduce((a, k) => a + (COST[k] || 0), 0), k1 = v => (v * 1000);
+      P('6в. ОКУПАЕМОСТЬ — УРОН НА 1 000 КРИПТЫ (модули — цена установленных орудий, у аппаратов — ангаров; боезапас — израсходованное за бой)');
+      P('   вид                          цена модулей (доля)   боезапас   на попадание   урон в палубы / 1 000 крипты   весь урон / 1 000 крипты     то же, с боезапасом   сбито на сумму   сбитое ÷ (модули + боезапас)');
+      for (const k of keys) { const w = WK[k], hits = (w.hits || 0) + (w.nearHits || 0) + (w.aaKill || 0), all = (w.dmg || 0) + (w.dmgSh || 0) + (w.dmgCraft || 0), c = COST[k] || 0, a = AMMO[k] || 0;
+        P('   ', pad(nm(k), 27), lp(Math.round(c) + ' (' + pc(c, cAllC) + ')', 22), lp(Math.round(a), 11), lp(hits ? Math.round(a / hits) : '—', 15),
+          lp(c ? n1(k1((w.dmg || 0) / c)) : '—', 31), lp(c ? n1(k1(all / c)) : '—', 27), lp(c + a ? n1(k1((w.dmg || 0) / (c + a))) + ' / ' + n1(k1(all / (c + a))) : '—', 24), lp(Math.round(w.downV || 0), 17), lp(c + a ? pc(w.downV || 0, c + a) : '—', 30)); }
+      P('   весь урон — в палубы кораблей + в щиты + по аппаратам; «на попадание» — боезапас ÷ (попаданий + взрывов рядом + сбитых ракет); энергия луча — ', n1(eUnit), ' крипты за единицу');
+      P('   сбито на сумму — сбитые ракеты по их боезапасу («Оружие» и энергоблок уровня ракеты) и уничтоженные аппараты по доле ангара (½ цены ангара ÷ аппаратов в нём)');
+      P('');
+    }
+  }
   P('7. ЧЕМ КОНЧИЛИ КОРАБЛИ (все зёрна)');
   const why = {}; for (const r of res) for (const s of r.ships) { const k = s.end + (s.why ? ' — ' + ({ shell: 'кинетика', missile: 'ракета', beam: 'луч', blast: 'взрыв ракеты рядом', wave: 'волна реактора', reactor: 'свой реактор', rock: 'камень', stream: 'поток', impact: 'столкновение' }[s.why] || s.why) : ''); why[k] = (why[k] || 0) + 1; }
   for (const [k, v] of Object.entries(why).sort((a, b) => b[1] - a[1])) P('   ', pad(k, 34), lp(v, 4), lp(pc(v, res.length * res[0].ships.length), 9));
@@ -376,6 +457,19 @@ function writeReport(res, argsLine) {
   P('   взрывов рядом с уроном (неконтактный взрыватель, по кораблям) ', m.nearHits || 0, '; урон ракет в палубы ', Math.round(m.dmg || 0), ', погашено щитами ', Math.round(m.dmgSh || 0));
   P('   «близко для ракеты» — шагов (0,05 с) отказа ', tot('tooClose'), ' ≈ ', n1(tot('tooClose') * 0.05 / Math.max(1, res.length)), ' корабле-секунд за бой');
   P('');
+  // РАКЕТЫ ПО КЛАССАМ (слово пользователя 2026-12-26: «ракеты нужно разбивать на классы в подробной статистике»): ракеты кораблей по уровню пусковой
+  // (наибольший уровень ракетных модулей сборки) и торпеды бомбардировщиков отдельно.
+  P('11а. РАКЕТЫ ПО КЛАССАМ');
+  { const MK = {}; for (const r of res) for (const x of r.ships) { const w = (x.st.w || {}).gun_missile; if (!w) continue;
+      const k = x.craft ? 'торпеды (бомбардировщики, 3 ур.)' : 'ракеты ' + Math.max(1, ...G.designPlaced(G.findDesign(x.d)).filter(p => p.key === 'gun_missile').map(p => p.tier)) + ' ур.';
+      const o = MK[k] = MK[k] || {}; for (const [kk, v] of Object.entries(w)) o[kk] = (o[kk] || 0) + v; }
+    P('   класс                              пущено   попали (+ рядом)   сбиты ПВО   за дальность   цель пропала   урон в палубы   в щиты   по аппаратам   урон на ракету');
+    for (const [k, o] of Object.entries(MK).sort()) { const n = o.shots || 0;
+      P('   ', pad(k, 34), lp(n, 7), lp((o.hits || 0) + ' + ' + (o.nearHits || 0) + ' (' + pc((o.hits || 0) + (o.nearHits || 0), n) + ')', 19), lp((o.shotDown || 0) + ' (' + pc(o.shotDown || 0, n) + ')', 13),
+        lp((o.miss || 0) + ' (' + pc(o.miss || 0, n) + ')', 15), lp(o.lostTarget || 0, 15), lp(Math.round(o.dmg || 0), 16), lp(Math.round(o.dmgSh || 0), 9), lp(Math.round(o.dmgCraft || 0), 15), lp(n1(((o.dmg || 0) + (o.dmgSh || 0) + (o.dmgCraft || 0)) / Math.max(1, n)), 17)); }
+    if (!Object.keys(MK).length) P('   ракет в бою не было');
+  }
+  P('');
   const e = WS.gun_energy || {};
   P('12. ЛУЧИ — ВЕС ИМПУЛЬСА');
   const avgShip = res.flatMap(r => r.ships).reduce((a, s) => a + s.hp0, 0) / Math.max(1, res.flatMap(r => r.ships).length);
@@ -411,8 +505,8 @@ function writeReport(res, argsLine) {
       P('   сторона ', k ? 'Б' : 'А', ': урон аппаратов ', Math.round(crD / res.length), ' за бой — ', pc(crD, all), ' урона стороны; ангары — ', pc(hangCost, hangCost + gunCost), ' цены оружия стороны (',
         Math.round(hangCost / res.length), ' из ', Math.round((hangCost + gunCost) / res.length), ' крипты за бой); потеряно аппаратов ', lost.length, ' из ', cr.length, ' на ', Math.round(lostCost / res.length), ' крипты за бой; боеприпасов аппаратами ', pc(ammo, ammoAll), ' расхода стороны');
       for (const t of [1, 2, 3]) { const c = cr.filter(x => x.craft === t); if (!c.length) continue; const w = {}; for (const x of c) for (const [, v] of Object.entries(x.st.w || {})) for (const [kk, vv] of Object.entries(v)) w[kk] = (w[kk] || 0) + vv;
-        P('     ', pad(CK[t].name, 15), ' в бою ', lp(c.length, 4), ', погибло ', lp(c.filter(x => x.end === 'погиб').length, 4), ', вылетов-возвратов ', lp(c.reduce((a, x) => a + (x.st.sorties || 0), 0), 4), ', урон ', lp(Math.round(c.reduce((a, x) => a + dmgOf(x), 0)), 6),
-          ', убито кораблей ', c.reduce((a, x) => a + (x.st.kills || 0), 0), ', нажатий ', w.shots || 0, ', попаданий ', (w.hits || 0) + (w.nearHits || 0), ', сбито ракет ', c.reduce((a, x) => a + (x.st.missilesShot || 0), 0), ', увернулись от лучей ', c.reduce((a, x) => a + (x.st.evaded || 0), 0)); }
+        P('     ', pad(CK[t].name, 15), ' в бою ', lp(c.length, 4), ', погибло ', lp(c.filter(x => x.end === 'погиб').length, 4), ', вылетов-возвратов ', lp(c.reduce((a, x) => a + (x.st.sorties || 0), 0), 4), ', в палубы кораблей ', lp(Math.round(c.reduce((a, x) => a + (x.st.dmgDecks || 0), 0)), 5), ', в щиты ', lp(Math.round(c.reduce((a, x) => a + (x.st.dmgShield || 0), 0)), 4), ', по аппаратам ', lp(Math.round(c.reduce((a, x) => a + (x.st.dmgToCraft || 0), 0)), 4), ', урон всего ', lp(Math.round(c.reduce((a, x) => a + dmgOf(x), 0)), 6),
+          ', убито кораблей ', c.reduce((a, x) => a + (x.st.killsShip || 0), 0), ', аппаратов ', c.reduce((a, x) => a + (x.st.killsCraft || 0), 0), ', нажатий ', w.shots || 0, ', попаданий ', (w.hits || 0) + (w.nearHits || 0), ', сбито ракет ', c.reduce((a, x) => a + (x.st.missilesShot || 0), 0), ', увернулись от лучей ', c.reduce((a, x) => a + (x.st.evaded || 0), 0)); }
     }
     const aaC = res.reduce((a, r) => a + r.ships.filter(x => !x.craft).reduce((b, x) => b + Object.values(x.st.w || {}).reduce((c2, w) => c2 + (w.craftEvade || 0), 0), 0), 0);
     P('   ПВО по аппаратам: лучи промахнулись (аппарат увернулся) ', aaC, ' раз');
@@ -421,7 +515,7 @@ function writeReport(res, argsLine) {
   P('8. ДОПУЩЕНИЯ, НА КОТОРЫХ СТОИТ БОЙ (числа — battle-sim.js BattleSim.AI / PLACE, ships.js, data.js)');
   P('   ИИ: ', JSON.stringify(S.AI));
   P('   расстановка: ', JSON.stringify(S.PLACE), '; ракета попадает (оценка ИИ) — 0,35; щит подзаряжается избытком выработки, на тяге — только если хватает сверх двигателей');
-  const out = path.join(ROOT, 'docs', 'Замеры', new Date().toLocaleDateString('sv') + '-бой-данные' + (arg('wings') ? '-' + arg('wings') : '') + (arg('name') ? '-' + arg('name') : '') + '.txt');
+  const out = arg('out') ? path.resolve(arg('out')) : path.join(ROOT, 'docs', 'Замеры', new Date().toLocaleDateString('sv') + '-бой-данные' + (arg('wings') ? '-' + arg('wings') : '') + (arg('name') ? '-' + arg('name') : '') + '.txt');
   fs.writeFileSync(out, L.join('\n') + '\n');
   console.log(L.join('\n')); console.log('\nзаписано: ' + path.relative(ROOT, out));
 }
