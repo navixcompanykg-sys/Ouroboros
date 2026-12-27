@@ -1055,7 +1055,7 @@ const SHIP_LIBRARY = [
 ];
 // >>> ОПЫТНЫЕ БОЕВЫЕ (tools/trialships.js --write; не править руками)
 // Слово пользователя 2026-12-27: «расширь библиотеку разными кораблями, потом выявим рабочие, а нерабочие удалим». trial: true — опытные; в библиотеку
-// игрока не дописываются (не preset). Итог боёв — tools/battle-trials.js.
+// игрока (конструктор) дописываются один раз (PRESET_DESIGNS). Итог боёв — tools/battle-trials.js.
 SHIP_LIBRARY.push(
   {"name":"Опыт Охрана Корвет К сим Р1","kind":"military","battle":true,"trial":true,"range":"sys","task":"кинетический штурм: сблизиться и задавить плотностью огня в обход щитов; охрана (ЖО 1 сутки); орудия симметрично, реактор 1 ур.","decks":[[2,3,["life_support","radar","reactor_atomic","engine","gun_kinetic","gun_kinetic"]]]},
   {"name":"Опыт Охрана Корвет К сим Ген1","kind":"military","battle":true,"trial":true,"range":"sys","task":"кинетический штурм: сблизиться и задавить плотностью огня в обход щитов; охрана (ЖО 1 сутки); орудия симметрично, генератор 1 ур.","decks":[[2,3,["life_support","radar","generator","battery","engine","gun_kinetic"]]]},
@@ -1073,7 +1073,7 @@ SHIP_LIBRARY.push(
 // <<< ОПЫТНЫЕ БОЕВЫЕ
 // >>> ТИПОВЫЕ БОЕВЫЕ (tools/battle-types.js --write; не править руками)
 // План «Типовые сборки и расположение модулей»: составы по цели (оружие × скорость × питание × дальность), отобраны боями (2026-12-28: счёт ≥ 1,0).
-// trial: true — в библиотеку игрока не дописываются (не preset). Замер — docs/Замеры/2026-12-27-бой-расположение.txt.
+// в библиотеку игрока (конструктор) дописываются один раз (PRESET_DESIGNS). Замер — docs/Замеры/2026-12-27-бой-расположение.txt.
 SHIP_LIBRARY.push(
   {"name":"Тип Охрана Корвет К Тяж Ген нос","kind":"military","battle":true,"trial":true,"typ":true,"range":"sys","task":"типовая: кинетика (1 ур.), скорость тяж, питание Ген (лучи покрыты генерацией на 100 %), раскладка «нос» — орудия и щиты на палубах, смотрящих вперёд; двигатели, питание и запас — в корме","decks":[[2,3,["life_support","radar","gun_kinetic","gun_kinetic","generator","engine"]]]},
   {"name":"Тип Корвет К Тяж Ген нос","kind":"military","battle":true,"trial":true,"typ":true,"range":"mid","task":"типовая: кинетика (1 ур.), скорость тяж, питание Ген (лучи покрыты генерацией на 100 %), раскладка «нос» — орудия и щиты на палубах, смотрящих вперёд; двигатели, питание и запас — в корме","decks":[[2,3,["life_support","life_support","radar","gun_kinetic","generator","engine"]]]},
@@ -1311,11 +1311,14 @@ function loadDesigns() {
       // Готовые сборки по назначению (2026-12-13) дописываются ОДИН РАЗ: удалённую игроком не возвращаем (список
       // предложенных — ouro.v3.ships.seeded). Имя занято своим кораблём игрока — не трогаем его.
       let seeded = []; try { seeded = JSON.parse(localStorage.getItem(SHIPS_KEY + '.seeded')) || []; } catch (_) { /* нет */ }
+      let added = 0;
       for (const nm of PRESET_DESIGNS()) if (!seeded.includes(nm)) {
-        if (!s.some(d => d.name === nm)) s.push(JSON.parse(JSON.stringify(SHIP_LIBRARY.find(d => d.name === nm))));
+        if (!s.some(d => d.name === nm)) { s.push(JSON.parse(JSON.stringify(SHIP_LIBRARY.find(d => d.name === nm)))); added++; }
         seeded.push(nm);
       }
-      try { localStorage.setItem(SHIPS_KEY + '.seeded', JSON.stringify(seeded)); } catch (_) { /* приватный режим */ }
+      // дописанное — сразу в сохранённый список (2026-12-28): прежде помечалось «предложено», но список не записывался, пока игрок что-нибудь не изменит
+      // в конструкторе, — со следующей загрузкой дописанные сборки пропадали насовсем (пометка не давала дописать их снова)
+      try { if (added) localStorage.setItem(SHIPS_KEY, JSON.stringify(s)); localStorage.setItem(SHIPS_KEY + '.seeded', JSON.stringify(seeded)); } catch (_) { /* приватный режим */ }
       // ОБНОВЛЁННЫЕ ЗАВОДСКИЕ СБОРКИ: копия игрока, совпадающая с ПРЕЖНЕЙ заводской раскладкой до модуля (игрок её не правил), заменяется
       // новой; изменённую игроком — не трогаем (его ввод — источник истины).
       for (const d of s) { const up = PRESET_UPDATES.find(u => u.name === d.name), L = up && SHIP_LIBRARY.find(x => x.name === d.name);
@@ -1353,7 +1356,9 @@ const ROLE_DESIGN = { guard: 'Клипер Охраны', defense: 'Эсмине
 const ROLE_DESIGNS = Object.values(ROLE_DESIGN);
 // Типы кораблей по назначению (группы библиотеки конструктора, решение пользователя 2026-12-13).
 const SHIP_KINDS = [['transport', 'Транспортные'], ['mining', 'Добывающие'], ['military', 'Военные'], ['colonial', 'Колониальные (колонисты и армии)']];
-const PRESET_DESIGNS = () => SHIP_LIBRARY.filter(d => d.preset).map(d => d.name);
+// В КОНСТРУКТОР — ВСЕ СБОРКИ (слово пользователя 2026-12-28: «добавляй все сборки в конструктор»): готовые (preset), типовые и лучевые лучшие (typ / beam,
+// tools/battle-types.js), дальние (far, tools/far-ships.js) и оставшиеся опытные («Опыт …») дописываются в библиотеку игрока один раз (ouro.v3.ships.seeded).
+const PRESET_DESIGNS = () => SHIP_LIBRARY.filter(d => d.preset || d.typ || d.beam || d.far || /^Опыт /.test(d.name)).map(d => d.name);
 const ROLE_NAME = { guard: 'охрана', defense: 'оборона', explorer: 'дальний полёт', miner: 'добыча и логистика',
   colonial: 'колониальный', sys: 'снабжение системы', hauler: 'грузовой', rescue: 'спасение' };
 // грузовые — по имени: в сохранённых библиотеках у этих сборок роли нет, и корабль без роли не получал ни одного рейса (2026-12-25)

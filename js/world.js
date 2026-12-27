@@ -117,7 +117,9 @@ const World = (() => {
   // PLAYER_START_DESIGN, без своей колонии. Признак state.trader — у старых сохранений его нет, у них всё по-прежнему
   // (стартовая колония игрока, Ship.ensureStartColony).
   const PLAYER_START_CRYPTO = 1000;
-  const WARM_MS = 86400000;   // сутки
+  // СКОЛЬКО МИР ЖИВЁТ ДО ИГРОКА — выбор при «Новом мире» (слово пользователя 2026-12-28: «при нажатии новой игры позволь выбрать число дней с момента
+  // старта (сколько отматывать вперёд)»): menu.html передаёт ?days=N (0…60), по умолчанию — сутки.
+  const WARM_DAYS = qs.has('days') ? Math.max(0, Math.min(60, +qs.get('days') || 0)) : 1, WARM_MS = WARM_DAYS * 86400000;
   function initFleet() {
     const fresh = !(state.star >= 0) && !state.ship;
     if (!(state.star >= 0)) state.star = startStarId();
@@ -130,7 +132,7 @@ const World = (() => {
       // МИР ЖИВЁТ ДО ИГРОКА (слово пользователя 2026-12-18: «старт игрока делай спустя сутки со старта мира перемоткой, чтоб
       // мир был уже более-менее оживлённым»): колонии NPC и торговцы рождаются WARM_MS назад, пульс (heartbeat.js) прокручивает
       // их до «сейчас» по тактам; state.warm.t — докуда дошли (перезагрузка продолжает с него), null — готово.
-      state.warm = { t: Date.now() - WARM_MS };
+      state.warm = WARM_MS > 0 ? { t: Date.now() - WARM_MS } : null;
     }
     state.fleet = [{
       id: 1, design: state.design || (state.trader ? PLAYER_START_DESIGN : typeof START_DESIGN === 'string' ? START_DESIGN : null),
