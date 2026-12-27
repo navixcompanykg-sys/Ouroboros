@@ -10,7 +10,9 @@
   const cam = createViewport(cvs, {
     onTap: (x, y, e) => { if (!(v3 && turning(e))) handleTap(x, y); },
     onHover: (x, y) => hoverPlanet(x, y),
-    onPanStart: e => { if (!(v3 && turning(e))) setFollow(false); },
+    // в бою (ручной режим или стычка) перетаскивание не отцепляет камеру от корабля — поворачивает её вокруг него (жалоба пользователя 2026-12-27: «в какой-то
+    // момент исчезает привязка камеры к кораблю, и корабль улетает отдельно» — щелчок по цели со сдвигом мыши срабатывал как сдвиг карты)
+    onPanStart: e => { if (!(v3 && turning(e)) && !combatOn()) setFollow(false); },
     onDrag: (dx, dy, e) => v3 && drag3(dx, dy, e),
     onTwist: da => { if (v3) { view3.off -= da; saveView3(); } },
     zoomCenter: () => v3,
@@ -34,7 +36,7 @@
   // на Mac Ctrl + щелчок и есть правая кнопка, а с Ctrl + W в ручном полёте браузер закрывает вкладку.
   const turning = e => !!e && (e.ctrlKey || e.button === 2 || (e.buttons & 2) !== 0);
   function drag3(dx, dy, e) {
-    if (turning(e)) {
+    if (turning(e) || combatOn()) {
       view3.off -= dx * 0.006; view3.pitch = Math.max(VIEW3.min, Math.min(VIEW3.max, view3.pitch + dy * 0.005)); saveView3();
     } else {                                          // обзор: мир едет за курсором
       const y = view3.base + view3.off, k = dy / Math.max(0.25, Math.sin(view3.pitch));
@@ -58,9 +60,9 @@
   const trip3 = () => { const s = ship; return !['flying', 'coast', 'warpout'].includes(s.state) ? null : s.eco || s.warp || (s.target && s.target.follow) || s.target || s.planet || s.state; };
   function course3() {
     const s = ship, st = s.state;
-    // Бой (слово пользователя 2026-12-22: «в режиме боя камера повёрнута туда, куда у корабля больше ускорения»): по сумме тяги газа, бокового
-    // хода и тормоза (manAcc, manualStep); тяги нет — камера стоит, как стояла.
-    if (st === 'manual') return manAcc;
+    // КАМЕРА — ПО НОСУ КОРАБЛЯ (слово пользователя 2026-12-27: «привязку камеры делай по носу корабля; если игрок крутит камеру вручную, возврат камеры по носу
+    // корабля делай только по нажатию пробела»): в полёте и в бою курс камеры — нос (heading); поворот игрока (view3.off) держится до Пробела (camBack).
+    if (['manual', 'flying', 'coast', 'adrift', 'warpout', 'mstop'].includes(st)) return s.heading ?? null;
     if (!['flying', 'coast', 'adrift', 'warpout', 'mstop'].includes(st)) return null;
     const G = st === 'flying' ? (s.planet ? planetPos(s.planet, simT) : s.target) : null;
     if (!G) return Math.hypot(s.vx, s.vy) > 1 ? Math.atan2(s.vy, s.vx) : null;
@@ -85,7 +87,7 @@
     // За кораблём камера держится жёстко (на скорости света отставание — тысячи единиц); при возврате к нему сдвиг гаснет плавно.
     // НОВЫЙ РЕЙС — СНОВА ПО КУРСУ (слово пользователя 2026-12-23: «камера смотрит не по курсу»): поворот игрока, сделанный раньше, переходит в курс камеры
     // без рывка, и она доворачивается сама. В пути повернуть можно — поворот держится до следующего приказа.
-    const trip = trip3(); if (trip && trip !== view3.trip) { view3.base += view3.off; view3.off = 0; } view3.trip = trip;
+    view3.trip = trip3();   // поворот игрока на новом рейсе не сбрасывается — только Пробелом (camBack)
     if (cam.follow) {
       if (!view3.was) { view3.dx = cam.x - ship.x; view3.dy = cam.y - ship.y; }
       const k = Math.exp(-5 * dt); view3.dx *= k; view3.dy *= k; cam.x = ship.x + view3.dx; cam.y = ship.y + view3.dy;
@@ -97,6 +99,8 @@
     }
     view3.was = cam.follow;
   }
+  // ПРОБЕЛ — КАМЕРА ЗА НОС: снять поворот игрока, слежение за кораблём включить
+  function camBack() { view3.off = 0; if (!cam.follow) setFollow(true); }
   const placeCam3 = () => S3.setView(cam.x, cam.y, shipH(), view3.base + view3.off, view3.pitch, cam.zoom);
   const shipH = () => shipPose().h;
   // Севший на планету, луну, астероид или пристыкованный к станции корабль на карте не рисуется (слово пользователя 2026-12-22). В секторе поля — виден.
@@ -664,6 +668,7 @@
       used = Math.min(used, v0); // тормоз — до остановки
       s.vx += hx * used; s.vy += hy * used;
     } else used = 0;
+    used += turnUsed;
     if (used > 0) { useFuel(used * s.accel / accelAt(s.accel, v0)); s.thrust = true; }
     if (s.state === 'flying' && s.cruise != null) s.cruise = Math.max(1, routeSpeeds(s).v); // маршрут — с новой скоростью
   }
@@ -705,9 +710,11 @@
   // гасит ускорения во все стороны, останавливая движение»). Состояние 'manual': тяга та же (accelAt), топливо — по времени тяги, как у
   // manualThrust, притяжение звезды — propagate, как в дрейфе. Тормоз S — против скорости до остановки, без разворота (маневровые).
   // Выход — состояние 'mstop': полная тяга против скорости до остановки, потом стоп ('idle').
-  const MAN_SIDE = 0.5;   // ДОПУЩЕНИЕ: боковая тяга (A/D) — половина главной
+  // ПОВОРОТ КУРСА НА ГАЗУ (слово пользователя 2026-12-27: «A и D должны давать поворот влево и вправо» → «поворот курса на газу»): A/D поворачивают нос, и
+  // скорость заворачивает вслед за ним (полёт дугой); Q/E — разворот носа на месте, курс прежний. Поворот курса берёт поперечный разгон двигателя (не больше
+  // полного разгона корабля: на большой скорости курс заворачивает медленнее носа) и тратит топливо, как тяга. Боковой тяги больше нет.
   const manKeys = {}; let manAcc = null;             // manAcc — куда сейчас тянут двигатели в ручном режиме, рад (null — тяги нет)
-  const manText = () => { const K = Keys.of; return `Ручное управление · ${K('turnL')}/${K('turnR')} поворот, ${K('gas')} газ, ${K('brake')} тормоз, ${K('left')}/${K('right')} вбок · ${K('mode')} — выход`; };
+  const manText = () => { const K = Keys.of; return `Ручное управление · ${K('left')}/${K('right')} поворот курса, ${K('turnL')}/${K('turnR')} разворот носа на месте, ${K('gas')} газ, ${K('brake')} тормоз · ${K('mode')} — выход`; };
   // МАСШТАБ БОЕВОГО РЕЖИМА (слово пользователя 2026-12-27: «во время боя камеру нужно приближать к кораблю при переходе в боевой режим, чтоб объекты были видимы
   // в поле зрения (снаряды, лучи, истребители); нужно определиться, на каком масштабе они прорисовываются, а на каком нет, чтоб понять пределы масштаба
   // боевого режима»). Рисуются они при любом масштабе (наименьший размер на экране: корабль 24 px, аппарат 5, снаряд 9, импульс луча 14); в настоящем размере
@@ -738,7 +745,7 @@
     setThrottle(0); s.depart = null;
     s.eco = null; s.pending = null; s.cruise = null; s.capturing = false; s.planet = null; s.target = null; s.jumpIn = false;
     s.state = 'manual'; manAcc = null;
-    view3.base += view3.off; view3.off = 0;          // поворот игрока — в курс камеры: без рывка, а дальше она смотрит точно по ускорению
+    // поворот камеры игроком при входе в бой не сбрасывается — только Пробелом (camBack)
     if (s.heading == null) s.heading = Math.hypot(s.vx, s.vy) > 1e-3 ? Math.atan2(s.vy, s.vx) : -Math.PI / 2;
     pt = null; renderPt(); setFollow(true); combatView();   // боевой режим — камера к кораблю, на дальность своих орудий
     say(manText()); renderCard(true);
@@ -747,14 +754,18 @@
   function manualStep(s, dt) {
     if (s.edgeAP) return;                                // край системы под запретом выхода — ведёт автопилот (edgeStep)
     const k = manKeys, can = s.fuel > 0 && s.accel > 0 && !Ship.sosOf(World.active()) && !World.active().dead;
-    turnHold(s, (k.turnR ? 1 : 0) - (k.turnL ? 1 : 0), dt, s.turnW ?? TURN_RATE, s.turnSpin ?? 0);   // против часовой — Q (ось y экрана вниз); инерция от массы
+    const steer = (k.right ? 1 : 0) - (k.left ? 1 : 0), h0 = s.heading;
+    turnHold(s, Math.max(-1, Math.min(1, (k.turnR ? 1 : 0) - (k.turnL ? 1 : 0) + steer)), dt, s.turnW ?? TURN_RATE, s.turnSpin ?? 0);   // против часовой — Q/A (ось y экрана вниз); инерция от массы
     const v0 = Math.hypot(s.vx, s.vy), a = can ? accelAt(s.accel, v0) * dt : 0;
+    let turnUsed = 0;
+    if (steer && v0 > 1e-6 && a > 0) {                // курс — вместе с носом (слово пользователя 2026-12-27: «A и D не заворачивают корабль»), топливо — по поперечной Δv
+      const dh = Math.atan2(Math.sin(s.heading - h0), Math.cos(s.heading - h0)), d = dh, c = Math.cos(d), sn = Math.sin(d);
+      const vx = s.vx * c - s.vy * sn, vy = s.vx * sn + s.vy * c; s.vx = vx; s.vy = vy; turnUsed = Math.abs(d) * v0;
+    }
     const hx = Math.cos(s.heading), hy = Math.sin(s.heading);
     let ax = 0, ay = 0, used = 0;
     if (a > 0) {
       if (k.gas) { ax += hx * a; ay += hy * a; used += a; }
-      if (k.left) { ax += hy * a * MAN_SIDE; ay -= hx * a * MAN_SIDE; used += a * MAN_SIDE; }   // влево от носа
-      if (k.right) { ax -= hy * a * MAN_SIDE; ay += hx * a * MAN_SIDE; used += a * MAN_SIDE; }   // вправо от носа
       if (k.brake && v0 > 1e-6) { const b = Math.min(a, v0); ax -= s.vx / v0 * b; ay -= s.vy / v0 * b; used += b; }
     }
     manAcc = Math.hypot(ax, ay) > 1e-9 ? Math.atan2(ay, ax) : null;
@@ -809,9 +820,21 @@
   function gunPrefs() {
     if (gunSet && gunSet.k === gunSetKey()) return gunSet;
     let v = null; try { v = JSON.parse(localStorage.getItem(gunSetKey()) || 'null'); } catch (_) { v = null; }
-    return (gunSet = { k: gunSetKey(), off: (v && v.off) || {}, auto: (v && v.auto) || {}, prio: (v && v.prio) || {} });
+    return (gunSet = { k: gunSetKey(), off: (v && v.off) || {}, auto: (v && v.auto) || {}, prio: (v && v.prio) || {}, mode: (v && v.mode) || {} });
   }
-  function gunPrefsSave() { const p = gunPrefs(); try { localStorage.setItem(p.k, JSON.stringify({ off: p.off, auto: p.auto, prio: p.prio })); } catch (_) { /* приватный режим */ } }
+  function gunPrefsSave() { const p = gunPrefs(); try { localStorage.setItem(p.k, JSON.stringify({ off: p.off, auto: p.auto, prio: p.prio, mode: p.mode })); } catch (_) { /* приватный режим */ } }
+  // РЕЖИМ ОРУДИЯ (слова пользователя 2026-12-27 — см. extTarget в battle-sim.js): по умолчанию auto; щелчок по орудию — auto → manual → aa → off → auto.
+  // Прежнее «выкл» (off) читается как режим off.
+  const GUN_MODES = ['auto', 'manual', 'aa', 'off'], GUN_MODE_NAME = { auto: 'А', manual: 'Р', aa: 'ПВО', off: 'выкл' }, GUN_MODE_TIP = { auto: 'автоогонь', manual: 'ручной огонь (левая кнопка мыши)', aa: 'ПВО: ракеты и аппараты', off: 'выключено' };
+  const gunMode = (g, P = gunPrefs()) => P.mode[g.id] || (P.off[g.id] ? 'off' : 'auto');
+  function gunModeNext(id) { const P = gunPrefs(), g = shipGuns().find(x => x.id === id); if (!g) return; const m = GUN_MODES[(GUN_MODES.indexOf(gunMode(g, P)) + 1) % GUN_MODES.length];
+    P.mode[id] = m; delete P.off[id]; gunPrefsSave(); }
+  // ОТМЕЧЕННЫЕ ЦЕЛИ (правая кнопка мыши в боевом режиме): по ним автоматические орудия бьют первыми, по порядку отметки
+  let prioList = [];
+  function prioToggle(T) { if (!T || T.key === 'pt') { prioList = []; pick = null; return; } const i = prioList.findIndex(x => x.key === T.key);
+    if (i >= 0) prioList.splice(i, 1); else prioList.push(T); pick = prioList[0] || null; }
+  // корабль ядра боя по цели игры: корабль комнаты (rm) — по номеру ядра, корабль NPC в стычке (sh) — по номеру NPC
+  const simIdOf = T => !fight || !T ? null : T.key.slice(0, 2) === 'rm' ? +T.key.slice(2) : T.key.slice(0, 2) === 'sh' ? ((fightShip(+T.key.slice(2)) || {}).id ?? null) : null;
   const inSector = (g, x, y) => g.full || Math.abs((d => Math.atan2(Math.sin(d), Math.cos(d)))(Math.atan2(y - ship.y, x - ship.x) - (ship.heading || 0) - g.dir)) <= g.half;
   // opts.only(g) — какими орудиями (автоогонь — одним), opts.quiet — без сообщения.
   // Скорость цели — для упреждения (leadPoint, data.js): корабль NPC — по его пути (npcTrack), камень поля — по обращению пояса, планета и
@@ -933,6 +956,8 @@
     const a = World.active(), { B, me } = fight;
     if (!a || a.dead) { if (fight.room) { roomCheck(); return; } fightEnd('корабль игрока погиб'); return; }
     Object.assign(me, { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, thrust: !!ship.thrust, h: shipH() });
+    { const P = gunPrefs(); me.gunMode = {}; for (const g of me.guns) me.gunMode[g.id] = gunMode(g, P);   // режимы орудий и отмеченные цели — ядру (extTarget)
+      me.prio = prioList.map(simIdOf).filter(x => x != null); if (me.prio.length) me.target = me.prio[0]; }
     const hit0 = me.hitT;
     fight.acc += Math.min(dt, 1); let n = 0;
     while (fight.acc >= FIGHT_DT && n < 40) { keepPrev(B); BattleSim.step(B, FIGHT_DT); fight.acc -= FIGHT_DT; n++; me.x += me.vx * FIGHT_DT; me.y += me.vy * FIGHT_DT; }
@@ -1093,12 +1118,29 @@
   }
   function roomSetup() {
     const tbl = typeof partsTable === 'function' ? partsTable() : null; if (!tbl) { setTimeout(roomSetup, 200); return; }   // таблица компонентов грузится с сервера
-    const S = roomSides(), lib = roomLib(), grp = [['Боевые', lib.filter(d => armed(d) && !/^Опыт /.test(d.name))], ['Опытные', lib.filter(d => /^Опыт /.test(d.name))], ['Прочие', lib.filter(d => !armed(d))]];
-    const opts = sel => grp.map(([g, L]) => L.length ? '<optgroup label="' + g + '">' + L.map(d => '<option' + (d.name === sel ? ' selected' : '') + '>' + d.name + '</option>').join('') + '</optgroup>' : '').join('');
-    const col = (k, side) => S[k].map((n, i) => `<div class="rs-row${k === 'a' && !i ? ' me' : ''}" data-k="${k}" data-i="${i}"><span>${k === 'a' && !i ? 'вы' : (Math.floor(i / 3) + 1) + '.' + (i % 3 + 1)}</span><select>${opts(n)}</select></div>`).join('');
+    // ТИП И КЛАСС НА СТОРОНЕ (слово пользователя 2026-12-28: «сделай там в настройках возможность выбора типа кораблей на стороне и размера (класса)»): у каждой
+    // стороны — фильтр «тип» (по оружию: каких орудий ≥ 60 % слотов, ангар — носители, иначе смешанные) и «класс» (по числу палуб, shipClass); списки мест стороны
+    // показывают только подходящие сборки, «Заполнить» ставит их по звеньям (звено — 3 одной сборки). Фильтры помнятся (ouro.v3.room.filt).
+    const S = roomSides(), lib = roomLib();
+    const KIND_OF = { gun_kinetic: 'кинетика', gun_energy: 'лучи', gun_missile: 'ракеты', hangar: 'носители' };
+    const kindOf = d => { const c = {}; for (const q of designPlaced(d)) if (KIND_OF[q.key]) c[q.key] = (c[q.key] || 0) + q.size; const t = Object.values(c).reduce((x, y) => x + y, 0);
+      if (!t) return 'без оружия'; if (c.hangar) return 'носители'; const [k, v] = Object.entries(c).sort((x, y) => y[1] - x[1])[0]; return v / t >= 0.6 ? KIND_OF[k] : 'смешанные'; };
+    const clsOf = d => shipClass(d.decks.length).name.split(' ')[0];
+    const KINDS = ['кинетика', 'лучи', 'ракеты', 'смешанные', 'носители'], CLASSES = [...new Set(lib.filter(armed).map(clsOf))].sort((x, y) => SHIP_CLASSES.findIndex(c => c.name.startsWith(x)) - SHIP_CLASSES.findIndex(c => c.name.startsWith(y)));
+    const FILT_KEY = 'ouro.v3.room.filt'; let filt = { a: { kind: '', cls: '' }, b: { kind: '', cls: '' } }; try { Object.assign(filt, JSON.parse(localStorage.getItem(FILT_KEY) || '{}')); } catch (_) { /* по умолчанию — все */ }
+    const fits = (d, k) => (!filt[k].kind || kindOf(d) === filt[k].kind) && (!filt[k].cls || clsOf(d) === filt[k].cls);
+    // группы: проверенные боями (лучевые лучшие, отобранные типовые) — первыми; «Боевые» — только боевые сборки библиотеки (battle: true); гражданские с орудием
+    // (клиперы, баржи) — в «Прочих» и в «Заполнить» не идут (слово пользователя 2026-12-28: «почему типовые сборки в кинетике вместо боевых сборок протестированных»)
+    const tested = d => d.beam || d.typ || /^Опыт /.test(d.name);
+    const grp = L => [['Лучевые лучшие', L.filter(d => d.beam)], ['Типовые', L.filter(d => d.typ && !d.beam)], ['Боевые', L.filter(d => d.battle && !tested(d))],
+      ['Опытные', L.filter(d => /^Опыт /.test(d.name))], ['Прочие', L.filter(d => !d.battle && !tested(d))]];
+    const opts = (sel, k) => grp(lib.filter(d => d.name === sel || fits(d, k))).map(([g, L]) => L.length ? '<optgroup label="' + g + '">' + L.map(d => '<option' + (d.name === sel ? ' selected' : '') + '>' + d.name + '</option>').join('') + '</optgroup>' : '').join('');
+    const col = (k, side) => S[k].map((n, i) => `<div class="rs-row${k === 'a' && !i ? ' me' : ''}" data-k="${k}" data-i="${i}"><span>${k === 'a' && !i ? 'вы' : (Math.floor(i / 3) + 1) + '.' + (i % 3 + 1)}</span><select>${opts(n, k)}</select></div>`).join('');
+    const fbar = k => `<div class="rs-filt" data-k="${k}"><select class="rs-kind" title="Тип кораблей стороны"><option value="">все типы</option>${KINDS.map(x => '<option' + (filt[k].kind === x ? ' selected' : '') + '>' + x + '</option>').join('')}</select>` +
+      `<select class="rs-cls" title="Класс (размер) кораблей стороны"><option value="">все классы</option>${CLASSES.map(x => '<option' + (filt[k].cls === x ? ' selected' : '') + '>' + x + '</option>').join('')}</select><button class="rs-fill" title="Поставить подходящие сборки по звеньям">Заполнить</button></div>`;
     let box = $('room-setup'); if (!box) { box = document.createElement('div'); box.id = 'room-setup'; box.className = 'glass'; document.body.appendChild(box); }
     box.innerHTML = `<div class="rs-head"><b>Боевая комната · ${sys.gstar.name}</b> · выберите корабли сторон (звенья по 3), щелчок по строке — модули и характеристики</div>` +
-      `<div class="rs-cols"><div class="rs-col"><div class="rs-h A">Сторона А</div>${col('a')}</div><div id="rs-info" class="rs-info"></div><div class="rs-col"><div class="rs-h B">Сторона Б</div>${col('b')}</div></div>` +
+      `<div class="rs-cols"><div class="rs-col"><div class="rs-h A">Сторона А</div>${fbar('a')}<div class="rs-list" data-k="a">${col('a')}</div></div><div id="rs-info" class="rs-info"></div><div class="rs-col"><div class="rs-h B">Сторона Б</div>${fbar('b')}<div class="rs-list" data-k="b">${col('b')}</div></div></div>` +
       `<div class="rs-foot"><select id="rs-preset"><option value="">Состав…</option>${Object.entries(ROOM_FLEETS).map(([k, f]) => '<option value="' + k + '">' + f.name + '</option>').join('')}</select> <button id="rs-mirror">Б = А</button> <button id="rs-go" class="primary">В бой</button> <a class="btn" href="menu.html">Выйти</a></div>`;
     box.hidden = false;
     const read = () => { const o = { a: [], b: [] }; for (const r of box.querySelectorAll('.rs-row')) o[r.dataset.k][+r.dataset.i] = r.querySelector('select').value; return o; };
@@ -1106,6 +1148,13 @@
     const show = r => { for (const x of box.querySelectorAll('.rs-row.on')) x.classList.remove('on'); r.classList.add('on'); $('rs-info').innerHTML = roomInfo(r.querySelector('select').value); };
     for (const r of box.querySelectorAll('.rs-row')) { r.addEventListener('click', () => show(r)); r.querySelector('select').addEventListener('change', () => { keep(); show(r); }); }
     show(box.querySelector('.rs-row'));
+    const bindRows = el => { for (const r of el.querySelectorAll('.rs-row')) { r.addEventListener('click', () => show(r)); r.querySelector('select').addEventListener('change', () => { keep(); show(r); }); } };
+    const relist = k => { const o = read(); S[k] = o[k]; const el = box.querySelector('.rs-list[data-k="' + k + '"]'); el.innerHTML = col(k); bindRows(el); };
+    for (const fb of box.querySelectorAll('.rs-filt')) { const k = fb.dataset.k;
+      const upd = () => { filt[k] = { kind: fb.querySelector('.rs-kind').value, cls: fb.querySelector('.rs-cls').value }; try { localStorage.setItem(FILT_KEY, JSON.stringify(filt)); } catch (_) { /* не запомнится */ } relist(k); };
+      fb.querySelector('.rs-kind').onchange = upd; fb.querySelector('.rs-cls').onchange = upd;
+      fb.querySelector('.rs-fill').onclick = () => { const L = grp(lib.filter(d => armed(d) && fits(d, k))).filter(([g]) => g !== 'Прочие').flatMap(([, x]) => x);   // лучевые лучшие, типовые, боевые, опытные; гражданские — нет if (!L.length) { hzFeed('Нет сборок: ' + (filt[k].kind || 'все типы') + ' · ' + (filt[k].cls || 'все классы'), true); return; }
+        S[k] = Array.from({ length: ROOM_N }, (_, i) => L[Math.floor(i / 3) % L.length].name); const el = box.querySelector('.rs-list[data-k="' + k + '"]'); el.innerHTML = col(k); bindRows(el); keep(); show(el.querySelector('.rs-row')); }; }
     $('rs-preset').onchange = e => { const f = ROOM_FLEETS[e.target.value]; if (!f) return; const L = f.w().flat(); for (const r of box.querySelectorAll('.rs-row')) r.querySelector('select').value = L[+r.dataset.i % L.length]; keep(); show(box.querySelector('.rs-row')); };
     $('rs-mirror').onclick = () => { const o = read(); for (const r of box.querySelectorAll('.rs-row[data-k="b"]')) r.querySelector('select').value = o.a[+r.dataset.i]; keep(); };
     $('rs-go').onclick = () => { keep(); box.hidden = true; const o = read(), w = a => [0, 1, 2, 3].map(j => a.slice(j * 3, j * 3 + 3)); roomStart(w(o.a), w(o.b)); };
@@ -1124,11 +1173,28 @@
     Object.assign(ship, { x: me.x, y: me.y, vx: 0, vy: 0, heading: me.heading });
     fight = { B, me, byNpc: new Map(), views: [], acc: 0, farT: 0, owner: null, room: true };
     ROOM.B = B; selected = null; pick = null; renderCard(true); roomUi();   // карточка стартовой планеты в комнате не нужна
-    hzFeed('Боевая комната: ' + sys.gstar.name + ' · вы — «' + me.design + '» (сторона А) · R — ручное управление, щелчок — цель, Пробел — огонь', true);
+    hzFeed('Боевая комната: ' + sys.gstar.name + ' · вы — «' + me.design + '» (сторона А) · орудия в автоогне, левая кнопка — ручные орудия, правая — отметить цель, Пробел — камера за нос', true);
+  }
+  // ПЕРЕСАДКА (слово пользователя 2026-12-27: «когда корабль погиб в боевой комнате, нет переключения на другой»): погиб корабль игрока — управление переходит
+  // к живому кораблю своей стороны (сначала своего звена, затем любому): он становится внешним (ext), его сборка, урон палуб, щиты и боезапас — кораблю
+  // игрока (песочница, в памяти), камера и ручное управление — на нём.
+  function roomSwitch() {
+    const { B, me } = fight, L = B.ships.filter(x => x.side === me.side && !x.craft && !x.ext && BattleSim.alive(x)), n = L.find(x => x.wing === me.wing) || L[0];
+    if (!n) return false;
+    me.ext = false; n.ext = true; n.key = 'me'; n.fireReq = null; fight.me = n;
+    const a = World.active(), tbl = partsTable();
+    Object.assign(a, { design: n.design, cargo: Object.assign({}, n.ammo), dead: false, deckDmg: {}, shieldQ: {} });
+    for (const d of n.decks) if (d.dmg > 0) a.deckDmg[d.key] = d.dmg; a.deckDead = n.decks.filter(d => d.dead).map(d => d.key); if (!a.deckDead.length) delete a.deckDead;
+    for (const h of n.shields) a.shieldQ[h.id] = h.charge;
+    try { a.food = Ship.lifeCap(tbl, Ship.stats(tbl, a)); } catch (_) { /* ЖО — как было */ }
+    Object.assign(ship, shipFromDesign(), { x: n.x, y: n.y, vx: n.vx, vy: n.vy, heading: n.heading, state: 'manual' });
+    view3.base = n.heading; view3.off = 0; setFollow(true); combatView();
+    hzFeed('Ваш корабль уничтожен — управление на «' + n.design + '»', true);
+    return true;
   }
   function roomCheck() {
     const { B, me } = fight;
-    if (!ROOM.meDead && !BattleSim.alive(me)) { ROOM.meDead = true; hzFeed('Ваш корабль уничтожен — бой идёт дальше', true); }
+    if (!ROOM.meDead && !BattleSim.alive(me) && !roomSwitch()) { ROOM.meDead = true; hzFeed('Ваш корабль уничтожен, своих кораблей не осталось — бой идёт дальше', true); }
     if (!ROOM.over && (B.over || B.t >= ROOM_LIMIT)) { ROOM.over = true; roomResults(); }
   }
   const roomShipAt = (sx, sy) => { let best = null, bd = 14; for (const n of roomDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < bd) { bd = d; best = n.s; } } return best; };
@@ -1241,11 +1307,11 @@
   }
   // Автоогонь: в бою — каждое орудие с «авто», как только готово, по цели своего приоритета.
   function autoFire() {
-    if (ship.state !== 'manual') return;
+    if (ship.state !== 'manual' || fight) return;   // в бою режимы орудий ведёт ядро (extTarget)
     const P = gunPrefs();
     for (const g of shipGuns()) {
-      if (!P.auto[g.id] || P.off[g.id] || gunReadyK(g) < 1) continue;
-      const T = autoTarget(g, P.prio[g.id] || 'pick'); if (!T) continue;
+      if (gunMode(g, P) !== 'auto' || gunReadyK(g) < 1) continue;
+      const T = prioList.find(x => { const w = x.at(); return w && Math.hypot(w.x - ship.x, w.y - ship.y) <= g.range && inSector(g, w.x, w.y); }); if (!T) continue;   // вне боя — только отмеченные цели (иначе автоогонь сам нападал бы на нейтральных)
       fireAt(T, { only: x => x.id === g.id, quiet: true });
     }
   }
@@ -1260,10 +1326,10 @@
     const G = shipGuns(), P = gunPrefs(), C = World.active().cargo || {};
     const ammo = [1, 2, 3].map(t => C['weapon' + t] || 0).reduce((a, b) => a + b, 0);
     box.innerHTML = !G.length ? '<span class="gg-none">орудий нет</span>' : G.map(g => {
-      const k = gunReadyK(g), off = !!P.off[g.id], col = gunColor(g.tier).body;
-      const st = off ? 'выкл' : k >= 1 ? 'готово' : 'перезарядка ' + (gunCycle(g.key) * (1 - k)).toFixed(1).replace('.', ',') + ' с';
-      return `<span class="gg${off ? ' off' : ''}"><button data-gun="${g.id}" title="Левый щелчок — включить / выключить; правый — меню орудия" style="border-color:${col}">` +
-        `<b style="color:${col}">${GUN_SHORT[g.key] || g.key} ${g.tier}</b> <i>${st}</i>${P.auto[g.id] ? ' <em>А</em>' : ''}</button></span>`;
+      const k = gunReadyK(g), m = gunMode(g, P), off = m === 'off', col = gunColor(g.tier).body;
+      const st = off ? '' : k >= 1 ? 'готово' : 'перезарядка ' + (gunCycle(g.key) * (1 - k)).toFixed(1).replace('.', ',') + ' с';
+      return `<span class="gg m-${m}${off ? ' off' : ''}"><button data-gun="${g.id}" title="Режим: ${GUN_MODE_TIP[m]}. Левый щелчок — следующий режим (авто → ручной → ПВО → выкл); правый — меню орудия" style="border-color:${col}">` +
+        `<em class="gm-${m}">${GUN_MODE_NAME[m]}</em> <b style="color:${col}">${GUN_SHORT[g.key] || g.key} ${g.tier}</b> <i>${st}</i></button></span>`;
     }).join('') + `<span class="gg-ammo" title="«Оружие» в трюме (все уровни)">боеприпас ${ammo}</span>`;
   }
   // Меню орудия: характеристики — из data.js (gunDamage, GUN_ANIM, gunRange, gunSpeed, PART_ENERGY_VALUE, GUN_AMMO/GUN_CELL).
@@ -1284,8 +1350,7 @@
     ];
     box.innerHTML = `<div class="gm-h"><b style="color:${gunColor(g.tier).body}">${SHIP_PART[g.key].name} ${g.tier} ур.</b><button data-gm="close">✕</button></div>` +
       '<div class="kv">' + rows.map(r => `<span>${r[0]}</span><b>${r[1]}</b>`).join('') + '</div>' +
-      `<div class="gm-row"><button data-gm="off">${P.off[g.id] ? 'Включить' : 'Выключить'}</button><button data-gm="auto" class="${P.auto[g.id] ? 'on' : ''}">Автоогонь: ${P.auto[g.id] ? 'вкл' : 'выкл'}</button></div>` +
-      '<div class="gm-row"><span>Приоритет целей</span><select data-gm="prio">' + PRIO.map(([k, n]) => `<option value="${k}"${(P.prio[g.id] || 'pick') === k ? ' selected' : ''}>${n}</option>`).join('') + '</select></div>';
+      '<div class="gm-row">' + GUN_MODES.map(m => `<button data-gm="${m}" class="${gunMode(g, P) === m ? 'on' : ''}" title="${GUN_MODE_TIP[m]}">${GUN_MODE_NAME[m]}</button>`).join('') + '</div>';
     box.hidden = false;
   }
   // ПОТОКИ НА ПУТИ ВЫСТРЕЛА — и в полёте, не только в бою (слова пользователя 2026-12-26: «частиц потоки так же наносят урон ракете»;
@@ -1325,12 +1390,31 @@
       if (g.range * cam.zoom < 6) continue;
       // КРАСНАЯ И НЕБРОСКАЯ (слово пользователя 2026-12-19: «круг обстрела красным и не таким броским, чтоб не отвлекал и не закрывал
       // собою цели; он идёт самым нижним слоем») — выключенное орудие серое
-      const off = !!gunPrefs().off[g.id], k = off ? 0 : gunReadyK(g), col = off ? '#7a8494' : '#e0584a';
+      const off = gunMode(g) === 'off', k = off ? 0 : gunReadyK(g), col = off ? '#7a8494' : '#e0584a';
       const a0 = g.full ? 0 : h + g.dir - g.half, a1 = g.full ? Math.PI * 2 : h + g.dir + g.half;
       // только граница (слово пользователя 2026-12-19: «круг внутри прозрачный, рисуем только границу круга с учётом секторов
       // обстрела, обрезаем с учётом поворота корабля») — дуга сектора на дальности, без заливки и без краёв
       ctx.globalAlpha = 0.1 + 0.3 * k; ctx.strokeStyle = col; ctx.lineWidth = 1.2;
       ringPath(ship.x, ship.y, g.range, lineH(), a0, a1); ctx.stroke();
+    }
+    ctx.restore();
+    drawGunDots();
+  }
+  // НАПРАВЛЕНИЯ ОРУДИЙ НА КРУГЕ ВОКРУГ КОРАБЛЯ (слово пользователя 2026-12-27: «на круге вокруг корабля стоит показать точками направления орудий, чтоб можно было
+  // вращением корабля направлять их на врага»): круг у корабля на экране, на нём — точка каждого орудия туда, куда сейчас смотрит турель (в бою — наводка ядра
+  // g.aim, иначе середина сектора), цвет уровня, яркость — готовность, выключенное — блёклое; рамка точки — режим (жёлтая — ручной, синяя — ПВО); короткая
+  // черта — середина сектора орудия. Направление на экране — по проекции (3D тоже).
+  function drawGunDots() {
+    const H = shipH(), S = toScreen(ship.x, ship.y, H); if (S.behind) return;
+    const R = ME_PX * 0.9 + 14, P = gunPrefs(), sim = fight && fight.me ? new Map(fight.me.guns.map(g => [g.id, g])) : null, wl = 60 / Math.max(1e-6, kAt(ship.x, ship.y, H));
+    const scr = a => { const q = toScreen(ship.x + Math.cos(a) * wl, ship.y + Math.sin(a) * wl, H); return Math.atan2(q.y - S.y, q.x - S.x); };
+    ctx.save(); ctx.strokeStyle = 'rgba(200,210,230,0.22)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(S.x, S.y, R, 0, Math.PI * 2); ctx.stroke();
+    for (const g of shipGuns()) {
+      const m = gunMode(g, P), sg = sim && sim.get(g.id), mid = (ship.heading || 0) + g.dir, aim = mid + (sg ? sg.aim || 0 : 0), k = m === 'off' ? 0 : gunReadyK(g), C = gunColor(g.tier);
+      const am = scr(mid); ctx.globalAlpha = 0.5; ctx.strokeStyle = C.body; ctx.beginPath(); ctx.moveTo(S.x + Math.cos(am) * (R - 4), S.y + Math.sin(am) * (R - 4)); ctx.lineTo(S.x + Math.cos(am) * (R + 4), S.y + Math.sin(am) * (R + 4)); ctx.stroke();
+      const aa = scr(aim), x = S.x + Math.cos(aa) * R, y = S.y + Math.sin(aa) * R;
+      ctx.globalAlpha = m === 'off' ? 0.25 : 0.45 + 0.55 * k; ctx.fillStyle = C.body; ctx.beginPath(); ctx.arc(x, y, 3.6, 0, Math.PI * 2); ctx.fill();
+      if (m === 'manual' || m === 'aa') { ctx.globalAlpha = 0.9; ctx.strokeStyle = m === 'manual' ? '#ffd84d' : '#7fc4ff'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(x, y, 5.6, 0, Math.PI * 2); ctx.stroke(); }
     }
     ctx.restore();
   }
@@ -3101,7 +3185,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   }
   function handleTap(sx, sy) {
     const T = tapTarget(sx, sy), now = performance.now();
-    if (ship.state === 'manual') { if (T.key !== 'pt') pick = T; return; }   // боевой режим (R): щелчок — выбор цели; огонь — кнопками мыши и Пробелом (manualFire)
+    if (ship.state === 'manual') return;   // боевой режим (R): левая — ручной огонь (manualFire), цели — правой кнопкой (prioToggle)
     const dbl = lastTap && lastTap.key === T.key && now - lastTap.t < DBL_MS && Math.hypot(sx - lastTap.x, sy - lastTap.y) < DBL_PX;
     const act = T.key === 'pt' || T.key.slice(0, 2) === 'am' || T.key.slice(0, 2) === 'lt';   // двойной щелчок — действие, а не окно
     if (!act && pick && pick.key === T.key && (selected || pt)) return;   // окно этого объекта уже открыто — выбранную в нём скорость не сбрасывать
@@ -3114,7 +3198,16 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (!act || dbl) T.open();
   }
   // Рамка выделения (одиночный щелчок): уголки вокруг объекта и имя — объект движется, рамка за ним.
+  // отмеченные цели боевого режима — рамки с номером очереди (первая — выделенная цель pick); погибшие и пропавшие снимаются сами
+  function drawPrio() {
+    prioList = prioList.filter(T => { const w = T.at(); if (!w) return false; if (fight && T.key.slice(0, 2) === 'rm') { const x = BattleSim.ship(fight.B, +T.key.slice(2)); return !!x && BattleSim.alive(x); } return true; });
+    if (pick && pick.key !== 'pt' && !prioList.includes(pick) && ship.state === 'manual') pick = prioList[0] || null;
+    prioList.forEach((T, i) => { if (!i) return; const w = T.at(), s = toScreen(w.x, w.y, targetH(T)), R = Math.max(10, (T.r ? T.r() : 0) + 6);
+      ctx.save(); ctx.strokeStyle = 'rgba(255,150,120,0.8)'; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]); ctx.strokeRect(s.x - R, s.y - R, 2 * R, 2 * R);
+      ctx.setLineDash([]); ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,200,190,0.95)'; ctx.fillText((i + 1) + '. ' + T.name, s.x, s.y - R - 5); ctx.restore(); });
+  }
   function drawPick() {
+    if (ship.state === 'manual') drawPrio();
     if (!pick) return;
     if (pick.key.slice(0, 2) === 'sh' && npcView.some(v => 'sh' + v.ship.id === pick.key && npcGrounded(v))) { pick = null; return; }   // цель села
     const w = pick.at(); if (!w) { pick = null; return; }
@@ -3127,7 +3220,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     }
     ctx.stroke();
     ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = war ? 'rgba(255,200,190,0.95)' : 'rgba(200,225,255,0.95)';
-    if (war || !/^(p\d|st)/.test(pick.key)) ctx.fillText(pick.name + (war ? ' · цель' : pick.key === 'pt' ? ' · двойной щелчок — лететь' : pick.key.slice(0, 2) === 'am' ? ' · двойной щелчок — подобрать' : ''), s.x, s.y - R - 6);
+    if (war || !/^(p\d|st)/.test(pick.key)) ctx.fillText((war && prioList.length ? '1. ' : '') + pick.name + (war ? ' · цель' : pick.key === 'pt' ? ' · двойной щелчок — лететь' : pick.key.slice(0, 2) === 'am' ? ' · двойной щелчок — подобрать' : ''), s.x, s.y - R - 6);
     ctx.restore();
   }
 
@@ -3234,7 +3327,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (/^(Arrow|Space|Page|Home|End|Slash|Quote)/.test(e.code)) e.preventDefault();   // не прокручивать страницу и не нажимать кнопку в фокусе
     if (a === 'mode') { if (!e.repeat) { for (const k in camKeys) delete camKeys[k]; manualToggle(); } return; }
     if (a === 'dodge') { dodgeKey = e.code; return; }
-    if (a === 'fire') { fireKey = e.code; return; }
+    if (a === 'fire') { if (!e.repeat) camBack(); return; }   // Пробел — камера снова за нос корабля (огнём больше не служит: в бою стреляет левая кнопка)
     if (war) { manKeys[a] = e.code; return; }
     if (THR[a]) { if (!e.repeat) { thrKey = e.code; setThrottle(THR[a]); } return; }
     camKeys[a] = e.code;
@@ -3257,7 +3350,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   const gunToggle = (map, id) => { const P = gunPrefs(); if (P[map][id]) delete P[map][id]; else P[map][id] = true; gunPrefsSave(); };
   $('g-guns').addEventListener('click', e => {
     const b = e.target.closest('button[data-gun]'); if (!b) return;
-    gunToggle('off', b.dataset.gun); renderGuns(); renderGunMenu();
+    gunModeNext(b.dataset.gun); renderGuns(); renderGunMenu();
   });
   $('g-guns').addEventListener('contextmenu', e => {
     const b = e.target.closest('button[data-gun]'); if (!b) return;
@@ -3266,8 +3359,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   $('gun-menu').addEventListener('click', e => {
     const b = e.target.closest('button[data-gm]'); if (!b || !gunMenu) return;
     if (b.dataset.gm === 'close') gunMenu = null;
-    else if (b.dataset.gm === 'off') gunToggle('off', gunMenu);
-    else if (b.dataset.gm === 'auto') gunToggle('auto', gunMenu);
+    else if (GUN_MODES.includes(b.dataset.gm)) { const P = gunPrefs(); P.mode[gunMenu] = b.dataset.gm; delete P.off[gunMenu]; gunPrefsSave(); }
     renderGuns(); renderGunMenu();
   });
   $('gun-menu').addEventListener('change', e => {
@@ -3692,19 +3784,28 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // достают до цели и не в перезарядке, открывают огонь; правая кнопка мыши — все лазерные орудия; пробел — ракетные; огонь ведётся туда, куда
   // указывает стрелка мыши»): держат — стреляют, как только орудие готово (fireAt: сектор, дальность, перезарядка, боезапас). Правая кнопка,
   // которую тянут, по-прежнему вращает камеру (огонь — только пока мышь стоит). Цель — объект под курсором, иначе точка под курсором на высоте
-  // корабля. Вне боевого режима Пробел — огонь всеми по выделенной цели. Автоогонь орудий — переключатели вверху, как и был.
+  // корабля. Пробел — камера за нос корабля (camBack), огнём он больше не служит.
   let lmb = false, rmb = false, rmbMoved = 0, curX = 0, curY = 0;
   cvs.addEventListener('pointermove', e => { const r = cvs.getBoundingClientRect(); curX = e.clientX - r.left; curY = e.clientY - r.top; if (rmb) rmbMoved += Math.abs(e.movementX || 0) + Math.abs(e.movementY || 0); });
   cvs.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') return; const r = cvs.getBoundingClientRect(); curX = e.clientX - r.left; curY = e.clientY - r.top;
     if (e.button === 0 && !e.ctrlKey) lmb = true; if (e.button === 2) { rmb = true; rmbMoved = 0; } });
-  addEventListener('pointerup', e => { if (e.button === 0) lmb = false; if (e.button === 2) rmb = false; });
+  addEventListener('pointerup', e => { if (e.button === 0) lmb = false;
+    if (e.button === 2) { if (rmb && rmbMoved < 6 && ship.state === 'manual' && e.target === cvs) prioToggle(tapTarget(curX, curY)); rmb = false; } });
   addEventListener('blur', () => { lmb = rmb = false; });
+  // РУЧНОЙ ОГОНЬ И ОТМЕТКА ЦЕЛЕЙ (слова пользователя 2026-12-27): левая кнопка держат — орудия в ручном режиме бьют в область мыши: объект под
+  // курсором, иначе точка под курсором на высоте корабля; правая кнопка (щелчок без сдвига) — отметить цель / снять отметку, по пустому — снять все.
+  // В бою прицел уходит ядру (me.manualAim), вне боя — выстрел игры (fireAt). Пробел — не огонь, а камера за нос (camBack).
   function manualFire() {
-    if (ship.state !== 'manual') { lmb = rmb = false; if (fireKey && pick) fireAt(pick, { quiet: true }); return; }
-    const kinds = []; if (lmb) kinds.push('gun_kinetic'); if (rmb && rmbMoved < 6) kinds.push('gun_energy'); if (fireKey) kinds.push('gun_missile');
-    if (!kinds.length) return;
-    const T = tapTarget(curX, curY); if (!T) return;
-    fireAt(T, { only: g => kinds.includes(g.key), quiet: true });
+    if (ship.state !== 'manual') { lmb = rmb = false; return; }
+    const hold = lmb;   // Пробел больше не огонь (слово пользователя 2026-12-27)
+    if (fight && fight.me) { const me = fight.me;
+      if (!hold) { me.manualAim = null; return; }
+      const T = tapTarget(curX, curY), id = simIdOf(T), w = T && T.key !== 'pt' ? null : toWorld(curX, curY, shipH());
+      me.manualAim = id != null ? { id, until: fight.B.t + 0.25 } : { x: (w || T.at()).x, y: (w || T.at()).y, h: shipH(), until: fight.B.t + 0.25 };
+      takeHit(); return; }
+    if (!hold) return;
+    const P = gunPrefs(), T = tapTarget(curX, curY); if (!T) return;
+    fireAt(T, { only: g => gunMode(g, P) === 'manual', quiet: true });
   }
   const rockKill = [];
   const rockAt = rk => { const an = rk.a0 + rk.p.omega * 0.9 * simT; return { x: Math.cos(an) * rk.r, y: Math.sin(an) * rk.r }; };
@@ -3985,7 +4086,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     fireShip: id => fireAt({ key: 'sh' + id, name: 'корабль #' + id, at: () => npcTrack(id, simT) }),
     npcHere: () => npcView.filter(v => npcPosAt(v, simT) && !npcGrounded(v)).map(v => { const P = npcPosAt(v, simT); return { id: v.ship.id, design: v.ship.design, owner: v.owner, key: hostKey(v), dead: !!v.ship.dead, x: Math.round(P.w.x), y: Math.round(P.w.y) }; }),
     host: () => hostLast,
-    room: () => ROOM && fight && fight.room && { t: fight.B.t, over: ROOM.over, meDead: ROOM.meDead, me: fight.me.design, alive: [0, 1].map(k => fight.B.ships.filter(s => s.side === k && !s.craft && BattleSim.alive(s)).length), ship: { x: Math.round(ship.x), y: Math.round(ship.y), state: ship.state } },
+    roomKill: () => { if (!fight || !fight.room) return null; const m = fight.me; for (const d of m.decks) { d.dmg = d.dur; d.dead = true; } m.dead = true; return m.design; },   // проверка пересадки в комнате
+    room: () => ROOM && fight && fight.room && { t: fight.B.t, over: ROOM.over, meDead: ROOM.meDead, me: fight.me.design, alive: [0, 1].map(k => fight.B.ships.filter(s => s.side === k && !s.craft && BattleSim.alive(s)).length), ship: { x: Math.round(ship.x), y: Math.round(ship.y), state: ship.state }, shots: Object.fromEntries(Object.entries(fight.me.stats.w || {}).map(([k, w]) => [k, w.shots || 0])), modes: fight.me.gunMode, prio: fight.me.prio, near: Math.round(Math.min(...fight.B.ships.filter(x => x.side !== fight.me.side && BattleSim.alive(x) && !x.craft).map(x => Math.hypot(x.x - fight.me.x, x.y - fight.me.y)))), w: fight.me.stats.w },
     fight: () => fight && { t: fight.B.t, me: { hp: fight.me.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0), sh: fight.me.shields.map(h => Math.round(h.charge)) }, foes: [...fight.byNpc.values()].map(x => ({ id: x.key, alive: BattleSim.alive(x), hp: Math.round(x.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0)), x: Math.round(x.x), y: Math.round(x.y) })) },   // огонь по выделенной цели (проверка выстрелов)
     est: (x, y, cap) => estimateFast({ x, y }, cap),   // прикидка полёта в точку (проверка облёта звезды)
     screenOf: i => { const p = planetPos(sysBody(sys, i), simT); return toScreen(p.x, p.y); },

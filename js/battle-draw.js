@@ -17,8 +17,8 @@ const BattleDraw = (() => {
       if (p.kind === 'pulse') { const C = gunColor(p.tier), back = Math.min(PULSE_T, Math.hypot(p.x - p.x0, p.y - p.y0) / Math.max(1e-6, Math.hypot(p.vx, p.vy)));
         let b = toS(p.x - p.vx * back, p.y - p.vy * back, (p.h || 0) - (p.vh || 0) * back); const Lp = Math.hypot(b.x - a.x, b.y - a.y);
         if (Lp < PULSE_MIN_PX && Lp > 1e-6) { const k = PULSE_MIN_PX / Lp; b = { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }; }
-        ctx.strokeStyle = C.glow; ctx.globalAlpha = 0.45; ctx.lineWidth = p.tier * 1.5 + 3; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke();
-        ctx.globalAlpha = 1; ctx.strokeStyle = C.body; ctx.lineWidth = p.tier + 0.5; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke(); continue; }
+        ctx.strokeStyle = C.glow; ctx.globalAlpha = 0.4; ctx.lineWidth = 1.5 + p.tier * 0.5;   // тонко (слово пользователя 2026-12-27: «лучи очень толстые, толще аппаратов») ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke();
+        ctx.globalAlpha = 1; ctx.strokeStyle = C.body; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke(); continue; }
       if (p.kind === 'shell') { const C = gunColor(p.tier); let b = toS(p.x - p.vx * 0.012, p.y - p.vy * 0.012, (p.h || 0) - (p.vh || 0) * 0.012);
         const L = Math.hypot(b.x - a.x, b.y - a.y); if (L < SHELL_MIN_PX) { const k = L > 1e-6 ? SHELL_MIN_PX / L : 0; b = k ? { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } : b; }
         const g = ctx.createLinearGradient(b.x, b.y, a.x, a.y); g.addColorStop(0, 'rgba(255,220,140,0)'); g.addColorStop(1, C.glow);
