@@ -421,6 +421,7 @@
   // Один шаг быстрого полёта — общий для живого корабля и прикидки (estimateFast).
   // f = {x, y, vx, vy, accel, maxSpeed, planet | target}. Пишет в f тягу (th, thx, thy) и
   // расход топлива fuelUsed (Δv = ∫тяга dt). Возвращает 'arrived', {jump: {x, y, h, R}} или undefined.
+  const AP_TAU = 1.0, AP_ALIGN = 0.866;   // с: за сколько автопилот хочет выйти на нужную скорость (ДОПУЩЕНИЕ; меньше — резче и рыскает, больше — вялее)
   function flightStep(f, t, dt) {
     let tx, ty, tvx = 0, tvy = 0, stop = 0;
     if (f.planet) {
@@ -475,8 +476,12 @@
     const remainAhead = Math.max(0, remain - rv0 * lead);
     const vWant = Math.min(f.maxSpeed, f.cruise ?? Infinity, f.vSlow ?? Infinity, brakeSpeed(remainAhead, a0, AP_BRAKE), remain * 1.2 + 0.5);
     const aMax = accelAt(f.accel, rv0);
-    // Нужная тяга: к желаемой скорости за кадр, за вычетом гравитации.
-    const wx = (tvx + ux * vWant - f.vx) / dt - g.x, wy = (tvy + uy * vWant - f.vy) / dt - g.y;
+    // Нужная тяга: к желаемой скорости за AP_TAU секунды (а не за кадр), за вычетом гравитации. За кадр (0,05 с) любая мелкая боковая ошибка скорости
+    // давала поправку полной тягой вбок — корабль на торможении бил то влево, то вправо, нос с инерцией перелетал, траектория шла зигзагом и камера
+    // болталась (слово пользователя 2026-12-28; замер: при торможении нос ±40°, угловая скорость меняла знак 11 раз). С AP_TAU тяга сходит на нет по мере
+    // приближения к нужной скорости — пропорциональное управление без перелётов.
+    const tau = Math.max(dt, AP_TAU);
+    const wx = (tvx + ux * vWant - f.vx) / tau - g.x, wy = (tvy + uy * vWant - f.vy) / tau - g.y;
     const need = Math.hypot(wx, wy);
     // Инерция и развороты: тяга — только вдоль носа, нос поворачивается не быстрее TURN_RATE.
     // Нос — туда, куда нужна заметная тяга (торможение — кормой вперёд), иначе по курсу (по скорости).
@@ -484,14 +489,17 @@
     // Гистерезис: разворачиваться на тягу — когда поправка заметная (> 15% тяги), держать её — пока
     // не станет мелкой (< 5%); иначе нос рыскал от мелких коррекций.
     if (f.apBurn) { if (need < f.accel * 0.05) f.apBurn = false; } else if (need > f.accel * 0.15) f.apBurn = true;
-    const wantHead = f.apBurn ? Math.atan2(wy, wx) : velDir;
+    // в паузе между прожигами нос держит своё положение (прежде — по скорости, то есть вперёд, а прожиг торможения — назад: нос метался туда-обратно
+    // на развороте, слово пользователя 2026-12-28 «болтается влево-вправо»); нос по скорости — только пока ещё не было ни одного прожига
+    const wantHead = f.apBurn ? Math.atan2(wy, wx) : f.heading != null ? f.heading : velDir;
     if (f.heading == null) f.heading = wantHead;
     turnStep(f, wantHead, dt, f.turnW ?? TURN_RATE, f.turnSpin ?? 0);   // поворот от разгона, инерция от массы (ships.js)
     const hx = Math.cos(f.heading), hy = Math.sin(f.heading);
     // Тяга — когда нос близок к нужному направлению (до 60°, плавно по cos²): «развернулся — потом жги»,
     // иначе тяга вбок раскручивает корабль вокруг цели.
     const cosA = need > 1e-9 ? (wx * hx + wy * hy) / need : 0;
-    const th = cosA > 0.5 ? Math.min(aMax, need) * cosA * cosA : 0;
+    // тяга — только когда нос отклонён от нужного не больше ≈ 30° (AP_ALIGN): при 60° каждый прожиг толкал корабль вбок и раскачивал нос после разворота
+    const th = cosA > AP_ALIGN ? Math.min(aMax, need) * cosA * cosA : 0;
     const thx = hx * th, thy = hy * th;
     f.vx += (thx + g.x) * dt; f.vy += (thy + g.y) * dt;
     // Скорость света — предел (относительно цели).
@@ -3391,6 +3399,34 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   $('c-close').onclick = () => { selected = null; pick = null; renderCard(true); };
   $('b-fly').onclick = () => selected && orderFlyTo({ planet: selected }, 'fast');
   $('b-eco').onclick = () => selected && orderFlyTo({ planet: selected }, 'eco');
+  // БЫСТРАЯ ДОБЫЧА ИДЁТ QMINE_T СЕКУНД С АНИМАЦИЕЙ (слово пользователя 2026-12-28: «при быстрой добыче секунд 10 сделай анимированную добычу в полях астероидов»):
+  // нажатие начинает процесс (лучи бура, искры, на кнопке — остаток), улов снимается в конце (Ship.harvest); ушёл из сектора — добыча отменена, бур цел.
+  const QMINE_T = 10; let qmine = null;
+  function qmineStep() {
+    if (!qmine) return;
+    const p = ship.planet;
+    if (ship.state !== 'landed' || p !== qmine.p) { qmine = null; say('Быстрая добыча прервана — корабль ушёл из сектора'); renderCard(true); return; }
+    const left = QMINE_T - (simT - qmine.t0), b = $('b-qmine');
+    if (left > 0) { if (b && !b.hidden) b.textContent = 'Добыча… ' + Math.ceil(left) + ' с'; return; }
+    qmine = null; qmineDone();
+  }
+  $('b-qmine').onclick = () => {
+    if (qmine) return;
+    const p = ship.planet, me = World.active(); if (!p || !p.sector || !me) return;
+    const Q = Ship.quickLeft(me, Date.now(), sys.gstar.id, p.index);
+    if (!(Q.left > 0)) { say('Все шахтёры корабля в этом такте уже работали — через ' + Q.sec + ' с'); return; }
+    qmine = { t0: simT, p }; say('Быстрая добыча: бур работает ' + QMINE_T + ' с');
+  };
+  function qmineDone() {
+    const p = ship.planet, me = World.active(), tbl = partsTable(); if (!p || !p.sector || !me || !tbl) return;
+    const surf = generateSurface(p, sys.gstar), hex = surf && surf.hexes && surf.hexes[0]; if (!hex) return;
+    const r = Ship.harvest(tbl, me, hex, sys.gstar.id, p.index, Date.now());
+    if (r.err) { say(r.err); renderCard(true); return; }
+    const got = RESOURCES.filter(x => r.got[x.key] > 0).map(x => x.name + ' ' + Math.round(r.got[x.key])).join(', ');
+    say(r.empty ? 'Быстрая добыча: пустой улов — бур и энергия потрачены' : 'Быстрая добыча: ' + got + (r.full ? ' · трюм полон' : ''));
+    mineBurst(r.empty ? 'пусто' : '+' + Math.round(r.total));
+    World.save(); renderCard(true);
+  }
   $('b-mine').onclick = () => { if (!selected) return; const p = selected; orderFlyTo({ planet: p }, 'fast'); ship.after = { land: p.index }; renderCard(true); };
   // Режим для щелчка по карте (к планете или в точку); в карточке — обе кнопки.
   function renderMode() { $('b-mode').textContent = flightMode === 'eco' ? 'Режим: экономно' : 'Режим: быстро'; }
@@ -3607,6 +3643,12 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     // верхних слоёв атмосферы (ТЗ §8.13) — кнопка та же, называется иначе.
     $('b-land').textContent = p.sector ? 'Добывать' : T.lowOrbit ? 'Низкая орбита' : 'Посадка';
     show('b-takeoff', here && ship.state === 'landed');
+    // БЫСТРАЯ ДОБЫЧА В ПОЛЕ (слово пользователя 2026-12-28: «нет способа быстрой добычи, чтоб сразу снять добычу за такт, потратив бур»): тот же Ship.harvest,
+    // что у быстрой добычи на гексе планеты, — 1 бур и энергия, улов поля (случайный, с теснотой); шахтёры такта общие с добычей «на стоянке»
+    const qm = here && ship.state === 'landed' && !!p.sector && me0;
+    show('b-qmine', !!qm);
+    if (qm) { const Q = Ship.quickLeft(me0, Date.now(), sys.gstar.id, p.index);
+      $('b-qmine').textContent = Q.left > 0 ? 'Быстрая добыча · 1 бур' : 'Быстрая добыча — через ' + Q.sec + ' с'; }
     show('b-surface', here && ship.state === 'landed' && !p.sector);
     const canScan = !p.sector && here && (ship.state === 'orbit' || ship.state === 'landed');
     show('b-scan', canScan);
@@ -4032,7 +4074,40 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     return Streams.density(sys.streams, simT, x0, y0, STREAM_PROBE + (sr || 0));
   }
   // цифра урона всплывает над кораблём и гаснет за 1,5 с; обломки камня разлетаются и гаснут
+  // АНИМАЦИЯ ДОБЫЧИ В ПОЛЕ (слово пользователя 2026-12-28: «когда корабль игрока ведёт добычу в астероидном поле, нет никакой анимации процесса»): корабль на
+  // стоянке в секторе с включённой добычей (me.mine) или сразу после быстрой добычи — пульсирующие лучи бура к 2–3 ближайшим камням поля и искры с них;
+  // быстрая добыча — вспышка искр и цифра улова над кораблём. Только рисунок: улов считает Ship.harvest.
+  let mineFlashT = -1e9, mineSparkT = 0;
+  function mineRocks() {
+    const p = ship.planet, belt = p && p.sector && sys.planets.find(x => x.index === p.moonOf); if (!belt) return [];
+    const L = []; Scene3D.rocksAround(belt, ship.x, ship.y, simT, 2, rk => { if (!brokenKeys.has(rk.key)) L.push(rk); });
+    return L.sort((a, b) => Math.hypot(a.x - ship.x, a.y - ship.y) - Math.hypot(b.x - ship.x, b.y - ship.y)).slice(0, 3);
+  }
+  function mineBurst(txt) {
+    mineFlashT = simT;
+    for (const rk of mineRocks()) for (let j = 0; j < 9; j++) hzFx.push({ t: simT, x: rk.x, y: rk.y, h: rk.h, kind: 'bit', a: Math.random() * Math.PI * 2, v: 0.5 + Math.random() * 0.8, gold: true });
+    hzFx.push({ t: simT, kind: 'num', txt, gold: true, life: 2 });
+  }
+  function drawMining() {
+    const me = World.active(), p = ship.planet;
+    if (!(ship.state === 'landed' && p && p.sector && me && !me.dead && (me.mine || qmine || simT - mineFlashT < 1.5))) return;
+    const rocks = mineRocks(); if (!rocks.length) return;
+    const H = shipH(), S = toScreen(ship.x, ship.y, v3 ? H : 0), burst = Math.max(0, 1 - (simT - mineFlashT) / 1.5);
+    ctx.save(); ctx.lineCap = 'round';
+    rocks.forEach((rk, i) => {
+      const T = toScreen(rk.x, rk.y, v3 ? rk.h : 0), pulse = 0.35 + 0.35 * Math.sin(simT * 7 + i * 2.1) + 0.3 * burst;
+      ctx.strokeStyle = 'rgba(255,190,90,' + Math.min(1, pulse) + ')'; ctx.lineWidth = 1.5 + 2 * burst;
+      ctx.beginPath(); ctx.moveTo(S.x, S.y); ctx.lineTo(T.x, T.y); ctx.stroke();
+      const g = ctx.createRadialGradient(T.x, T.y, 0, T.x, T.y, 9 + 8 * burst);
+      g.addColorStop(0, 'rgba(255,240,200,' + Math.min(1, pulse + 0.2) + ')'); g.addColorStop(1, 'rgba(255,150,60,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(T.x, T.y, 9 + 8 * burst, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+    if (simT - mineSparkT > 0.25) { mineSparkT = simT; const rk = rocks[Math.floor(Math.random() * rocks.length)];
+      for (let j = 0; j < 3; j++) hzFx.push({ t: simT, x: rk.x, y: rk.y, h: rk.h, kind: 'bit', a: Math.random() * Math.PI * 2, v: 0.3 + Math.random() * 0.5, gold: true, life: 0.8 }); }
+  }
   function drawHazFx() {
+    drawMining();
     if (Math.abs(ship.dodgeV || 0) > 0.5 && !(ship.hidden > 0)) {           // куда уходит манёвр F
       const s = toScreen(ship.x, ship.y, v3 ? shipH() : 0), up = ship.dodgeV > 0;
       ctx.save(); ctx.textAlign = 'center'; ctx.font = 'bold 16px sans-serif'; ctx.fillStyle = up ? '#8fe08f' : '#ffb35c';
@@ -4058,11 +4133,11 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
         }
       } else if (f.kind === 'num') {
         const s = toScreen(ship.x, ship.y, Scene3D.shipHeight(shipDesign(World.active())));
-        ctx.fillStyle = f.blue ? 'rgba(120,200,255,' + al + ')' : 'rgba(255,90,70,' + al + ')'; ctx.strokeStyle = 'rgba(0,0,0,' + al * 0.8 + ')'; ctx.lineWidth = 3;
+        ctx.fillStyle = f.gold ? 'rgba(255,210,110,' + al + ')' : f.blue ? 'rgba(120,200,255,' + al + ')' : 'rgba(255,90,70,' + al + ')'; ctx.strokeStyle = 'rgba(0,0,0,' + al * 0.8 + ')'; ctx.lineWidth = 3;
         ctx.strokeText(f.txt, s.x, s.y - 22 - age * 30); ctx.fillText(f.txt, s.x, s.y - 22 - age * 30);
       } else {
         const s = toScreen(f.x, f.y, f.h), R = 4 + age * 26 * f.v;
-        ctx.fillStyle = 'rgba(190,170,150,' + al + ')'; ctx.fillRect(s.x + Math.cos(f.a) * R - 1.5, s.y + Math.sin(f.a) * R - 1.5, 3, 3);
+        ctx.fillStyle = f.gold ? 'rgba(255,200,110,' + al + ')' : 'rgba(190,170,150,' + al + ')'; ctx.fillRect(s.x + Math.cos(f.a) * R - 1.5, s.y + Math.sin(f.a) * R - 1.5, 3, 3);
       }
     }
     ctx.restore();
@@ -4073,6 +4148,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     simT += dt;
     updateShip(dt);
     hazardStep(dt);
+    qmineStep();
     rescueStep(dt);
     amPickStep(dt); lootPickStep();
     combatZoomStep(dt);
@@ -4128,7 +4204,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     mfire: (kinds, wx, wy) => { fireAt({ key: 'pt', name: 'точка', at: () => ({ x: wx, y: wy }) }, { only: g => kinds.includes(g.key) }); return notice; },   // огонь видами орудий по точке (проверка)
     hz: () => ({ threat: threat && { t: +threatT.toFixed(2), key: threat.rk.key }, pick: pick && pick.key, dodge: ship.dodge || 0, kill: rockKill.length, broken: broken.size, dmg: World.active().deckDmg, dead: World.active().deckDead, fx: hzFx.length, per: Colony.collideDmg() }),
     keys: (f, dg) => { fireKey = f ? 'test' : null; dodgeKey = dg ? 'test' : null; },   // держать огонь / манёвр (проверка)
-    run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); hazardStep(0.05); lootPickStep(); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; },
+    run: sec => { for (let t = 0; t < sec; t += 0.05) { simT += 0.05; updateShip(0.05); hazardStep(0.05); qmineStep(); lootPickStep(); } return { simT, state: ship.state, fuel: ship.fuel, planet: ship.planet && ship.planet.name }; },
     // __dbg().hit() — имитировать попадание по кораблю: боя в игре ещё нет, а запрет посадки и ухода
     // из системы (5 с, ТЗ §5.5) проверить надо.
     hit: () => { takeHit(); return { hitT: ship.hitT, left: Combat.lockLeft(ship, simT) }; },
