@@ -24,6 +24,17 @@
   <button id="b-newgal">Новый мир</button>
   <div class="glass ship" id="ship"></div>
 </div>
+<!-- НОВЫЙ МИР: сколько суток мир живёт до прилёта игрока (слово пользователя 2026-12-28) -->
+<div class="menu" id="m-new" hidden>
+  <h2>Новый мир</h2>
+  <div class="sub">Сгенерируется новая галактика, корабль окажется у стартовой звезды. Колонии NPC и торговцы успеют прожить заданный срок до вашего прилёта.</div>
+  <label class="glass keys" style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;padding:12px">
+    <span>Сколько суток мир живёт до вашего прилёта<br><small class="muted">0 — старт сразу; каждые сутки прокручиваются при первой загрузке (дольше срок — дольше ждать)</small></span>
+    <input type="number" id="n-days" min="0" max="60" step="1" value="1" style="width:80px">
+  </label>
+  <button id="n-go" class="primary">Создать мир</button>
+  <button id="n-back">Назад в меню</button>
+</div>
 <!-- СОХРАНЕНИЕ И ЗАГРУЗКА (js/saves.js): слоты — файлы data/save-*.json; автосохранение — раз в 10 минут поверх старого -->
 <div class="menu" id="m-saves" hidden>
   <h2 id="s-title">Сохранить игру</h2>
@@ -126,9 +137,12 @@
       }
     } catch (err) { $('s-msg').textContent = 'Не вышло: ' + (err && err.message || err); }
   };
-  document.getElementById('b-newgal').onclick = () => {
-    if (!confirm('Сгенерировать новую галактику? Корабль окажется у стартовой звезды нового мира.')) return;
-    location.href = `index.html?g=${(Math.random() * 2 ** 31) >>> 0}`;
+  const showMenu = id => { for (const m of document.querySelectorAll('.menu')) m.hidden = m.id !== id; };
+  document.getElementById('b-newgal').onclick = () => showMenu('m-new');
+  document.getElementById('n-back').onclick = () => showMenu('m-main');
+  document.getElementById('n-go').onclick = () => {
+    const days = Math.max(0, Math.min(60, Math.round(+document.getElementById('n-days').value || 0)));
+    location.href = `index.html?g=${(Math.random() * 2 ** 31) >>> 0}&days=${days}`;
   };
 })();
 </script>

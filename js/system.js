@@ -962,7 +962,7 @@
     Object.assign(me, { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, thrust: !!ship.thrust, h: shipH() });
     { const P = gunPrefs(); me.gunMode = {}; for (const g of me.guns) me.gunMode[g.id] = gunMode(g, P);   // режимы орудий и отмеченные цели — ядру (extTarget)
       me.prio = prioList.map(simIdOf).filter(x => x != null); if (me.prio.length) me.target = me.prio[0]; }
-    const hit0 = me.hitT;
+    const hit0 = me.hitT, shot0 = me.shotT, hull0 = me.decks.reduce((x, d) => x + (d.dmg || 0), 0);
     fight.acc += Math.min(dt, 1); let n = 0;
     while (fight.acc >= FIGHT_DT && n < 40) { keepPrev(B); BattleSim.step(B, FIGHT_DT); fight.acc -= FIGHT_DT; n++; me.x += me.vx * FIGHT_DT; me.y += me.vy * FIGHT_DT; }
     // обратно в игру: палубы, щиты, боезапас, готовность орудий
@@ -973,7 +973,8 @@
     a.shieldQ = a.shieldQ || {}; for (const h of me.shields) a.shieldQ[h.id] = h.charge;
     const C = a.cargo = a.cargo || {}; for (const k in me.ammo) { if (me.ammo[k] > 1e-9) C[k] = me.ammo[k]; else delete C[k]; }
     for (const g of me.guns) { gunReady[g.id] = simT + Math.max(0, (g.ready || 0) - B.t); if (g.key === 'gun_energy') { gunQ[g.id] = g.q ?? 1; beamEnd[g.id] = g.beam ? simT + 1 : 0; } }
-    if (me.hitT !== hit0) takeHit();
+    // ядро отмечает удар (me.hitT) и тогда, когда его целиком принял щит; посадку закрывает только урон корпусу или свой выстрел (слово пользователя 2026-12-28)
+    if (me.hitT !== hit0 && (me.decks.reduce((x, d) => x + (d.dmg || 0), 0) > hull0 + 1e-6 || me.shotT !== shot0)) takeHit();
     if (fight.room) { roomCheck(); return; }
     if (!BattleSim.alive(me)) {
       Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою' }); wreckOut(a, me); shipLost(a, 'бой', me.decks.some(d => d.sector === CITADEL_SECTOR && d.dead));
@@ -3745,7 +3746,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   function hzHit(dmg, seed, why, x, y, h, quiet) {
     const a = World.active(); if (!a || a.dead) return;
     const r = Colony.shipDamage(a, dmg, seed, why); if (!r) return;
-    takeHit();                                                            // урон закрывает посадку и выход на COMBAT_LOCK_T
+    // ЗАПРЕТ ПОСАДКИ — ТОЛЬКО ЗА УРОН КОРПУСУ (слово пользователя 2026-12-28: «потоки частиц, проходящие над планетой, сейчас мешают на неё сесть, это касается
+    // и других объектов; если повреждения корпусу нет, только щитам — позволь кораблю садиться»): удар, целиком принятый щитом, сюда не доходит
+    if (r.dmg > 1e-6) takeHit();                                          // урон корпусу закрывает посадку и выход на COMBAT_LOCK_T
     hzFx.push({ t: simT, x, y, h, txt: '−' + Math.round(r.dmg), kind: 'num' });
     for (const k of r.lost || []) { const [rr, cc] = k.split(':').map(Number);
       hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); }

@@ -29,7 +29,9 @@
     const t0 = w.t0 || w.t, box = document.createElement('div');
     box.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;' +
       'background:rgba(4,8,18,0.82);color:#dce7ff;font:15px system-ui,sans-serif;text-align:center';
-    box.innerHTML = '<div style="width:min(320px,80vw)"><div>Мир живёт сутки до вашего прилёта…</div>' +
+    const totalH = Math.max(1, Math.round((Date.now() - t0) / 3600000)), days = Math.round(totalH / 24);
+    const dw = n => n % 10 === 1 && n % 100 !== 11 ? 'сутки' : 'суток';
+    box.innerHTML = '<div style="width:min(320px,80vw)"><div>Мир живёт ' + (days <= 1 ? 'сутки' : days + ' ' + dw(days)) + ' до вашего прилёта…</div>' +
       '<div style="margin-top:12px;height:6px;border-radius:3px;background:#1c2a44;overflow:hidden">' +
       '<div id="warm-bar" style="height:100%;width:0;background:#7fb6ff"></div></div>' +
       '<div id="warm-txt" style="margin-top:8px;font-size:13px;opacity:.7"></div></div>';
@@ -42,7 +44,7 @@
       } catch (err) { console.error('прокрутка мира', err); t = end; }
       const k = Math.max(0, Math.min(1, (t - t0) / Math.max(1, end - t0)));
       document.getElementById('warm-bar').style.width = (k * 100).toFixed(1) + '%';
-      document.getElementById('warm-txt').textContent = Math.round(k * 24) + ' ч из 24';
+      document.getElementById('warm-txt').textContent = totalH > 48 ? Math.round(k * totalH / 24 * 10) / 10 + ' сут из ' + Math.round(totalH / 24) : Math.round(k * totalH) + ' ч из ' + totalH;
       if (t < end) { World.setWarm({ t0, t }); setTimeout(step, 0); return; }
       Npc.beat(tbl, surfaceOf, Date.now(), 0);
       World.setWarm(null);
