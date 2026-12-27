@@ -9002,9 +9002,8 @@ const Ship = (() => {
   // жизнеобеспечение — экипаж умирает, корабль замедляется и встаёт. Хоть физически и должен
   // лететь по инерции, мы делаем так, чтоб корабли можно было найти, иначе они улетят далеко в
   // межзвёздное пространство».
-  // Даётся час на то, чтобы игрок успел заметить (POWER_GRACE тактов): всё это время корабль
-  // помечен «без энергии», и если за час ничего не изменилось — экипаж погиб.
-  const POWER_GRACE = 6;                 // тактов (час)
+  // БЕЗ ОТСРОЧКИ (слова пользователя 2026-12-28: «у корабля нет энергии — это тоже смерть, как и потеря всех ЖО»; «потому что без энергии не будет ЖО»;
+  // «не надо час на реакцию — сразу гибнет»): энергии нет — жизнеобеспечение встало, экипаж погиб сразу (прежде — через час, POWER_GRACE 6 тактов).
   function powerCheck(ship, now) {
     if (ship.landed || ship.dead) return false;
     // На орбите энергия не тратится (решение пользователя 2026-12-10) — пустой бак там не убивает.
@@ -9012,13 +9011,11 @@ const Ship = (() => {
     if (ship.planet != null && !ship.route) return false;
     const st = shipStats(shipDesign(ship));
     if (!(st.burnPerCycle > 0)) return false;        // двигатели кормит реактор — энергия есть всегда
-    const fuel = shipFuel(ship);
+    const fuel = shipEnergy(ship);   // вся энергия, с остатком на ЖО (двигатели его не трогают — lifeKeep): гибель — только когда нет и его
     const inHold = FUEL_KEYS.reduce((a, k) => a + ((ship.cargo || {})[k] || 0), 0);
     if (fuel > 1e-9 || inHold > 0 || canMakeFuel(ship)) { ship.noPower = null; return false; }
-    const tick = Colony.tickAt(now);
-    if (ship.noPower == null) { ship.noPower = tick; return false; }
-    if (tick - ship.noPower < POWER_GRACE) return false;
-    // Час без энергии — жизнеобеспечение встало.
+    // Энергии нет — жизнеобеспечение встало.
+    ship.noPower = null; ship.deadWhy = 'энергия кончилась — жизнеобеспечение встало';
     ship.dead = true; ship.mine = null; ship.route = null; ship.pax = 0; ship.food = 0;
     return true;
   }

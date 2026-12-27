@@ -1444,15 +1444,24 @@ function shipTank(ship) {
 }
 // Энергии в баке и заряде (единицы энергии).
 function shipEnergy(ship, T) { T = T || shipTank(ship); return T ? ship.tank * T.Y + ship.charge : Infinity; }
-// Доля полного запаса 0…1; без бака — 1.
+// НЕПРИКОСНОВЕННЫЙ ОСТАТОК НА ЖИЗНЕОБЕСПЕЧЕНИЕ (слово пользователя 2026-12-28: «проверь, что орудия, двигатели и щиты не могут потратить энергию в ноль —
+// всегда остаётся чуть, чтоб они не могли убить корабль»; «90 суток — это заблокирует огромное число энергии, зачем, если есть ежесекундный приток»): дно —
+// пассивное потребление корабля (ЖО, радар) × LIFE_KEEP_S = 1 игровая секунда (единицы энергии). Двигатели, телепорт (и в бою — лучи и щиты) не опускают запас
+// ниже дна, поэтому сами корабль не убивают; ЖО кормит выработка генератора или реактора, а без источников корабль гибнет, когда ЖО доест и дно.
+const LIFE_KEEP_S = 1;
+function lifeKeep(ship) { const d = shipDesign(ship), st = d && shipStats(d); return st ? (st.energyPassive || 0) * LIFE_KEEP_S : 0; }
+// Доля запаса 0…1, которой могут пользоваться двигатели (сверх остатка на ЖО); без бака — 1.
 function shipFuel(ship) {
   const T = shipTank(ship); if (!T) return 1;
-  return Math.max(0, Math.min(1, shipEnergy(ship, T) / T.full));
+  const keep = Math.min(lifeKeep(ship), T.full * 0.5);
+  return Math.max(0, Math.min(1, (shipEnergy(ship, T) - keep) / Math.max(1e-9, T.full - keep)));
 }
 // Потратить энергию E: сперва заряд, потом штука за штукой из бака. Возвращает, сколько не хватило.
 function shipSpend(ship, E, T) {
   T = T || shipTank(ship); if (!T || !(E > 0)) return 0;
-  let need = E;
+  // остаток на ЖО (lifeKeep) не тратится — недостача возвращается как «не хватило»
+  const keep = Math.min(lifeKeep(ship), T.full * 0.5), short = Math.max(0, E - Math.max(0, shipEnergy(ship, T) - keep));
+  let need = E - short;
   const fromCharge = Math.min(ship.charge, need); ship.charge -= fromCharge; need -= fromCharge;
   while (need > 1e-9 && ship.tank > 1e-9) {
     const unit = Math.min(1, ship.tank);           // штука целиком (дробь — только остаток старого бака)
@@ -1464,12 +1473,13 @@ function shipSpend(ship, E, T) {
     const t = Math.min(ship.charge, need); ship.charge -= t; need -= t;
   }
   if (ship.charge < 1e-9) ship.charge = 0;
-  return need;
+  return need + short;
 }
 // Поставить долю f: меньше нынешней — сжечь разницу; больше — добавить (сперва заряд, потом бак).
 function setShipFuel(ship, f) {
   const T = shipTank(ship); if (!T) return;
-  const want = Math.max(0, Math.min(1, f)) * T.full, cur = shipEnergy(ship, T);
+  const keep = Math.min(lifeKeep(ship), T.full * 0.5);   // доля f — сверх остатка на ЖО (shipFuel)
+  const want = keep + Math.max(0, Math.min(1, f)) * (T.full - keep), cur = shipEnergy(ship, T);
   if (want < cur - 1e-9) { shipSpend(ship, cur - want, T); return; }
   let add = want - cur;
   const c = Math.min(add, T.store - ship.charge); if (c > 0) { ship.charge += c; add -= c; }

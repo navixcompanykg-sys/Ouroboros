@@ -490,7 +490,7 @@ const BattleSim = (() => {
   function gunCharge(B, s, g, dt) {
     if (g.q == null) g.q = 1;
     if (g.q >= 1 || g.dead || g.beam) return;                                    // заряжается, когда луч погас
-    const rate = (PART_ENERGY_VALUE[g.key] || [])[g.tier - 1] || 0, want = rate * dt, take = Math.min(want, Math.max(0, s.store || 0));
+    const rate = (PART_ENERGY_VALUE[g.key] || [])[g.tier - 1] || 0, want = rate * dt, take = Math.min(want, Math.max(0, (s.store || 0) - (s.keepE || 0)));   // сверх остатка на ЖО
     s.store -= take; stat(s, 'gunEnergy', take); g.q = Math.min(1, g.q + take / Math.max(1e-9, rate * gunReload(g.key)));
     if (take < want * 0.999) { stat(s, 'chargeSlowSec', dt); s.holdThrust = B.t + 0.3; }
   }
@@ -616,11 +616,21 @@ const BattleSim = (() => {
     if (s.craft) return;                                                        // у аппарата своя энергия
     const t = s.tot || {}, cap = t.energyStore || 0;
     if (s.store == null) s.store = cap;
-    s.store = Math.max(0, Math.min(cap, s.store + ((t.energySupply || 0) - (t.energyPassive || 0) - (s.thrust ? (t.energyDrive || 0) : 0)) * dt));
+    // ОСТАТОК НА ЖО (lifeKeep, ships.js; слово пользователя 2026-12-28): двигатели берут из запаса только сверх пассива × LIFE_KEEP_S — не хватает, тяга снимается;
+    // пассив (ЖО, радар) тратит и остаток
+    s.keepE = Math.min(cap, (t.energyPassive || 0) * LIFE_KEEP_S);
+    let d = (t.energySupply || 0) - (t.energyPassive || 0);
+    if (s.thrust) { const drv = t.energyDrive || 0; if (d - drv >= 0 || s.store + (d - drv) * dt >= s.keepE) d -= drv; else s.holdThrust = B.t + 0.3; }
+    s.store = Math.max(0, Math.min(cap, s.store + d * dt));
+    // НЕТ ЭНЕРГИИ — СМЕРТЬ (слово пользователя 2026-12-28: «у корабля нет энергии — это тоже смерть, как и потеря всех ЖО»): живых источников (генератор, реактор)
+    // не осталось и накопленное кончилось — жизнеобеспечение встало, экипаж погиб. Корабль на одних аккумуляторах гибнет, когда разрушены и они (запас 0).
+    if (s.store <= 1e-6 && !s.decks.some(d => !d.dead && (d.mods || []).some(m => { const k = modKey(m); return k === 'generator' || k === 'reactor_atomic'; }))) {
+      s.dead = true; s.deadT = B.t; s.deadWhy = 'energy'; s.killedBy = null; stat(s, 'noPowerDeath'); B.log.push({ t: B.t, ev: 'dead', ship: s.id, kind: 'energy' });
+    }
   }
   function shieldsStep(B, s, dt) {
     if (!s.shields.length) return;
-    const P = shieldPower(s.tot, !!s.thrust, s.shields, dt, s.store, true); s.shieldOn = P.on;   // общее правило (ships.js): из накопленного (energyStep)
+    const P = shieldPower(s.tot, !!s.thrust, s.shields, dt, Math.max(0, s.store - (s.keepE || 0)), true);   // сверх остатка на ЖО s.shieldOn = P.on;   // общее правило (ships.js): из накопленного (energyStep)
     if (P.fromStore) { s.store -= P.fromStore; stat(s, 'storeUsed', P.fromStore); }
     if (P.on) shieldRegen(s.shields, dt, P.pool);
   }
