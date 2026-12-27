@@ -447,7 +447,7 @@ const BattleSim = (() => {
       if (!g.beam.Tm) { const T = pulseShip(B, s, g); if (!T) { g.beam = null; return; } g.beam.T = T.id; } }
     // ИМПУЛЬС ЛЕТИТ (слово пользователя 2026-12-27: «скорость луча 8 а. е. в секунду»): удар — заряд, летящий со скоростью луча (gunSpeed) с упреждением
     // по цели, как снаряд; бьёт первое на пути (pulseStep) — ракету врага, корабль или аппарат (свой тоже), урон — со спадом по пройденному пути
-    if (g.beam.Tm) { const m = g.beam.Tm; if (m.dead) { g.beam = null; return; } shootPulse(B, s, g, m, true); g.beam.Tm = null; return; }   // следующий импульс выбирает цель заново
+    if (g.beam.Tm) { const m = g.beam.Tm; if (m.dead) { g.beam = null; return; } shootPulse(B, s, g, m, true); if (g.beam) g.beam.Tm = null; return; }   // выстрел мог снять луч (ошибка «Cannot set properties of null», перебор дредноутов 2026-12-28)   // следующий импульс выбирает цель заново
     const T = ship(B, g.beam.T); if (!alive(T)) { g.beam = null; return; }
     shootPulse(B, s, g, T, false);
   }

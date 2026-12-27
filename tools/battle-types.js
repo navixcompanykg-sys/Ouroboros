@@ -34,7 +34,7 @@ const GENB = t => G.shipTotals(tbl, { name: 'x', decks: [[2, 3, ['generator' + (
 const REAC = t => G.SHIP_REACTOR_GEN[t - 1];
 
 // ---------- 1. СОСТАВ ----------
-const FORMS = [['Корвет Патрульный', 'Корвет'], ['Фрегат', 'Фрегат'], ['Эсминец 1', 'Эсминец'], ['Крейсер 1', 'Крейсер'], ['Линкор 1', 'Линкор']];
+const FORMS = [['Корвет Патрульный', 'Корвет'], ['Фрегат', 'Фрегат'], ['Эсминец 1', 'Эсминец'], ['Крейсер 1', 'Крейсер'], ['Линкор 1', 'Линкор'], ['Дредноут 1', 'Дредноут']];
 const RANGE = { охрана: { pre: 'Охрана ', ls: ['life_support'], code: 'sys' }, средняя: { pre: '', ls: ['life_support', 'life_support'], code: 'mid' }, эксп: { pre: 'Экспедиционный ', ls: ['life_support@2'], code: 'far' } };
 const SPEED = { Тяж: 0.12, Сред: 0.22, Быстр: 0.35, Щит: 0.22 };   // «Щит» — ставка на щиты: двигатели как у средней, щитам 30 % свободных слотов вместо 12 %
 const SHIELD_K = sp => sp === 'Щит' ? 0.30 : 0.12, HANGAR_K = 0.25;   // ангарам — четверть свободных слотов (целые палубы ангара 2 ур.)
@@ -124,9 +124,10 @@ function layout(C, lay) {
   for (const m of C.cit) put(cit, m);
   // реактор — в сектор, где больше двух палуб (палуба, которую меньше всего хотят орудия), иначе — по месту прочих систем; броня реактора 2 ур. — с ним
   const reac = C.power.filter(m => G.modKey(m) === 'reactor_atomic');
+  // все реакторы (прежде ставился только первый, остальные выпадали — при одном реакторе на сборку это не проявлялось)
   if (reac.length) { const Wl = P.W(0), big = D.filter(d => !d.cit && d.secN > 2).sort((a, b) => Wl.indexOf(b) - Wl.indexOf(a));
-    const at = (big.length ? big : P.O.filter(d => !d.cit)).find(d => cap[key(d)] >= SZ(reac[0])) || D.find(d => cap[key(d)] >= SZ(reac[0])); put(at, reac[0]);
-    const arm = C.power.find(m => G.modKey(m) === 'armor'); if (arm && cap[key(at)] >= SZ(arm)) put(at, arm); }
+    for (const r of reac) { const at = (big.length ? big : P.O.filter(d => !d.cit)).find(d => cap[key(d)] >= SZ(r)) || P.O.find(d => cap[key(d)] >= SZ(r)) || D.find(d => cap[key(d)] >= SZ(r)); if (!at) return null; put(at, r);
+      const arm = r === reac[0] && C.power.find(m => G.modKey(m) === 'armor'); if (arm && cap[key(at)] >= SZ(arm)) put(at, arm); } }
   const rest = C.power.filter(m => G.modKey(m) !== 'reactor_atomic' && !(reac.length && G.modKey(m) === 'armor'));
   // крупные модули первыми (модулю 3 ур. нужна пустая палуба), внутри размера — орудия, щиты, питание, двигатели, запас
   const items = [].concat(C.guns.map((m, i) => ({ m, c: 'W', i })), C.shields.map((m, i) => ({ m, c: 'S', i })), rest.map(m => ({ m, c: 'O' })), C.engines.map(m => ({ m, c: 'O' })), (C.hangars || []).map(m => ({ m, c: 'O' })), C.bats.map(m => ({ m, c: 'O' })));
@@ -192,7 +193,22 @@ if (process.argv.includes('--worker')) {
           o.chargeSlow += s.stats.chargeSlowSec || 0; o.thrustCut += s.stats.thrustCutSec || 0; for (const w of Object.values(s.stats.w || {})) { o.arcWait += w.arcWait || 0; o.shots += w.shots || 0; }
           if (s.dead && s.decks.some(d => d.sector === G.CITADEL_SECTOR && d.dead) && s.decks.some(d => !d.dead && d.sector !== G.CITADEL_SECTOR && d.dur > 0)) o.citDead++; }
         const n = Math.max(1, L.length); for (const k2 in o) if (k2 !== 'alive' && k2 !== 'citDead') o[k2] /= n; o.dist = dn[k] ? dsum[k] / dn[k] / G.AU : null; return o; };
-      out = { id: job.id, winner: B.over ? B.winner : null, t: B.t, hpA: hp(0), hpB: hp(1), A: sideStats(0), B: sideStats(1) };
+      // ОРУДИЯ СТОРОНЫ (вид × уровень): поля statW ядра + число орудий, нажатия, энергия лучей и боеприпас (ядро копит их на корабль — делим по орудиям вида)
+      const gunsSide = k => { const W = {};
+        for (const s of B.ships.filter(x => x.side === k && !x.craft)) { const M = G.gunMounts(s.D);
+          for (const g of M) { const id = g.key + '@' + g.tier, w = W[id] = W[id] || { n: 0 }; w.n++; }
+          for (const key in s.stats.w || {}) { const g0 = M.find(g => g.key === key); if (!g0) continue; const id = key + '@' + g0.tier, w = W[id] = W[id] || { n: 0 };
+            for (const f in s.stats.w[key]) w[f] = (w[f] || 0) + s.stats.w[key][f]; }
+          const L = M.filter(g => g.key === 'gun_energy'); if (L.length) { const id = 'gun_energy@' + L[0].tier; W[id].energy = (W[id].energy || 0) + (s.stats.gunEnergy || 0); }
+          for (const h of G.designPlaced(s.D).filter(q => q.key === 'hangar')) { const id = 'hangar@' + h.tier, w = W[id] = W[id] || { n: 0 }; w.n++; } }
+        // АНГАРЫ (вопрос пользователя «почему ангаров нет?»): аппарат — отдельный корабль боя (s.craft), его урон и сбитое — ангару его уровня
+        for (const c of B.ships.filter(x => x.side === k && x.craft)) { const id = 'hangar@' + c.craft.type, w = W[id] = W[id] || { n: 0 }, st = c.stats;
+          w.craftN = (w.craftN || 0) + 1; if (!G.BattleSim.alive(c)) w.craftLost = (w.craftLost || 0) + 1;
+          w.dmg = (w.dmg || 0) + (st.dmgDecks || 0); w.dmgSh = (w.dmgSh || 0) + (st.dmgShield || 0); w.dmgCraft = (w.dmgCraft || 0) + (st.dmgToCraft || 0);
+          w.aaKill = (w.aaKill || 0) + (st.missilesShot || 0) + (st.killsCraft || 0); w.ff = (w.ff || 0) + (st.dmgFriendly || 0);
+          for (const key in st.w || {}) { const x = st.w[key]; w.shots = (w.shots || 0) + (x.shots || 0); w.hits = (w.hits || 0) + (x.hits || 0); w.shells = (w.shells || 0) + (x.shells || x.pulses || 0); } }
+        return W; };
+      out = { id: job.id, winner: B.over ? B.winner : null, t: B.t, hpA: hp(0), hpB: hp(1), A: sideStats(0), B: sideStats(1), gA: gunsSide(0), gB: gunsSide(1) };
     } catch (e) { out = { id: job.id, err: String(e && e.stack || e).slice(0, 600) }; }
     process.send(out);
   });
@@ -221,6 +237,9 @@ const KEEP = [
   // смешанные (--mix 2026-12-28 и проверка на зёрнах 3–6): линкор «кинетика + ракеты» сильнее чистой кинетики (13 побед из 14), остальные бьют лучи Л3
   ['Линкор', 'КР', 'Сред', 'Ген', ['нос']], ['Линкор', 'КР', 'Щит', 'Ген', ['нос']], ['Линкор', 'КЛА', 'Сред', 'Ген', ['нос']],
   ['Крейсер', 'КР', 'Щит', 'Ген', ['нос']], ['Крейсер', 'КА', 'Щит', 'Ген', ['нос']], ['Крейсер', 'КЛА', 'Сред', 'Ген', ['нос']],
+  // дредноут (--mix 2026-12-28, проверка на зёрнах 3–6 против К Сред: КРА 8 из 8, ЛА 7, КА 7, КР 6, КЛА 4 из 8) — смеси с ангарами сильнее чистой кинетики
+  ['Дредноут', 'КРА', 'Сред', 'Ген', ['нос']], ['Дредноут', 'ЛА', 'Сред', 'Ген', ['нос']], ['Дредноут', 'КА', 'Сред', 'Ген', ['нос']],
+  ['Дредноут', 'КР', 'Сред', 'Ген', ['нос']], ['Дредноут', 'КЛА', 'Сред', 'Ген', ['нос']], ['Дредноут', 'К', 'Сред', 'Ген', ['нос']],
 ];
 // лучевые — по замеру 2026-12-28 на новых числах луча (20 / 40 / 60 в с): составы пересобраны, лучшие против кинетики своего класса (зёрна 1–4, 8 боёв)
 const KEEP_BEAM = [
@@ -282,10 +301,10 @@ const fam = C => C.wk === 'К' ? 'К' : C.wk === 'Р' ? 'Р' : C.wk === 'КЛ' ?
 // линкоре, раскладка «нос», питание — генераторы; каждый против лучших класса (кинетика, лучи, ракеты), 2 боя на пару (зерно 1 и 2, стороны поменяны).
 //   node tools/battle-types.js --mix [--classes=Эсминец,Крейсер,Линкор]
 if (process.argv.includes('--mix')) (async () => {
-  const t0 = Date.now(), L = [], OUT = path.join(ROOT, 'docs/Замеры', new Date().toISOString().slice(0, 10) + '-бой-смешанные.txt'), flush = () => fs.writeFileSync(OUT, L.join('\n') + '\n');
+  const t0 = Date.now(), L = [], OUT = path.join(ROOT, 'docs/Замеры', new Date().toISOString().slice(0, 10) + '-бой-смешанные' + (arg('classes') ? '-' + arg('classes').replace(/,/g, '-') : '') + '.txt'), flush = () => fs.writeFileSync(OUT, L.join('\n') + '\n');   // свой файл на набор классов: не затирать прежний отчёт
   const KINDS = []; for (let m = 1; m < 16; m++) KINDS.push([...'КЛРА'].filter((_, i) => m & (1 << i)).join(''));
   KINDS.sort((a, b) => a.length - b.length || a.localeCompare(b));
-  const BEST_L = { Эсминец: ['Л', 'Тяж', 'корма'], Крейсер: ['Л3', 'Сред', 'нос'], Линкор: ['Л3', 'Сред', 'нос'] };
+  const BEST_L = { Эсминец: ['Л', 'Тяж', 'корма'], Крейсер: ['Л3', 'Сред', 'нос'], Линкор: ['Л3', 'Сред', 'нос'], Дредноут: ['Л3', 'Сред', 'нос'] };
   L.push('СМЕШАННЫЕ СБОРКИ. ' + new Date().toISOString().slice(0, 10) + '. node tools/battle-types.js --mix. Бой 12 на 12, ИИ — с тактикой лучевых звеньев (2026-12-28).');
   L.push('Состав: К кинетика, Л лучи 2 ур., Р ракеты, А ангары 2 ур. (четверть свободных слотов, целыми палубами); ставка — Сред (двигатели 22 %, щиты 12 % свободных слотов),');
   L.push('Быстр (двигатели 35 %), Щит (щиты 30 %); питание — генераторы; раскладка «нос». Счёт — как в фазе 1 (−0,5…1,5), 2 боя на пару со сменой сторон.');
@@ -293,7 +312,7 @@ if (process.argv.includes('--mix')) (async () => {
   for (const cls of arg('classes', 'Эсминец,Крейсер,Линкор').split(',')) {
     const fm = FORMS.find(x => x[1] === cls)[0], mk = (wk, sp, lay = 'нос') => { const C = compose(fm, wk, sp, 'Ген', 'средняя'); return C && (C.guns.length || (C.hangars || []).length) ? design(C, lay) : null; };
     const refs = [mk('К', 'Сред'), mk(...BEST_L[cls]), mk('Р', 'Сред')].filter(Boolean);
-    const cand = []; for (const wk of KINDS) for (const sp of ['Сред', 'Быстр', 'Щит']) { const d = mk(wk, sp); if (d && !cand.some(x => JSON.stringify(x.decks) === JSON.stringify(d.decks))) cand.push(d); }
+    const cand = []; for (const wk of KINDS.concat(formOf(fm).length >= 6 ? ['Л3'] : [])) for (const sp of ['Сред', 'Быстр', 'Щит']) { const d = mk(wk, sp); if (d && !cand.some(x => JSON.stringify(x.decks) === JSON.stringify(d.decks))) cand.push(d); }
     const R = await Promise.all(cand.map(async d => { const ms = await Promise.all(refs.map(r => r.name === d.name ? null : match(d, r, false))); const real = ms.filter(Boolean);
       return { d, ms, score: real.reduce((a, m) => a + m.score, 0) / Math.max(1, real.length), win: real.reduce((a, m) => a + m.win, 0), n: real.reduce((a, m) => a + m.n, 0), all: { my: [].concat(...real.map(m => m.my)) } }; }));
     R.sort((a, b) => b.score - a.score);
@@ -303,6 +322,47 @@ if (process.argv.includes('--mix')) (async () => {
     L.push(''); flush(); console.error(cls + ': ' + battles + ' боёв, ' + Math.round((Date.now() - t0) / 1000) + ' с');
   }
   L.push('Боёв ' + battles + (errors ? ', ошибок ' + errors : '') + ', ' + Math.round((Date.now() - t0) / 60000) + ' мин.'); flush();
+  for (const w of workers) w.kill(); console.error('записано: ' + path.relative(ROOT, OUT));
+})();
+else // ИТОГОВАЯ РЕЗУЛЬТАТИВНОСТЬ ОРУДИЙ (слово пользователя 2026-12-28: «считаем итоговую результативность орудий, полную статистику»): по каждому классу
+// (эсминец, крейсер, линкор, дредноут) все боевые сборки библиотеки этого класса (типовые, лучевые лучшие, смешанные, дальние) против трёх эталонов класса
+// (кинетика К Сред, лучшие лучи, ракеты Р Сред), 2 боя на пару (зерно 1 и 2, стороны поменяны); копится по орудию «вид × уровень»: нажатия, снаряды и импульсы,
+// попадания, урон в палубы, в щиты, по аппаратам, сбито ракет и аппаратов, промахи, оборванные очереди, ожидание сектора, огонь по своим, энергия лучей.
+//   node tools/battle-types.js --guns [--classes=Эсминец,Крейсер,Линкор,Дредноут]
+if (process.argv.includes('--guns')) (async () => {
+  const t0 = Date.now(), L = [], OUT = path.join(ROOT, 'docs/Замеры', new Date().toISOString().slice(0, 10) + '-орудия-итог.txt'), flush = () => fs.writeFileSync(OUT, L.join('\n') + '\n');
+  const BEST_L = { Эсминец: ['Л', 'Тяж', 'корма'], Крейсер: ['Л3', 'Сред', 'нос'], Линкор: ['Л3', 'Сред', 'нос'], Дредноут: ['Л3', 'Сред', 'нос'] };
+  const ALL = {}, add = (T, W) => { for (const id in W) { const a = T[id] = T[id] || {}; for (const f in W[id]) a[f] = (a[f] || 0) + W[id][f]; } };
+  const fmtRow = (id, w, battles) => { const [key, t] = id.split('@'), tier = +t, sz = G.partSlotSize(tier, key), price = G.partPrice(key, tier) || 0;
+    const dmg = (w.dmg || 0) + (w.dmgSh || 0), per = w.n || 1, presses = w.shots || 0;
+    const shotsOut = w.shells || w.pulses || presses * (GUN_HITS_PER_PRESS[key] || 1);
+    const tail = key === 'hangar' ? '   аппаратов ' + f((w.craftN || 0) / per, 1) + ' на ангар, потеряно ' + f((w.craftLost || 0) / Math.max(1, w.craftN || 0) * 100, 0) + ' %' : '';
+    return '   ' + pd(G.SHIP_PART[key].name.replace(' орудие', '') + ' ' + tier + ' ур.', 22) + lp(f(per / Math.max(1, battles), 1), 7) + lp(f(presses / per, 1), 8) + lp(f(shotsOut / per, 1), 8) +
+      lp(f((w.hits || 0) / Math.max(1, shotsOut) * 100, 0) + ' %', 8) + lp(f((w.flakHits || 0) / per, 1), 7) +
+      lp(f((w.dmg || 0) / per, 0), 8) + lp(f((w.dmgSh || 0) / per, 0), 8) + lp(f(dmg ? (w.dmgSh || 0) / dmg * 100 : 0, 0) + ' %', 7) + lp(f((w.dmgCraft || 0) / per, 1), 7) +
+      lp(f(((w.aaKill || 0) + (w.aaKillFlak || 0)) / per, 2), 7) + lp(f((w.ff || 0) / per, 1), 7) + lp(f((w.burstCut || 0) / per, 1), 7) + lp(f((w.arcWait || 0) / per, 0), 7) +
+      lp(f(presses ? dmg / presses : 0, 1), 8) + lp(f(dmg / per / sz, 0), 8) + lp(f(price ? dmg / per / price * 1000 : 0, 2), 8) + lp(w.energy ? f(dmg / w.energy * 1000, 1) : '—', 8) + tail; };
+  const GUN_HITS_PER_PRESS = { gun_kinetic: 12, gun_energy: 2, gun_missile: 1 };
+  const head = '   ' + pd('орудие', 22) + lp('орудий/бой', 7) + lp('нажатий', 8) + lp('выстр.', 8) + lp('точн.', 8) + lp('подрыв', 7) + lp('в палубы', 8) + lp('в щиты', 8) + lp('щитом', 7) +
+    lp('аппар.', 7) + lp('сбито', 7) + lp('своим', 7) + lp('оборв.', 7) + lp('ждал,с', 7) + lp('за нажат', 8) + lp('на слот', 8) + lp('на 1000кр', 8) + lp('на 1000эн', 8);
+  L.push('ИТОГОВАЯ РЕЗУЛЬТАТИВНОСТЬ ОРУДИЙ. ' + new Date().toISOString().slice(0, 10) + '. node tools/battle-types.js --guns. Бой 12 на 12, ядро BattleSim (спад луча — линейный, тактика лучевых звеньев).');
+  L.push('Сборки класса из библиотеки (типовые, лучевые лучшие, смешанные, дальние) против эталонов класса (К Сред, лучшие лучи, Р Сред), 2 боя на пару. Все числа — НА ОДНО ОРУДИЕ за бой,');
+  L.push('кроме «орудий/бой» (сколько таких орудий в среднем на бою). Точность — попаданий на выстрел (кинетика — снаряд, луч — импульс, ракета — ракета); «подрыв» — неконтактные');
+  L.push('Ангар — как орудие: его урон — урон его аппаратов, «нажатия» — выстрелы аппаратов; в конце строки — аппаратов на ангар и доля потерянных.');
+  L.push('попадания кинетики; «щитом» — доля урона, принятая щитами; «за нажатие», «на слот», «на 1 000 крипты цены орудия», «на 1 000 энергии» (лучи) — урон в палубы + в щиты.', '');
+  for (const cls of arg('classes', 'Эсминец,Крейсер,Линкор,Дредноут').split(',')) {
+    const fm = FORMS.find(x => x[1] === cls)[0], mk = (wk, sp, lay = 'нос') => { const C = compose(fm, wk, sp, 'Ген', 'средняя'); return C && design(C, lay); };
+    const refs = [mk('К', 'Сред'), mk(...BEST_L[cls]), mk('Р', 'Сред')].filter(Boolean);
+    const decksN = formOf(fm).length, pool = G.SHIP_LIBRARY.filter(d => (d.typ || d.beam || d.far) && d.decks.length === decksN && !/^Тип (Охрана|Экспедиционный) /.test(d.name) && (G.gunMounts(d).length || G.designPlaced(d).some(q => q.key === 'hangar')));
+    const T = {}; let nb = 0;
+    await Promise.all(pool.map(d => Promise.all(refs.map(r => r.name === d.name ? null : Promise.all([run(d, r, 1), run(r, d, 2)]).then(rs => { for (const x of rs) { if (x.err) { errors++; console.error(x.err); continue; } nb++; battles++; add(T, x.gA); add(T, x.gB); add(ALL, x.gA); add(ALL, x.gB); } })))));
+    L.push('═════ ' + cls.toUpperCase() + ' — сборок ' + pool.length + ', боёв ' + nb + ' ═════', head);
+    for (const id of Object.keys(T).sort()) L.push(fmtRow(id, T[id], nb));
+    L.push(''); flush(); console.error(cls + ': ' + battles + ' боёв, ' + Math.round((Date.now() - t0) / 1000) + ' с');
+  }
+  L.push('═════ ВСЕ КЛАССЫ ВМЕСТЕ — боёв ' + battles + ' ═════', head);
+  for (const id of Object.keys(ALL).sort()) L.push(fmtRow(id, ALL[id], battles));
+  L.push('', 'Боёв ' + battles + (errors ? ', ошибок ' + errors : '') + ', ' + Math.round((Date.now() - t0) / 60000) + ' мин.'); flush();
   for (const w of workers) w.kill(); console.error('записано: ' + path.relative(ROOT, OUT));
 })();
 else // ПРОВЕРКА ОДНОЙ ПАРЫ на других зёрнах: --duel="Тип Линкор Л3 Сред ГенАкк один борт|Тип Линкор К Сред Ген нос" --seeds=3,4 (поле — 4 системы без потоков по кругу)

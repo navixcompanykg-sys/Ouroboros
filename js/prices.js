@@ -1,10 +1,8 @@
 // Страница «Расценки» (prices.html): три таблицы.
-//   1. Сколько ресурсов в гексе — СЧИТАЕТСЯ из генератора, не вводится. Нужна, чтобы назначать
-//      цены от реальной добычи: в гексе показано столько, сколько возьмёт шахта 1 уровня за
-//      10 минут (ТЗ §8.7), корабль — вдвое меньше.
-//   2. Здания 1 уровня — цена и содержание, ВВОДИТ ПОЛЬЗОВАТЕЛЬ.
-//   3. Оборудование корабля — цена в сырье, ВВОДИТ ПОЛЬЗОВАТЕЛЬ; рядом расчёт по таблице
-//      компонентов (состав × масштаб корабля), чтобы было видно, от чего отклоняешься.
+//   1. Сколько ресурсов в гексе — СЧИТАЕТСЯ из генератора, не вводится: столько возьмёт шахта 1 уровня
+//      за такт (ТЗ §8.7), корабль — COL.SHIP_MINE_K гекса.
+//   2. Здания 1 уровня — сырьё (raw), компоненты, содержание, энергия за такт (en) — ВВОДИТ ПОЛЬЗОВАТЕЛЬ.
+//   3. Оборудование корабля — только показ: состав задан ТЗ §5.7, цена в крипте выводится из него.
 //
 // ПРАВИЛО ХРАНЕНИЯ (CLAUDE.md): всё введённое лежит в файле проекта — data/prices.json через
 // js/store.js. localStorage — только зеркало. Введённое НИКОГДА не перезаписывается кодом:
@@ -15,7 +13,11 @@
   let tbl = null, prices = null, dirty = false;
 
   // ---------- хранилище ----------
-  const BLANK = { v: 3, buildings: {}, parts: {} };
+  // ВЕРСИЯ ФАЙЛА (2026-12-28): файл ведут ещё и инструменты (tools/buildprice.js, tools/minepay2.js поднимали v до 10). Страница принимала
+  // только v = 3, молча брала числа кода — и «Сохранить» затёрла бы файл урезанной версией без raw / en / upgrades. Принимаем любую v ≥ 3,
+  // поля, которых страница не показывает, остаются в объекте как есть.
+  const BLANK = { v: 10, buildings: {}, parts: {} };
+  const okFile = d => !!(d && typeof d === 'object' && +d.v >= 3 && d.buildings);
   // Откуда взялись числа на экране — говорим прямо и всегда. Беда, которую это лечит: страницу
   // открывали двойным щелчком по файлу, fetch к data/ браузер запрещал, и показывалось зеркало
   // из localStorage, то есть СТАРЫЕ цены — молча, без единого намёка.
@@ -31,13 +33,13 @@
 
   async function load() {
     const got = await Store.load('prices');
-    prices = (got.data && got.data.v === 3) ? got.data : JSON.parse(JSON.stringify(BLANK));
+    prices = okFile(got.data) ? got.data : JSON.parse(JSON.stringify(BLANK));
     prices.buildings = prices.buildings || {};
     prices.parts = prices.parts || {};
     showSource(got.from);
     // Файла ещё нет — значит в нём только что вбиты текущие значения кода, и их надо сохранить:
     // показываем «Сохранить» активной, а не делаем вид, что всё уже записано.
-    if (!got.from || !(got.data && got.data.v === 3)) dirty = true;
+    if (!got.from || !okFile(got.data)) dirty = true;
     seed();
   }
   // Пустое место заполняем ТЕКУЩИМИ значениями кода — просьба пользователя «вбей сейчас текущие
@@ -46,10 +48,11 @@
     for (const B of COL_BUILDINGS) {
       const cur = prices.buildings[B.key];
       if (cur) continue;
+      const cp = x => x == null ? undefined : JSON.parse(JSON.stringify(x));
       prices.buildings[B.key] = { s: B.cost.s || 0, c: B.cost.c || 0, b: B.cost.b || 0, uniq: B.cost.uniq || 0,
-        up: B.up || 0, h2: B.h2 || 0, compTier: B.compTier || 1,
-        comp: { struct: (B.comp || {}).struct || 0, compute: (B.comp || {}).compute || 0,
-          bio: (B.comp || {}).bio || 0, energy: (B.comp || {}).energy || 0 } };
+        up: B.up || 0, h2: B.h2 || 0, compTier: B.compTier || 1, raw: cp(B.cost.raw) || {}, en: B.en || 0,
+        enMode: B.enMode, maxLvl: B.maxLvl, upgrades: cp(B.upgrades), upgrade: cp(B.upgrade),
+        comp: Object.fromEntries(MAT_TYPES.map(m => [m.key, (B.comp || {})[m.key] || 0])) };
     }
     for (const P of PARTS) {
       if (prices.parts[P.key]) continue;
@@ -159,7 +162,7 @@
       const avg = st.groupSum[g] / st.hexes, best = st.bestGroup(g);
       return `<tr><td colspan="2"><b>${COL_GROUP_NAME[g]} — вся группа</b></td>` +
         `<td class="n"><b>${n0(avg * K)}</b></td><td class="n"><b>${n0(best * K)}</b></td>` +
-        `<td></td><td class="n"><b>${n0(best * K / 2)}</b></td></tr>`;
+        `<td></td><td class="n"><b>${n0(best * COL.MINE_K * COL.SHIP_MINE_K)}</b></td></tr>`;
     }).join('');
     $('hex-body').innerHTML = rows + groups;
     $('hex-note').innerHTML = `Выборка: ${st.planets} планет, ${n0(st.hexes)} гексов галактики #${World.seed}.
@@ -175,7 +178,7 @@
   // небольшой примерно как шахта»). Пересчитывается на каждый ввод, как и всё остальное.
   function mineValue() {
     const v = prices.buildings.mine_s; if (!v) return 0;
-    return groupValue(v) +
+    return groupValue(v) + rawValue(v) +
       MAT_TYPES.reduce((a, m) => a + ((v.comp || {})[m.key] || 0) * compValue(m.key, v.compTier || 1), 0);
   }
   let mineRef = 0;
@@ -197,14 +200,19 @@
         [1, 2, 3].map(t => `<option value="${t}"${(v.compTier || 1) === t ? ' selected' : ''}>${t}</option>`).join('') + '</select></td>';
       return `<tr><td>${B.name}<i>${B.desc}</i></td>` +
         `<td class="g">${COL_GROUP_NAME[B.upkeep]}</td>` +
-        num('s', 'структурного сырья на постройку') + num('c', 'вычислительного сырья на постройку') +
-        num('b', 'биомассы на постройку — нужна только куполу и ферме') +
+        rawCell(B.key, v) +
         MAT_TYPES.map(m => cnum(m.key)).join('') + tierSel +
         `<td class="n"><input type="number" min="0" step="1" data-b="${B.key}" data-f="uniq" value="${v.uniq}" title="планетарных единиц"></td>` +
         num('up', 'содержание за час, сырьём своего типа; у шахт его нет') +
-        num('h2', 'водорода за такт на энергию') +
+        num('en', 'энергии за такт на 1 уровне (2 ур. × 10, 3 ур. × 30 — COL.EN_LVL)') +
         `<td class="n" data-bval="${B.key}">${totalCell(v, val)}</td></tr>`;
     }).join('');
+  }
+
+  // Сырьё на постройку — по ключам v.raw (конкретное сырьё, RESOURCES); групповые s / c / b — наследство, не показываются.
+  function rawCell(key, v) {
+    const ks = Object.keys(v.raw || {});
+    return '<td class="raw">' + (ks.length ? ks.map(k => `<label>${(RAW_ALL.find(r => r.key === k) || { name: k }).name} <input type="number" min="0" step="10" data-b="${key}" data-raw="${k}" value="${v.raw[k]}"></label>`).join('') : '<span class="s">—</span>') + '</td>';
   }
 
   // ---------- 3. оборудование корабля ----------
@@ -236,7 +244,7 @@
 
   // ---------- эталон стоимости ----------
   function renderValue() {
-    const rows = RESOURCES_OLD.map(r => `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]] || "старое сырьё"}</td>` +
+    const rows = RESOURCES.map(r => `<tr><td>${r.name}</td><td class="g">${COL_GROUP_NAME[COL_KEY_GROUP[r.key]] || '—'}</td>` +
       `<td class="n">${n0(RESOURCE_VALUE[r.key])}</td><td class="n">${(RESOURCE_STATS[r.key] || {}).avg ?? '—'}</td></tr>`).join('');
     // Рецепт компонента — из ТЗ §5.4.1 (compMix в data.js): два ингредиента, а не «3 × своё сырьё».
     const ingName = k => { const r = RAW_ALL.find(x => x.key === k); if (r) return r.name.toLowerCase();
@@ -269,10 +277,10 @@
         const n = DECK_FRAME[k] * d.decks.length;
         cost[k] = (cost[k] || 0) + n; tot += n; val += n * compValue(k, DECK_TIER);
       }
-      return { name: d.name, mods: designModules(d).length, tot, val };
+      return { name: d.name, decks: d.decks.length, mods: designModules(d).length, tot, val };
     }).sort((a, b) => a.val - b.val);
     $('ship-body').innerHTML = rows.map(r =>
-      `<tr><td>${r.name}</td><td class="g">${r.mods} модулей</td><td class="n">${n0(r.tot)}</td>` +
+      `<tr><td>${r.name}</td><td class="g">${r.decks} палуб · ${r.mods} модулей</td><td class="n">${n0(r.tot)}</td>` +
       `<td class="n">${n0(r.val)}</td><td class="n">${mineRef ? (r.val / mineRef).toFixed(1) : '—'}</td></tr>`).join('');
   }
 
@@ -302,10 +310,10 @@
   }
 
   // ---------- улучшения зданий (только показ) ----------
-  // Меры сравнения — шахта: в штуках сырья (как цену шахты задаёт пользователь, 10 000 силикатов) и в крипте
+  // Меры сравнения — шахта: в штуках сырья (unitsOf: сырьё + сырьё внутри компонентов) и в крипте
   function renderUpgrades() {
     const mine = prices.buildings.mine_s || {};
-    const mineUnits = (mine.s || 0) + (mine.c || 0) + (mine.b || 0);
+    const mineUnits = unitsOf(mine);
     const rows = [];
     for (const B of COL_BUILDINGS) {
       const v = prices.buildings[B.key] || {};
@@ -313,7 +321,7 @@
         : v.upgrade ? Array.from({ length: Math.max(0, (v.upgrade.maxLvl || 1) - 1) }, (_, i) => [i + 2, v.upgrade]) : [];
       for (const [to, U] of list) {
         const comp = Object.keys(U.comp || {}).filter(m => U.comp[m] > 0)
-          .map(m => n0(U.comp[m]) + ' ' + MAT_TYPE[m].name.toLowerCase() + ' ' + U.tier + ' ур.').join(', ');
+          .map(m => n0(U.comp[m]) + ' ' + (MAT_TYPE[m] ? MAT_TYPE[m].name.toLowerCase() : m + ' (старый ключ)') + ' ' + U.tier + ' ур.').join(', ');   // в файле бывают ключи прежних видов (bio)
         const raw = Object.keys(U.raw || {}).map(k => n0(U.raw[k]) + ' ' + (RAW_ALL.find(r => r.key === k) || { name: k }).name.toLowerCase()).join(', ');
         // в штуках сырья: сырьё + сырьё внутри компонентов (CRAFT: 50 / 30 / 20)
         const units = Object.values(U.raw || {}).reduce((a, x) => a + x, 0)
