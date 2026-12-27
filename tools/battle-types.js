@@ -36,8 +36,11 @@ const REAC = t => G.SHIP_REACTOR_GEN[t - 1];
 // ---------- 1. СОСТАВ ----------
 const FORMS = [['Корвет Патрульный', 'Корвет'], ['Фрегат', 'Фрегат'], ['Эсминец 1', 'Эсминец'], ['Крейсер 1', 'Крейсер'], ['Линкор 1', 'Линкор']];
 const RANGE = { охрана: { pre: 'Охрана ', ls: ['life_support'], code: 'sys' }, средняя: { pre: '', ls: ['life_support', 'life_support'], code: 'mid' }, эксп: { pre: 'Экспедиционный ', ls: ['life_support@2'], code: 'far' } };
-const SPEED = { Тяж: 0.12, Сред: 0.22, Быстр: 0.35 };
-const WEAP = { К: ['gun_kinetic'], Л: ['gun_energy'], Л3: ['gun_energy'], Р: ['gun_missile'], КЛ: ['gun_kinetic', 'gun_energy'] };
+const SPEED = { Тяж: 0.12, Сред: 0.22, Быстр: 0.35, Щит: 0.22 };   // «Щит» — ставка на щиты: двигатели как у средней, щитам 30 % свободных слотов вместо 12 %
+const SHIELD_K = sp => sp === 'Щит' ? 0.30 : 0.12, HANGAR_K = 0.25;   // ангарам — четверть свободных слотов (целые палубы ангара 2 ур.)
+const WEAP_KEY = { К: 'gun_kinetic', Л: 'gun_energy', Р: 'gun_missile' };
+// вид оружия — буквы: К кинетика, Л лучи (Л3 — лучи 3 ур.), Р ракеты, А ангары; смесь — орудия по очереди, ангары — целыми палубами
+const WEAP = new Proxy({}, { get: (_, wk) => wk === 'Л3' ? ['gun_energy'] : [...String(wk)].filter(c => WEAP_KEY[c]).map(c => WEAP_KEY[c]) });
 const POW = { Ген: { k: 1 }, ГенАкк: { k: 0.5 }, Акк: { k: 0 }, Реактор: { k: 0.5, reactor: true } };
 const t$ = (key, t) => key + (t > 1 ? '@' + t : '');
 const formOf = n => G.SHIP_LIBRARY.find(x => x.name === n).decks.map(d => ({ r: d[0], c: d[1], sec: G.deckSector(d[0], d[1]) }));
@@ -57,19 +60,21 @@ function compose(formName, wk, sp, pw, range) {
   const cit = RANGE[range].ls.concat(['radar']), free = G.CITADEL_SLOTS + n * G.DECK_SLOTS - slotsOf(cit);
   const passive = cit.reduce((a, m) => a + PE(G.modKey(m), G.modTier(m)), 0);
   const e = Math.max(1, Math.round(SPEED[sp] * free)), engines = Array(e).fill('engine');
-  const nSh = n < 1 ? 0 : Math.max(1, Math.round(0.12 * free / G.partSlotSize(ST, 'shield'))), shields = Array(nSh).fill(t$('shield', ST));
-  const base = passive + e * PE('engine', 1) + nSh * PE('shield', ST), P = POW[pw];
+  const nSh = n < 1 ? 0 : Math.max(1, Math.round(SHIELD_K(sp) * free / G.partSlotSize(ST, 'shield'))), shields = Array(nSh).fill(t$('shield', ST));
+  const nH = wk.includes('А') && n >= 3 ? Math.max(1, Math.round(HANGAR_K * free / G.DECK_SLOTS)) : 0, hangars = Array(nH).fill('hangar@2');
+  const base = passive + e * PE('engine', 1) + nSh * PE('shield', ST) + nH * PE('hangar', 2), P = POW[pw];
   const reactor = !P.reactor ? [] : n >= 5 ? ['reactor_atomic@3'] : n >= 3 ? ['reactor_atomic@2', 'armor@2'] : ['reactor_atomic'];
   const rGen = !P.reactor ? 0 : REAC(n >= 5 ? 3 : n >= 3 ? 2 : 1);
   const wsz = G.partSlotSize(T, 'gun_kinetic');
-  for (let w = Math.floor(free / wsz); w >= 0; w--) {
-    const guns = Array.from({ length: w }, (_, i) => t$(WEAP[wk][i % WEAP[wk].length], T)), nL = guns.filter(g => G.modKey(g) === 'gun_energy').length;
+  const gk = WEAP[wk];
+  for (let w = gk.length ? Math.floor(free / wsz) : 0; w >= 0; w--) {
+    const guns = Array.from({ length: w }, (_, i) => t$(gk[i % gk.length], T)), nL = guns.filter(g => G.modKey(g) === 'gun_energy').length;
     const lNeed = nL * PE('gun_energy', T), full = gensFor(base + lNeed - rGen, big), part = gensFor(base + P.k * lNeed - rGen, big);
     const bats = batteriesFor(Math.max(0, slotsOf(full) - slotsOf(part)));
-    const used = slotsOf(engines) + slotsOf(shields) + slotsOf(guns) + slotsOf(reactor) + slotsOf(part) + slotsOf(bats);
+    const used = slotsOf(engines) + slotsOf(shields) + slotsOf(hangars) + slotsOf(guns) + slotsOf(reactor) + slotsOf(part) + slotsOf(bats);
     if (used > free) continue;
     const rest = batteriesFor(free - used);   // остаток слотов — аккумуляторы 1–2 ур. (лёгкие: броня 882 т на слот гасит разгон)
-    return { formName, n, T, ST, wk, sp, pw, range, cit, guns, shields, engines, power: reactor.concat(part), bats: bats.concat(rest), nL, lNeed, base, gen: rGen + part.reduce((a, g) => a + GENB(G.modTier(g)), 0) };
+    return { formName, n, T, ST, wk, sp, pw, range, cit, guns, shields, engines, hangars, power: reactor.concat(part), bats: bats.concat(rest), nL, lNeed, base, gen: rGen + part.reduce((a, g) => a + GENB(G.modTier(g)), 0) };
   }
   return null;
 }
@@ -124,7 +129,7 @@ function layout(C, lay) {
     const arm = C.power.find(m => G.modKey(m) === 'armor'); if (arm && cap[key(at)] >= SZ(arm)) put(at, arm); }
   const rest = C.power.filter(m => G.modKey(m) !== 'reactor_atomic' && !(reac.length && G.modKey(m) === 'armor'));
   // крупные модули первыми (модулю 3 ур. нужна пустая палуба), внутри размера — орудия, щиты, питание, двигатели, запас
-  const items = [].concat(C.guns.map((m, i) => ({ m, c: 'W', i })), C.shields.map((m, i) => ({ m, c: 'S', i })), rest.map(m => ({ m, c: 'O' })), C.engines.map(m => ({ m, c: 'O' })), C.bats.map(m => ({ m, c: 'O' })));
+  const items = [].concat(C.guns.map((m, i) => ({ m, c: 'W', i })), C.shields.map((m, i) => ({ m, c: 'S', i })), rest.map(m => ({ m, c: 'O' })), C.engines.map(m => ({ m, c: 'O' })), (C.hangars || []).map(m => ({ m, c: 'O' })), C.bats.map(m => ({ m, c: 'O' })));
   const rank = { W: 0, S: 1, O: 2 };
   items.sort((a, b) => SZ(b.m) - SZ(a.m) || rank[a.c] - rank[b.c]);
   let ok = true;
@@ -213,6 +218,9 @@ const KEEP = [
   ['Крейсер', 'К', 'Сред', 'Ген', ['нос']], ['Крейсер', 'К', 'Тяж', 'Ген', ['нос', 'борта']], ['Крейсер', 'К', 'Сред', 'Реактор', ['нос']],
   ['Крейсер', 'КЛ', 'Тяж', 'ГенАкк', ['нос']], ['Крейсер', 'К', 'Быстр', 'Ген', ['нос']],
   ['Линкор', 'К', 'Сред', 'Ген', ['нос', 'один борт']], ['Линкор', 'К', 'Тяж', 'Ген', ['нос', 'рассредоточено']],
+  // смешанные (--mix 2026-12-28 и проверка на зёрнах 3–6): линкор «кинетика + ракеты» сильнее чистой кинетики (13 побед из 14), остальные бьют лучи Л3
+  ['Линкор', 'КР', 'Сред', 'Ген', ['нос']], ['Линкор', 'КР', 'Щит', 'Ген', ['нос']], ['Линкор', 'КЛА', 'Сред', 'Ген', ['нос']],
+  ['Крейсер', 'КР', 'Щит', 'Ген', ['нос']], ['Крейсер', 'КА', 'Щит', 'Ген', ['нос']], ['Крейсер', 'КЛА', 'Сред', 'Ген', ['нос']],
 ];
 // лучевые — по замеру 2026-12-28 на новых числах луча (20 / 40 / 60 в с): составы пересобраны, лучшие против кинетики своего класса (зёрна 1–4, 8 боёв)
 const KEEP_BEAM = [
@@ -223,7 +231,7 @@ const KEEP_BEAM = [
 if (process.argv.includes('--write')) {
   const pickOut = (list, beam) => { const out = [], seen = new Set();
     for (const [cls, wk, sp, pw, lays] of list) for (const range of Object.keys(RANGE)) { const fm = FORMS.find(x => x[1] === cls)[0], C = compose(fm, wk, sp, pw, range);
-      for (const lay of lays) { const d = C && design(C, lay); if (!d) { console.error('не встало: ' + [cls, wk, sp, pw, lay, range].join(' ')); process.exit(1); }
+      for (const lay of lays) { const d = C && design(C, lay); if (!d) { console.error('не встало, пропущено: ' + [cls, wk, sp, pw, lay, range].join(' ')); continue; }
         if (beam) d.beam = true; if (!seen.has(d.name)) { seen.add(d.name); out.push(d); } } }
     return out; };
   const out = pickOut(KEEP, false), beams = pickOut(KEEP_BEAM, true);
@@ -269,10 +277,42 @@ function statRow(M) { const my = M.my; return lp(f(avg(my, 'alive'), 1), 6) + lp
 const statHead = 'живых  урон  в щиты получ. нажат. ждали  медл.  дист.  цит.';
 const fam = C => C.wk === 'К' ? 'К' : C.wk === 'Р' ? 'Р' : C.wk === 'КЛ' ? 'КЛ' : 'Л';
 
-// ПРОВЕРКА ОДНОЙ ПАРЫ на других зёрнах: --duel="Тип Линкор Л3 Сред ГенАкк один борт|Тип Линкор К Сред Ген нос" --seeds=3,4 (поле — 4 системы без потоков по кругу)
+// СМЕШАННЫЕ СБОРКИ (слова пользователя 2026-12-28: «ангары и лучи, например, или лучи и ракеты, кинетика со ставкой на скорость или кинетика со ставкой на
+// щиты»; «лучи плюс кинетика, конечно, в общем все возможные варианты»): все сочетания К / Л / Р / А (15) × ставка (средняя, скорость, щиты) на эсминце, крейсере,
+// линкоре, раскладка «нос», питание — генераторы; каждый против лучших класса (кинетика, лучи, ракеты), 2 боя на пару (зерно 1 и 2, стороны поменяны).
+//   node tools/battle-types.js --mix [--classes=Эсминец,Крейсер,Линкор]
+if (process.argv.includes('--mix')) (async () => {
+  const t0 = Date.now(), L = [], OUT = path.join(ROOT, 'docs/Замеры', new Date().toISOString().slice(0, 10) + '-бой-смешанные.txt'), flush = () => fs.writeFileSync(OUT, L.join('\n') + '\n');
+  const KINDS = []; for (let m = 1; m < 16; m++) KINDS.push([...'КЛРА'].filter((_, i) => m & (1 << i)).join(''));
+  KINDS.sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const BEST_L = { Эсминец: ['Л', 'Тяж', 'корма'], Крейсер: ['Л3', 'Сред', 'нос'], Линкор: ['Л3', 'Сред', 'нос'] };
+  L.push('СМЕШАННЫЕ СБОРКИ. ' + new Date().toISOString().slice(0, 10) + '. node tools/battle-types.js --mix. Бой 12 на 12, ИИ — с тактикой лучевых звеньев (2026-12-28).');
+  L.push('Состав: К кинетика, Л лучи 2 ур., Р ракеты, А ангары 2 ур. (четверть свободных слотов, целыми палубами); ставка — Сред (двигатели 22 %, щиты 12 % свободных слотов),');
+  L.push('Быстр (двигатели 35 %), Щит (щиты 30 %); питание — генераторы; раскладка «нос». Счёт — как в фазе 1 (−0,5…1,5), 2 боя на пару со сменой сторон.');
+  L.push('Столбцы на корабль: ' + statHead, '');
+  for (const cls of arg('classes', 'Эсминец,Крейсер,Линкор').split(',')) {
+    const fm = FORMS.find(x => x[1] === cls)[0], mk = (wk, sp, lay = 'нос') => { const C = compose(fm, wk, sp, 'Ген', 'средняя'); return C && (C.guns.length || (C.hangars || []).length) ? design(C, lay) : null; };
+    const refs = [mk('К', 'Сред'), mk(...BEST_L[cls]), mk('Р', 'Сред')].filter(Boolean);
+    const cand = []; for (const wk of KINDS) for (const sp of ['Сред', 'Быстр', 'Щит']) { const d = mk(wk, sp); if (d && !cand.some(x => JSON.stringify(x.decks) === JSON.stringify(d.decks))) cand.push(d); }
+    const R = await Promise.all(cand.map(async d => { const ms = await Promise.all(refs.map(r => r.name === d.name ? null : match(d, r, false))); const real = ms.filter(Boolean);
+      return { d, ms, score: real.reduce((a, m) => a + m.score, 0) / Math.max(1, real.length), win: real.reduce((a, m) => a + m.win, 0), n: real.reduce((a, m) => a + m.n, 0), all: { my: [].concat(...real.map(m => m.my)) } }; }));
+    R.sort((a, b) => b.score - a.score);
+    L.push('═════ ' + cls.toUpperCase() + ' — ' + cand.length + ' составов против: ' + refs.map(sh).join('; ') + ' ═════');
+    L.push('   ' + pd('сборка', 30) + pd('счёт', 7) + pd('побед', 8) + refs.map(r => lp(sh(r).replace(/^[^ ]+ /, '').slice(0, 14), 15)).join('') + '   разгон   ' + statHead);
+    for (const x of R) L.push('   ' + pd(sh(x.d).replace(/ Ген нос$/, ''), 30) + pd(x.score.toFixed(2), 7) + pd(x.win + '/' + x.n, 8) + x.ms.map(m => lp(m ? m.score.toFixed(2) : '—', 15)).join('') + lp(totals(x.d).accel.toFixed(1), 8) + '   ' + statRow(x.all));
+    L.push(''); flush(); console.error(cls + ': ' + battles + ' боёв, ' + Math.round((Date.now() - t0) / 1000) + ' с');
+  }
+  L.push('Боёв ' + battles + (errors ? ', ошибок ' + errors : '') + ', ' + Math.round((Date.now() - t0) / 60000) + ' мин.'); flush();
+  for (const w of workers) w.kill(); console.error('записано: ' + path.relative(ROOT, OUT));
+})();
+else // ПРОВЕРКА ОДНОЙ ПАРЫ на других зёрнах: --duel="Тип Линкор Л3 Сред ГенАкк один борт|Тип Линкор К Сред Ген нос" --seeds=3,4 (поле — 4 системы без потоков по кругу)
 if (arg('duel')) (async () => {
   const all = {}; if (arg('extra')) for (const d of JSON.parse(fs.readFileSync(arg('extra'), 'utf8'))) all[d.name] = d;   // --extra=файл.json — замороженные сборки (до правки чисел)
   for (const [fm] of FORMS) for (const C of comps(fm, 'средняя')) for (const lay of Object.keys(LAYOUTS)) { const d = design(C, lay); if (d && !all[d.name]) all[d.name] = d; }
+  // смешанные (--mix): все сочетания К / Л / Р / А × ставка Сред / Быстр / Щит, питание — генераторы
+  for (const [fm] of FORMS) for (let m = 1; m < 16; m++) { const wk = [...'КЛРА'].filter((_, i) => m & (1 << i)).join('');
+    for (const sp of ['Сред', 'Быстр', 'Щит']) { const C = compose(fm, wk, sp, 'Ген', 'средняя'); if (!C || !(C.guns.length || (C.hangars || []).length)) continue;
+      for (const lay of Object.keys(LAYOUTS)) { const d = design(C, lay); if (d && !all[d.name]) all[d.name] = d; } } }
   const seeds = arg('seeds', '3,4').split(',').map(Number);
   for (const pair of arg('duel').split(';')) { const [a, b] = pair.split('|').map(n => all[n] || libD(n)); if (!a || !b) { console.log('нет сборки: ' + pair); continue; }
     const R = await Promise.all([].concat(...seeds.map(s => [run(a, b, s).then(r => ({ r, sw: 0 })), run(b, a, s).then(r => ({ r, sw: 1 }))])));
