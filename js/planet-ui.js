@@ -750,9 +750,10 @@ const PlanetUI = (() => {
       kv('Токсичность', e.tox + ' из 100') +
       '<div class="note">База планеты ' + e.base + (e.extra ? ' · +' + e.extra * COL.TOX_PER_EXTRA + ' за ' + e.extra + ' секций гексов сверх первой' : '') +
       (e.clean ? ' · −' + e.clean * COL.TOX_CLEAN + ' очистные' : '') + '. Биомасса −' + e.tox + ' %.</div>' +
-      kv('Радиация', e.radiation + ' из 100' + (e.radCut ? ' (−' + e.radCut + ' улучшенные очистные)' : '')) +
+      kv('Радиация', e.radiation + ' из 100' + (e.radAdd || e.radCut ? ' (' + [e.radAdd ? '+' + e.radAdd + ' реакторы' : '', e.radCut ? '−' + e.radCut + ' очистные' : ''].filter(Boolean).join(', ') + ')' : '')) +
       (D => kv('Купола', D.lived + ' заселено из ' + D.domes + ', мест ' + D.slots) +
-        kv('Рост сытого купола', (D.grow1 >= 0 ? '+' : '−') + Math.abs(D.grow1).toFixed(2).replace('.', ',') + ' жит. за такт (2 × Q − 1, Q ×' + D.Q.toFixed(2).replace('.', ',') + ')') +
+        kv('Рост сытого купола', (D.grow1 >= 0 ? '+' : '−') + Math.abs(D.grow1).toFixed(2).replace('.', ',') + ' жит. за такт (Q планеты ×' + D.Q.toFixed(2).replace('.', ',') + ')') +
+        (D.Q < 1 && D.byLvl ? kv('… по уровню купола', D.byLvl.map(x => x.lvl + ' ур. ' + (x.grow >= 0 ? '+' : '−') + Math.abs(x.grow).toFixed(2).replace('.', ',') + (x.n ? ' (' + x.n + ')' : '')).join(' · ')) : '') +
         (col.domes ? kv('Прошлый такт', 'сыты ' + col.domes.fed + ', впроголодь ' + col.domes.part + ', без еды ' + col.domes.starve) : '') +
         '<div class="note">Купол за такт ест один набор: 8 пищи 1 ур. + 3 воды, или 3 пищи 2 ур. + 2 воды, или 1 пищу 3 ур. + 1 воду — сначала лучший. Часть набора — −1 житель, ничего — купол вымирает.</div>')(Colony.domeRates(col, ctxRef.surf)) +
       (b => kv('Условия', '×' + b.all.toFixed(2).replace('.', ',')) +
@@ -972,7 +973,7 @@ const PlanetUI = (() => {
       const U = Colony.upgradeSpec(COL_BUILDING[b.kind], b.lvl + 1), err = Colony.canUpgrade(col, b);
       const price = U ? Object.keys(U.comp || {}).map(m => n0(U.comp[m]) + ' × ' + Colony.compName(m, U.tier).toLowerCase())
         .concat(Object.keys(U.raw || {}).map(k => n0(U.raw[k]) + ' ' + resName(k).toLowerCase())).join(' + ') : '';
-      const effect = b.kind === 'prod' ? 'компоненты ' + (b.lvl + 1) + ' уровня' : U && U.radiation ? 'ещё −' + U.radiation + ' радиации' : '';
+      const effect = b.kind === 'prod' ? 'компоненты ' + (b.lvl + 1) + ' уровня' : U && U.radiation ? 'ещё −' + U.radiation + ' радиации' : b.kind === 'dome' ? '+' + COL.DOME_CAP + ' мест, закроет ' + COL.DOME_SHIELD[b.lvl] * 100 + ' % плохих условий' : '';
       return '<button class="bl" data-upg="' + b.q + ',' + b.r + ',' + b.kind + '" ' + (err ? 'disabled' : '') + '><span>' +
         COL_BUILDING[b.kind].name + ' (' + b.q + ', ' + b.r + ') · уровень ' + b.lvl + '<i>' + (err && !price ? err : (err ? err.replace(/\.$/, '') + '. ' : '') + 'Улучшить: ' + price + (effect ? ' — ' + effect : '')) +
         '</i></span><b>' + (err ? '—' : 'улучшить') + '</b></button>';

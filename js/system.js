@@ -544,7 +544,7 @@
   function launchEco() {
     const e = ship.eco, L = e.legs[0];
     const tof = Math.max(0.5, L.tb - simT);
-    const sol = lambert({ x: ship.x, y: ship.y }, legEnd(L), tof, MU_SUN * sys.star.mass);
+    const sol = lambert({ x: ship.x, y: ship.y }, legEnd(L), tof, MU_SUN * sys.star.mass, L.short);
     const v = sol ? sol.v1 : L.v1;
     e.esc = { t: 0, v0: { x: ship.vx, y: ship.vy }, v1: { x: v.x, y: v.y } }; // скорость сменится плавно (updateCoast)
     useFuel(e.dvDep);
@@ -585,7 +585,7 @@
     }
     if (simT >= e.nextFix && L.tb - simT > 1.5) {
       e.nextFix = simT + 2;
-      const sol = lambert({ x: s.x, y: s.y }, end, L.tb - simT, mu);
+      const sol = lambert({ x: s.x, y: s.y }, end, L.tb - simT, mu, L.short);
       if (sol) {
         const dv = Math.hypot(sol.v1.x - s.vx, sol.v1.y - s.vy);
         if (dv > 1e-6) {
@@ -3474,7 +3474,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     $('g-fuel').innerHTML = `<span>Топливо</span><b>${isFinite(ship.fuelMax) ? fuelPct(ship.fuel) : 'реактор'}</b>`;
     // Радиация космоса в точке корабля — излучение звезды без экрана (starRadiationAt, surface.js),
     // та же формула, что у планет до атмосферы. Звезда — в начале координат.
-    const rad = Math.round(starRadiationAt(sys.gstar, sys.star, Math.hypot(ship.x, ship.y)));
+    const rad = Math.round(starRadiationAt(sys.gstar, sys.star, Math.hypot(ship.x, ship.y), sys.planets));
     $('g-rad').innerHTML = `<span>Радиация</span><b>${rad}</b>`;
   }
 

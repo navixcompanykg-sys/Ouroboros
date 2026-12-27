@@ -120,17 +120,18 @@ function generateSystem(gstar) {
 
   fitOrbits(planets, star, sqrtL);
   growStar(planets, star);
+  spreadOrbits(planets, star);
 
   // Пояс астероидов — полоса вокруг орбиты крупнейшего астероида. Её полуширина
   // ограничена зазором до соседних планет (с их телом и орбитой парковки корабля),
   // чтобы пояс никогда не ложился на чужую орбиту. Не больше 9% радиуса орбиты.
   // Полей может быть несколько — полоса у каждого.
   for (const belt of planets.filter(p => p.type === 'asteroid')) {
-    let room = belt.a * 0.09;
+    let room = orbitWas(belt.a) * 0.09;   // ширина — от орбиты до растяжения: с широким поясом пролёт сквозь него губит корабль
     for (const p of planets) {
       if (p === belt) continue;
       const gap = Math.abs(p.a - belt.a) - p.r - p.clearR - belt.clearR;
-      room = Math.min(room, gap * 0.8);
+      room = Math.min(room, gap * (p.type === 'asteroid' ? 0.45 : 0.8));   // соседнее поле — зазор пополам: полосы не налезают
     }
     belt.beltHalfWidth = Math.max(1, room);
   }
@@ -184,7 +185,7 @@ function farStationBody(sys, i) {
   const omega = p0 ? p0.omega * Math.pow(p0.a / a, 1.5) : 0;
   return { index: i, station: true, starOrbit: true, slot, name: (sys.star && sys.star.name ? sys.star.name : 'Звезда') + ' — дальняя станция ' + (slot + 1),
     type: 'station', a, d: a / AU, phase: slot * 2 * Math.PI / STATION_FAR_SLOTS, omega, period: omega ? 2 * Math.PI / omega : Infinity,
-    tempK: p0 ? Math.round(p0.tempK * Math.sqrt(p0.a / a)) : 30, r: 0.5, clearR: 1, orbitR: 0.9,
+    tempK: p0 ? Math.round(p0.tempK * Math.sqrt(orbitWas(p0.a) / orbitWas(a))) : 30, r: 0.5, clearR: 1, orbitR: 0.9,
     radiusKm: 0, massE: 0, gSurf: 0, mu: 0, rReal: 0, habitable: false, life: 'none', composition: {}, hexRadius: 0 };
 }
 function farStationSlots(busy) {
@@ -515,6 +516,21 @@ function growStar(planets, star) {
   }
 }
 
+// ОРБИТЫ ПО ВСЕЙ СИСТЕМЕ (слово пользователя 2026-12-28 «раздвинуть»): после growStar, без бросков rng. Одна и та же кривая у всех
+// систем: порядок планет прежний, предел PLANET_MAX_A — на месте. Тип, жизнь, d и tempK НЕ пересчитываются — от них условия,
+// поверхность и ресурсы. Первое ядро остаётся у самой звезды (growStar). orbitWas — обратный перевод: «солнечное» расстояние точки,
+// от которого считаются излучение (starRadiationAt) и температура дальней станции, — так они сходятся с условиями планеты рядом.
+const orbitSpread = a => { const L = PLANET_MAX_A * SYSTEM_RADIUS; return L * Math.pow(a / L, ORBIT_SPREAD); };
+const orbitWas = a => { const L = PLANET_MAX_A * SYSTEM_RADIUS; return L * Math.pow(a / L, 1 / ORBIT_SPREAD); };
+function spreadOrbits(planets, star) {
+  planets.forEach((p, i) => {
+    if (i === 0 && p.type === 'core') return;
+    p.a = orbitSpread(p.a);
+    p.period = 240 * Math.pow(p.a / AU, 1.5) / Math.sqrt(star.mass) * ORBIT_SLOW;
+    p.omega = (Math.PI * 2) / p.period;
+  });
+}
+
 // Положение тела на кеплеровой орбите в момент t: уравнение Кеплера E − e·sinE = M методом Ньютона.
 function keplerPos(o, t) {
   const M = o.m0 + o.dir * o.n * t;
@@ -616,7 +632,7 @@ function bhChannel(gstar, stars, radius) {
 // дальней орбиты, и чем ближе к поясу жизни, тем больше концентрация — чтоб мотивировать игрока уворачиваться от потоков
 // планет и потока солнца, которые в будущем будут наносить урон»): радиус — гаусс в логарифме вокруг середины пояса жизни
 // (d = 1,1, как у habitable 0,8…1,4: d = а. е. ÷ √светимости), σ = 0,45 по ln; не ближе двух запретных радиусов звезды и
-// не дальше последней орбиты планеты; угол — любой. Число за такт — по редкости (ANTIMATTER.perTick × индекс).
+// не дальше последней орбиты планеты; угол — любой. Радиус растянут той же кривой, что орбиты (orbitSpread). Число за такт — по редкости (ANTIMATTER.perTick × индекс).
 function antimatterAt(gstar, sys, tick) {
   if (!gstar.bh) return [];
   const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(tick | 0, 0x2c1b3c6d) ^ 0x7a17) >>> 0));
@@ -628,7 +644,7 @@ function antimatterAt(gstar, sys, tick) {
     const [a, b] = ANTIMATTER.clump;
     const q = Math.min(left, a + Math.floor(rng() * (b - a + 1)));
     const g = (rng() + rng() + rng() + rng() - 2) * Math.sqrt(3);             // ≈ гаусс, σ = 1
-    const r = Math.max(rMin, Math.min(rMax, hz * Math.exp(ANTIMATTER.sigmaLn * g)));
+    const r = Math.max(rMin, Math.min(rMax, orbitSpread(hz * Math.exp(ANTIMATTER.sigmaLn * g))));
     const an = rng() * Math.PI * 2;
     left -= q;
     out.push({ id: i, x: Math.cos(an) * r, y: Math.sin(an) * r, q, ph: rng() });

@@ -19,12 +19,13 @@ function stumpffS(z) {
 }
 
 // Задача Ламберта в универсальных переменных (Curtis, алг. 5.2), один виток, прямой ход
-// (против часовой, как планеты). r1, r2 — {x, y}; возвращает {v1, v2} или null.
-function lambert(r1, r2, tof, mu) {
+// (против часовой, как планеты). r1, r2 — {x, y}; возвращает {v1, v2} или null. short — кратчайшей стороной, хоть и против хода
+// планет: на дальних орбитах планеты почти стоят, и к цели «позади» ход по кругу через всю систему дороже разворота.
+function lambert(r1, r2, tof, mu, short) {
   const R1 = Math.hypot(r1.x, r1.y), R2 = Math.hypot(r2.x, r2.y);
   const cross = r1.x * r2.y - r1.y * r2.x, cosd = (r1.x * r2.x + r1.y * r2.y) / (R1 * R2);
   let dth = Math.acos(Math.max(-1, Math.min(1, cosd)));
-  if (cross < 0) dth = 2 * Math.PI - dth;
+  if (cross < 0 && !short) dth = 2 * Math.PI - dth;
   if (dth < 1e-4 || Math.abs(dth - Math.PI) < 1e-4) return null; // вырожденные случаи
   const A = Math.sin(dth) * Math.sqrt(R1 * R2 / (1 - Math.cos(dth)));
   const yz = z => R1 + R2 + A * (z * stumpffS(z) - 1) / Math.sqrt(stumpffC(z));
@@ -37,7 +38,8 @@ function lambert(r1, r2, tof, mu) {
     return (y / C) ** 1.5 * (1 / (2 * z) * (C - 3 * S / (2 * C)) + 3 * S * S / (4 * C)) +
       A / 8 * (3 * S / C * Math.sqrt(y) + A * Math.sqrt(C / y));
   };
-  let lo = -150, hi = 4 * Math.PI * Math.PI - 1e-4;
+  let lo = -2500,   // быстрые дуги дальних орбит — сильные гиперболы
+     hi = 4 * Math.PI * Math.PI - 1e-4;
   if (yz(lo) < 0) { // y должен быть > 0 — поднимаем нижнюю границу до первой точки с y > 0
     let a = lo, b = hi;
     for (let i = 0; i < 40; i++) { const m = (a + b) / 2; if (yz(m) < 0) a = m; else { b = m; if (m - a < 1) break; } }
@@ -116,7 +118,7 @@ function flybyDv(vin, vout, p) {
 
 // Параметры прокладки. Допущения.
 const ECO = {
-  maxT: 300,        // полёт не дольше, с (время игры)
+  maxT: 1200,       // полёт не дольше, с (время игры); орбиты разнесены по всей системе (ORBIT_SPREAD)
   waits: [0, 3, 8, 15, 25, 40, 60, 90], // варианты ожидания окна старта, с
   tofN: 14,         // вариантов времени полёта (геометрически от tofMin до maxT)
   tofMin: 3,
@@ -154,23 +156,24 @@ function planEco(w, start, target, t, opts = {}) {
   };
 
   // Напрямую.
-  const direct = (wait, tof) => {
+  const direct = (wait, tof, short) => {
     const ta = t + wait, s = startAt(ta), e = endAt(ta + tof);
     tries++;
-    const L = lambert(s.r, e.r, tof, w.mu);
+    if (short && s.r.x * e.r.y - s.r.y * e.r.x >= 0) return null;          // кратчайшая и есть ход планет — уже посчитана
+    const L = lambert(s.r, e.r, tof, w.mu, short);
     if (!L || arcTooClose(s.r, L.v1, e.r, w.mu, rMin)) return null;
     const dvDep = depDv(L.v1, s), dvArr = arrDv(L.v2, e);
-    return { wait, tof, dv: dvDep + dvArr, dvDep, dvArr, legs: [{ ta, tb: ta + tof, r1: s.r, v1: L.v1, r2: e.r, v2: L.v2, end: tp || null }] };
+    return { wait, tof, short: !!short, dv: dvDep + dvArr, dvDep, dvArr, legs: [{ ta, tb: ta + tof, short: !!short, r1: s.r, v1: L.v1, r2: e.r, v2: L.v2, end: tp || null }] };
   };
-  for (const wait of waits) for (const tof of tofs) { const c = direct(wait, tof); if (c) consider(c); }
+  for (const wait of waits) for (const tof of tofs) { for (const sh of [false, true]) { const c = direct(wait, tof, sh); if (c) consider(c); } }
   // Уточнение вокруг лучшего прямого — покоординатный поиск.
   if (best) {
-    let { wait, tof } = best, st = 0.25;
+    let { wait, tof, short } = best, st = 0.25;
     for (let i = 0; i < 24; i++) {
       let moved = false;
       for (const [dw, df] of [[0, 1 + st], [0, 1 / (1 + st)], [st * 20, 1], [-st * 20, 1]]) {
         const nw = start.moving ? 0 : Math.min(ECO.waits[ECO.waits.length - 1], Math.max(0, wait + dw)), nf = Math.min(ECO.maxT, Math.max(ECO.tofMin, tof * df));
-        const c = direct(nw, nf);
+        const c = direct(nw, nf, short);
         if (c) { const old = best; consider(c); if (best !== old) { wait = nw; tof = nf; moved = true; } }
       }
       if (!moved) st /= 2;

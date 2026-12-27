@@ -155,16 +155,37 @@ function starRadiation(typeKey, d) {
   const d0 = 0.55 * z[0] / z[1];
   return Math.max(0, Math.min(100, 100 * Math.pow(d0 / Math.max(1e-6, d), 2)));
 }
-// То же по расстоянию в мировых единицах от звезды (sys.star — светимость, gstar — тип).
-function starRadiationAt(gstar, star, r) {
-  return starRadiation(gstar && gstar.type ? gstar.type.key : 'yellow', r / (AU * Math.sqrt(star.lum || 1)));
+// ПРЕДЕЛ РАДИАЦИИ КОСМОСА У САМОЙ ЗВЕЗДЫ — ПО ЕЁ ТИПУ (слово пользователя 2026-12-28: «100 — это уже опасная зона, до 90 вполне допустимо;
+// 100 может быть вблизи опасных звёзд; от типа звезды должна зависеть радиация, которая уменьшается с расстоянием»): 100 — только у нейтронной,
+// чёрной дыры и синей, у прочих ниже. Числа — ДОПУЩЕНИЕ.
+const STAR_RAD_MAX = { neutron: 100, blackhole: 100, blue: 100, protostar: 90, white: 90, yellow: 80, nebula: 75, red: 70 };
+// РАДИАЦИЯ КОСМОСА на расчётном расстоянии d (p.d планеты): обратный квадрат, у звезды — предел типа; к месту, где кривая даёт 100, предел ниже
+// на 10 %: ближе к звезде всегда больше. ОДНА функция на космос и на планету: планета = космос × (1 − экран атмосферы) (planetConditions).
+function spaceRadiation(key, d) {
+  const z = RAD_Z[key] || RAD_Z.yellow, x = Math.sqrt(d / (0.55 * z[0] / z[1]));
+  return Math.min(starRadiation(key, d), (STAR_RAD_MAX[key] || STAR_RAD_MAX.yellow) * (1 - 0.1 * Math.min(1, x)));
+}
+// Радиация космоса в точке карты: r — мировые единицы от звезды. Расчётное расстояние берётся ПО ПЛАНЕТАМ системы: на орбите планеты — ровно её p.d,
+// между планетами — плавно (в логарифмах), ближе первой и дальше последней — по обратному переводу орбит (orbitWas).
+function starRadiationAt(gstar, star, r, planets) {
+  const key = gstar && gstar.type ? gstar.type.key : 'yellow', P = planets || [];
+  r = Math.max(1e-6, r);
+  let d;
+  if (!P.length) d = orbitWas(r) / (AU * Math.sqrt(star.lum || 1));
+  else if (r <= P[0].a) d = P[0].d * orbitWas(r) / orbitWas(P[0].a);
+  else {
+    let i = 1; while (i < P.length && P[i].a < r) i++;
+    const A = P[i - 1], B = P[i];
+    d = B ? A.d * Math.pow(B.d / A.d, Math.log(r / A.a) / Math.log(B.a / A.a)) : A.d * orbitWas(r) / orbitWas(A.a);
+  }
+  return spaceRadiation(key, d);
 }
 function planetConditions(p, gstar, env) {
   const clamp = x => Math.max(0, Math.min(100, x));
   const volc = clamp((env.tectonic || 0) * 100);
   const pressure = env.atmo ? clamp(({ core: 0, hot: 15, rocky: 25, cold: 10, gas: 90, asteroid: 0 }[p.type] || 0) + volc * 0.3) : 0;
   const shield = Math.min(0.85, pressure / 100 * 0.85);
-  const radiation = Math.round(starRadiation(gstar && gstar.type ? gstar.type.key : 'yellow', p.d > 0 ? p.d : 1) * (1 - shield));
+  const radiation = Math.round(spaceRadiation(gstar && gstar.type ? gstar.type.key : 'yellow', p.d > 0 ? p.d : 1) * (1 - shield));
   const base = { core: 5, hot: 40, rocky: 10, cold: 15, gas: 60, asteroid: 5 }[p.type] || 10;
   const toxicity = Math.round(clamp(base + volc * 0.4 + radiation * 0.2 + pressure * 0.1));
   // gSurf — тяжесть на поверхности, следствие массы и радиуса тела (planetPhysics в gen.js), не

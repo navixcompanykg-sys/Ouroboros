@@ -140,6 +140,9 @@ const COL = {
   FOOD_KEEP: 4,          // ДОПУЩЕНИЕ: колония держит запас пищи на столько тактов потребления
 
   DOME_CAP: 10,          // купол уровня L держит 10 × L жителей
+  // КУПОЛ СТАРШЕГО УРОВНЯ ЗАКРЫВАЕТ ЧАСТЬ ПЛОХИХ УСЛОВИЙ (решение пользователя 2026-12-28: 2 ур. — 25 %, 3 ур. — 50 % недостающего до нормы, «это касается
+  // только этого купола»): Q купола = Q + (1 − Q) × доля, если Q планеты меньше 1. По уровню купола 1 / 2 / 3.
+  DOME_SHIELD: [0, 0.25, 0.5],
 
   // ТОКСИЧНОСТЬ (решения пользователя 2026-11-27, ТЗ §8.21). У планеты есть базовая токсичность
   // 0…100 (surface.js planetConditions, формула v2); колония её меняет: на гексе может стоять несколько
@@ -152,6 +155,8 @@ const COL = {
   // терраформирование не загрязняют.
   TOX_PER_EXTRA: 1,
   TOX_CLEAN: 10,         // очистные сооружения — −10 (число пользователя)
+  RAD_REACTOR: 1,        // атомный реактор — +1 радиации за уровень (число пользователя 2026-12-28)
+  RAD_CLEAN: 1,          // очистные — −1 радиации каждые (число пользователя 2026-12-28)
   TOX_MAX: 100,
 
   CRYPTO_START: 20000,   // крипта, с которой начинает высаженная колония: деньги игрока,
@@ -330,7 +335,7 @@ const COL_BUILDINGS = [
     // эквивалентно корабельным… значения кратные 5 000»): состав = 18 модулей корабля 1 ур., модуль даёт 50 энергии в
     // секунду = 30 000 за такт (600 с) → 540 000 за такт. Было 1 000 — со времён, когда модуль давал 1 000 в секунду.
     upkeep: 's', up: 0, h2: 0, work: true, maxLvl: 1, enOut: [0, 18 * SHIP_REACTOR_GEN[0] * 600],
-    desc: 'Даёт 1 000 энергии за такт без топлива; платит только содержание' },
+    desc: 'Даёт 540 000 энергии за такт без топлива; платит только содержание. Повышает радиацию планеты на 1' },
   // ПРОИЗВОДСТВО ДЕЛАЕТ КОМПОНЕНТЫ НЕ ВЫШЕ СВОЕГО УРОВНЯ (решение пользователя 2026-11-28): 1 уровень —
   // только компоненты 1 уровня; чтобы прокачать — заплатить компонентами 1 уровня и сырьём 2 уровня,
   // со 2 на 3 — компонентами 2 уровня и сырьём 3 уровня; «в несколько раз дороже зданий — минимум в
@@ -356,7 +361,7 @@ const COL_BUILDINGS = [
   { key: 'mfarm', name: 'Майнинг-ферма', cost: {}, comp: { struct: 47, compute: 94, bio: 20, energy: 159 }, upkeep: 's', up: 70, h2: 0, work: true, maxLvl: 3,
     desc: 'Жжёт энергию в крипту: 100/200/300 энергии → 100/150/200 крипты по уровню' },
   { key: 'dome', name: 'Купол', cost: { s: 220, b: 110 }, upkeep: 's', up: 50, h2: 10, work: false,
-    desc: 'Жильё: 10 мест на уровень. Содержится твёрдым сырьём и водородом' },
+    desc: 'Жильё: 10 мест на уровень. Купол 2 уровня закрывает 25 % плохих условий планеты, 3 уровня — 50 %' },
   // Космодром — из компонентов 2 УРОВНЯ (решение пользователя 2026-11-28: «космодром нужно делать из
   // компонентов второго уровня»). compTier — уровень компонентов в цене здания, по умолчанию 1;
   // ведётся на prices.html вместе с ценой.
@@ -374,7 +379,7 @@ const COL_BUILDINGS = [
   { key: 'eco', name: 'Очистные сооружения', cost: {}, comp: { struct: 53, compute: 27, bio: 48, energy: 32 }, compTier: 2,
     upgrade: { comp: { struct: 19, compute: 22, bio: 30, energy: 9 }, tier: 3, maxLvl: 3, radiation: 10 },
     upkeep: 's', up: 0, h2: 5, work: true,
-    desc: 'Снижают токсичность планеты на 10; улучшение (компоненты 3 ур.) — ещё −10 радиации за ступень' },
+    desc: 'Снижают токсичность планеты на 10 и радиацию на 1; улучшение (компоненты 3 ур.) — ещё −10 радиации за ступень' },
   // ЗДАНИЯ ИЗ ТЗ §8.7, КОТОРЫХ ЕЩЁ НЕТ В ИГРЕ (замечание пользователя 2026-11-28: «это не все типы
   // зданий, что есть в игре»). Стоят в списке, чтобы пользователь задал им цену на prices.html
   // (сырьё, компоненты, их уровень); строить нельзя (todo), пока не сделано их действие.
@@ -2050,8 +2055,12 @@ const Colony = (() => {
     const base = env.toxicity != null ? env.toxicity : 0;
     const tox = Math.max(0, Math.min(COL.TOX_MAX, base + COL.TOX_PER_EXTRA * extra - COL.TOX_CLEAN * clean));
     // Улучшенные очистные (уровень 2+) снимают радиацию: −10 за каждую ступень сверх первой.
-    const radCut = live(col).reduce((a, b) => a + (b.kind === 'eco' && COL_BUILDING.eco.upgrade ? (b.lvl - 1) * (COL_BUILDING.eco.upgrade.radiation || 0) : 0), 0);
-    return { base, extra, clean, tox, radCut, terra: terraformed(col), bio: 1 - tox / 100, radiation: Math.max(0, (env.radiation || 0) - radCut), atmo: env.atmo !== false, tempK: env.tempK };
+    const radCut = live(col).reduce((a, b) => a + (b.kind === 'eco' ? COL.RAD_CLEAN + (COL_BUILDING.eco.upgrade ? (b.lvl - 1) * (COL_BUILDING.eco.upgrade.radiation || 0) : 0) : 0), 0);
+    // РАДИАЦИЯ (слово пользователя 2026-12-28): атомный реактор повышает на 1 за каждый уровень, очистные снижают на 1 каждые — сверх прежних −10 за ступень
+    // улучшения. radRaw — до обрезки 0…100: им меряют последствия постройки (toxGrow), иначе снятое «в минус» считалось бы дважды.
+    const radAdd = live(col).reduce((a, b) => a + (b.kind === 'reactor' ? COL.RAD_REACTOR * b.lvl : 0), 0);
+    const radRaw = (env.radiation || 0) + radAdd - radCut;
+    return { base, extra, clean, tox, radCut, radAdd, radRaw, terra: terraformed(col), bio: 1 - tox / 100, radiation: Math.max(0, Math.min(100, radRaw)), atmo: env.atmo !== false, tempK: env.tempK };
   }
   // ---------- КУПОЛА: ПИЩА, ВОДА, НАСЕЛЕНИЕ (ТЗ §5.6, решения пользователя 2026-12-04) ----------
   // Места куполов по убыванию: жители живут ПЛОТНО и при любой смене лимита переселяются
@@ -2065,6 +2074,16 @@ const Colony = (() => {
   // КУПОЛ СТАРШЕГО УРОВНЯ ЕСТ БОЛЬШЕ (решение пользователя 2026-12-09: «потребление пищи куполами выше
   // уровнем нужно повышать, так как там больше вместимость населения»): за такт купол уровня L съедает
   // L наборов DOME_MEAL — столько же, сколько L куполов 1 уровня с тем же числом мест (10 × L).
+  // РОСТ КУПОЛА СВОЙ У КАЖДОГО: domeRaw — 2Q − 1 с защитой уровня (COL.DOME_SHIELD), domeG — в пределах −1…+1.
+  const domeRaw = (Q, lvl) => 2 * (Q < 1 ? Q + (1 - Q) * (COL.DOME_SHIELD[Math.min(COL.DOME_SHIELD.length, Math.max(1, lvl || 1)) - 1] || 0) : Q) - 1;
+  const domeG = (Q, lvl) => Math.max(-1, Math.min(1, domeRaw(Q, lvl)));
+  // Рост колонии со смешанными куполами одним числом — среднее по жителям (жителей нет — по местам, куполов нет — купол 1 ур.): им меряют последствия
+  // стройки, очистные и цену жителя. Жители стоят плотно в старших куполах (domeLoad), поэтому пустые младшие рост не портят.
+  function domeAvg(col, Q) {
+    const load = domeLoad(col), by = load.some(d => d.n > 0) ? 'n' : 'cap', w = load.reduce((a, d) => a + d[by], 0);
+    return w > 0 ? load.reduce((a, d) => a + d[by] * domeRaw(Q, d.lvl), 0) / w : domeRaw(Q, 1);
+  }
+  const domeAvgG = (col, Q) => Math.max(-1, Math.min(1, domeAvg(col, Q)));
   // mealsNow — наборов за такт у всех заселённых куполов: ею меряются запасы пищи и сырья под неё.
   const mealsNow = col => domeLoad(col).reduce((a, d) => a + (d.n > 0 ? d.lvl : 0), 0);
   // Лучший набор, который купол может съесть целиком: 3 ур., затем 2-й, затем 1-й («Сначала лучшую»).
@@ -2302,14 +2321,15 @@ const Colony = (() => {
     if (col.station) farmCapStep(col, L, farm);
     const Q = birthEnv(col, surf).all;
     // На станции население НЕ РАСТЁТ — его привозят (ТЗ §8.36); условия станции всегда оптимальны.
-    const grow1 = col.station ? 0 : Math.max(-1, Math.min(1, 2 * Q - 1));   // рост сытого купола за такт
+    const gOf = lvl => col.station ? 0 : domeG(Q, lvl), grow1 = col.station ? 0 : domeAvgG(col, Q);   // рост сытого купола за такт — свой у каждого уровня; grow1 — средний по жителям
+    let plus = 0;                                                       // Σ рост × жители сытых куполов, где он в плюсе
     let fed = 0, part = 0, starve = 0, dead = 0, dPop = 0, eat = { 1: 0, 2: 0, 3: 0 };
     for (const d of lived) {
       const l = fullMeal(col, d.lvl);
       if (l) {                                                          // полный набор (× уровень купола)
         const m = COL.DOME_MEAL[l];
         col.comp['food' + l] -= d.lvl * m.food; col.stock.water -= d.lvl * m.water; eat[l] += d.lvl;
-        fed++; if (grow1 < 0) dPop += grow1;                             // плохие условия — убыль по-прежнему с купола
+        fed++; const g = gOf(d.lvl); if (g < 0) dPop += g; else plus += g * d.n;   // плохие условия — убыль по-прежнему с купола
         continue;
       }
       // Часть набора: берётся всё, что осталось, на лучший уровень, где что-то есть.
@@ -2329,7 +2349,8 @@ const Colony = (() => {
     // мест)² × доля сытых куполов. Прежде рос КАЖДЫЙ сытый заселённый купол на 2Q − 1 за такт — колония в 60 жителей росла на 6
     // за такт, пустой купол заполнялся за два такта. GROW_K = 0,4 подобран так, что при половине пустых мест (купола наперёд)
     // темп прежний; почти полные купола (свободно 10–15 %) растут в 12–25 раз медленнее.
-    if (grow1 > 0 && fed > 0 && slots > 0) dPop += COL.GROW_K * grow1 * (col.pop || 0) * Math.pow(Math.max(0, slots - (col.pop || 0)) / slots, 2) * fed / lived.length;
+    // Купола разного уровня: каждый сытый добавляет свой рост × своих жителей (2026-12-28), минус одних и плюс других складываются.
+    if (plus > 0 && slots > 0) dPop += COL.GROW_K * plus * Math.pow(Math.max(0, slots - (col.pop || 0)) / slots, 2);
     // Дробная часть роста копится; рост — только пока есть свободные места (ДОПУЩЕНИЕ: полные
     // купола не растут, ТЗ §5.6 — вопрос пользователю открыт).
     col.grow = (col.grow || 0) + dPop;
@@ -2339,13 +2360,13 @@ const Colony = (() => {
     while (col.grow <= -1 && col.pop > 0) { col.grow += 1; col.pop--; }
     if (col.pop <= 0) col.grow = Math.max(0, col.grow);
     if (col.grow >= 1) col.grow = 0;                                   // упёрлись в места
-    col.domes = { slots, domes: load.length, lived: lived.length, fed, part, starve, Q, grow1, farm, eat };
+    col.domes = { slots, domes: load.length, lived: lived.length, fed, part, starve, Q, grow1, grow0: gOf(1), farm, eat };
   }
   // Сводка куполов для интерфейса и проверок (без изменения колонии): места, Q и рост сытого купола.
   function domeRates(col, surf) {
     const load = domeLoad(col), Q = birthEnv(col, surf).all;
     return { slots: load.reduce((a, d) => a + d.cap, 0), domes: load.length, lived: load.filter(d => d.n > 0).length,
-      Q, grow1: Math.max(-1, Math.min(1, 2 * Q - 1)) };
+      Q, grow1: domeAvgG(col, Q), byLvl: [1, 2, 3].map(l => ({ lvl: l, n: load.filter(d => d.lvl === l).length, grow: domeG(Q, l) })) };
   }
   // Множители рождаемости по условиям планеты с поправкой колонии на токсичность (raceFactors).
   function birthEnv(col, surf) {
@@ -5248,15 +5269,17 @@ const Colony = (() => {
   // отрицательный хуже (2026-12-11: при росте −0,71 со старта прежнее «после ≤ 0» запрещало любую шахту, и Варскну b
   // не поставила шахту воды). Одна мерка на автостройку и на «планета заполнена» (hubStep).
   // Рост сытого купола (2Q − 1) сейчас и после застройки в added секций — одна мерка для запрета и для цены токсичности.
-  function toxGrow(col, surf, added) {
-    const e = ecology(col, surf), env = Object.assign({}, envOf(col, surf), { radiation: e.radiation });
-    const unheld = (e.clean - ecoHeld(col)) * COL.TOX_CLEAN;   // очистные без потока содержания не засчитываем
-    const g = t => 2 * raceFactors(env, Math.max(0, Math.min(COL.TOX_MAX, t)), col.race).all - 1;
-    return { now: g(e.tox + unheld), after: g(e.tox + unheld + added * COL.TOX_PER_EXTRA) };
+  // rad — на сколько постройка меняет радиацию (radOfKind: реактор +1, очистные −1).
+  function toxGrow(col, surf, added, rad) {
+    const e = ecology(col, surf), env = envOf(col, surf), n = e.clean - ecoHeld(col), unheld = n * COL.TOX_CLEAN;   // очистные без потока содержания не засчитываем
+    const g = (t, r) => domeAvg(col, raceFactors(Object.assign({}, env, { radiation: Math.max(0, Math.min(100, r)) }), Math.max(0, Math.min(COL.TOX_MAX, t)), col.race).all);
+    const R = e.radRaw + n * COL.RAD_CLEAN;
+    return { now: g(e.tox + unheld, R), after: g(e.tox + unheld + added * COL.TOX_PER_EXTRA, R + (rad || 0)) };
   }
-  function toxKillsAt(col, surf, added) {
-    if (!(added > 0) || !live(col).some(b => b.kind === 'dome')) return false;
-    const { now, after } = toxGrow(col, surf, added);
+  const radOfKind = kind => kind === 'reactor' ? COL.RAD_REACTOR : kind === 'eco' ? -COL.RAD_CLEAN : 0;   // радиация от новой постройки 1 уровня
+  function toxKillsAt(col, surf, added, rad) {
+    if (!(added > 0 || rad > 0) || !live(col).some(b => b.kind === 'dome')) return false;
+    const { now, after } = toxGrow(col, surf, added, rad);
     return now > 0 ? after <= 0 : after < now - 1e-9;
   }
   // ЦЕНА ТОКСИЧНОСТИ ДЛЯ РОСТА, крипты за такт (2026-12-14, разбор Нуильфе-131 b: токсичность 21 → 52, рост купола 0,67 → 0,02 —
@@ -5284,12 +5307,12 @@ const Colony = (() => {
     const H = col.toxHold;
     if (!H || col.t - H.t >= COL.DAY_TICKS || !toxKillsAt(col, surf, H.added)) return false;
     if (live(col).filter(b => b.kind === 'eco').length > ecoHeld(col)) return false;   // стоящие без потока содержания — новые не помогут
-    return toxGrow(col, surf, H.added - COL.TOX_CLEAN / COL.TOX_PER_EXTRA).after > 0 && H.v > ecoCost();
+    return toxGrow(col, surf, H.added - COL.TOX_CLEAN / COL.TOX_PER_EXTRA, -COL.RAD_CLEAN).after > 0 && H.v > ecoCost();
   }
   function ecoGain(col, surf) {
     if (isShift(col) || !(col.pop > 0) || !((col.domes || {}).slots > col.pop)) return 0;
     const L = live(col).filter(b => b.kind === 'eco'); if (L.length > ecoHeld(col)) return 0;
-    const { now, after } = toxGrow(col, surf, -COL.TOX_CLEAN / COL.TOX_PER_EXTRA), dg = Math.min(1, Math.max(0, after)) - Math.min(1, Math.max(0, now));   // рост купола не выше 1 — предел domeStep
+    const { now, after } = toxGrow(col, surf, -COL.TOX_CLEAN / COL.TOX_PER_EXTRA, -COL.RAD_CLEAN), dg = Math.min(1, Math.max(0, after)) - Math.min(1, Math.max(0, now));   // рост купола не выше 1 — предел domeStep
     if (!(dg > 1e-9)) return 0;
     return COL.GROW_K * dg * col.pop * COL.GROW_AHEAD * COL.GROW_AHEAD * popPrice(col, surf).V - ecoCost();
   }
@@ -5314,7 +5337,7 @@ const Colony = (() => {
   // ЧЕМ ДОБРАТЬ ЛЮДЕЙ: null — роста хватает (или очистные ради места под шахту, ecoRoom); иначе очистные или купол наперёд — что даёт недостающих людей дешевле (цена ÷ прирост в пределах нехватки).
   function growPick(col, surf) {
     if (isShift(col) || !(col.pop > 0)) return null;
-    const need = growNeed(col), slots = domeCap(col), G = toxGrow(col, surf, -COL.TOX_CLEAN / COL.TOX_PER_EXTRA), base = growDay(col, G.now, slots);
+    const need = growNeed(col), slots = domeCap(col), G = toxGrow(col, surf, -COL.TOX_CLEAN / COL.TOX_PER_EXTRA, -COL.RAD_CLEAN), base = growDay(col, G.now, slots);
     const room = () => ecoRoom(col, surf) ? 'eco' : null;
     if (base >= need) return room();
     const price = kind => valueOfRaw((COL_BUILDING[kind].cost && COL_BUILDING[kind].cost.raw) || {});
@@ -5582,7 +5605,7 @@ const Colony = (() => {
     const toxTick = added => added * COL.TOX_PER_EXTRA / 100 * (isShift(col)
       ? Object.entries(col.minedNow || {}).reduce((a, [k, v]) => a + v * RV(k), 0) : ((col.minedNow || {}).biomass || 0) * RV('biomass'))
       + toxGrowLoss(col, surf, added);   // и рост куполов, который отнимает токсичность (2026-12-14)
-    const toxKills = added => toxKillsAt(col, surf, added);
+    const toxKills = (added, rad) => toxKillsAt(col, surf, added, rad);
     // Улучшение, чьё содержание поток не покроет, — не делаем (снос потом); недостающее — в заказ маршрутам.
     const upShortErr = b => {
       const sh = upkeepShort(col, b.kind, b.lvl + 1, b);
@@ -5908,16 +5931,18 @@ const Colony = (() => {
     //     Ильварск и Веор вымерли так при целых зданиях: токсичность 44–45, очистных не было — они
     //     стояли на 9-й ступени, до которой колония не доходила.
     if (!goal && have('dome')) {
-      const e = ecology(col, surf), env = Object.assign({}, envOf(col, surf), { radiation: e.radiation });
-      const grow = t => 2 * raceFactors(env, t, col.race).all - 1;
-      const now = grow(e.tox), after = grow(Math.max(0, e.tox - COL.TOX_CLEAN));
+      const e = ecology(col, surf), env = envOf(col, surf);
+      const grow = (t, r) => domeAvg(col, raceFactors(Object.assign({}, env, { radiation: Math.max(0, Math.min(100, r)) }), t, col.race).all);
+      const now = grow(e.tox, e.radRaw), after = grow(Math.max(0, e.tox - COL.TOX_CLEAN), e.radRaw - COL.RAD_CLEAN);
       // ОЧИСТНЫЕ — БЛИЖАЙШАЯ ЦЕЛЬ (решение пользователя 2026-12-11: «нужно строить очистные, и если не удаётся —
       // выносить дальнейшее развитие на луны, планеты с вахтами или станции, пока не наберётся ресурсов на очистные,
       // что станут целью ближайшей»). Очистным нужны компоненты 2 ур.: пока их нет, «хочу очистные» каждый такт
       // ставило цель, стройка падала молча — и вся лестница стояла (Варскну b, Улвеэл d вымерли за 4–8 суток).
       // Теперь путь: производство → улучшение до уровня компонентов → компоненты (col.ecoGoal держит заказы
       // производству на очистные, goalSpec); всё, что добавляет токсичность дома, уходит кораблям (mineForNew).
-      if (now < 0 && after > now + 1e-9) {
+      // Токсичности уже нет, осталась радиация (−1 за очистные): строим, только если чистая планета и правда растёт. Иначе мешает другое (холод, давление,
+      // тяжесть) — очистные одни за другими его не исправят, нужен купол старшего уровня (ступень 3в, DOME_SHIELD).
+      if (now < 0 && after > now + 1e-9 && (e.tox > 0 || grow(0, 0) >= 0)) {
         const why = 'население убывает от токсичности ' + e.tox + ': рост ' + now.toFixed(2) + ' → ' + after.toFixed(2);
         if (!col.ecoGoal) note(col, 'Цель — очистные: ' + why);
         col.ecoGoal = true;
@@ -6222,7 +6247,9 @@ const Colony = (() => {
       // чего не хватает, чтобы прокормить все купола и ещё один, — той же пищей 1 ур., что досчитывает sets1
       const eat1 = Math.max(0, meals - sets2) * per1, feedLack = feedOk || !y1 ? [] : [['water', water0 - drinkAll - sets2 * (R2.raw.water || 0) * per2], ['regolith', (mined.regolith || 0) - other('regolith')]].filter(x => x[1] < eat1 * (R1.raw[x[0]] || 0)).map(x => x[0]);
       // МОЖНО ЛИ ЕЩЁ КУПОЛ (для вахт, subPlan): сытый купол растёт, своя добыча кормит ещё один, есть гекс.
-      { const h0 = autoHex(col, surf, 'dome'); col.domeCan = !!(D && D.grow1 > 0 && feedOk && h0 && !toxKills(hexCells(col, h0) > 0 ? COL_BUILDING.dome.cells : 0)); }
+      // Новый купол — 1 уровня: условия планеты он не смягчает, поэтому ставится, только если растёт и сам (grow0), а не за счёт старших.
+      const new1 = !!D && (D.grow0 == null ? D.grow1 : D.grow0) > 0;
+      { const h0 = autoHex(col, surf, 'dome'); col.domeCan = !!(D && D.grow1 > 0 && new1 && feedOk && h0 && !toxKills(hexCells(col, h0) > 0 ? COL_BUILDING.dome.cells : 0)); }
       // Житель ждёт вахту (col.paxWant) — купол ставим по одним условиям «прокормим и есть место», без проверок
       // тесноты фермы и безработных: он и нужен ради нового жителя (решение пользователя 2026-12-11).
       const forSub = (col.paxWant || 0) > 0 && col.domeCan;
@@ -6239,21 +6266,36 @@ const Colony = (() => {
       // КУПОЛ НУЖЕН, А ВОДЫ ИЛИ РЕГОЛИТА НА ВСЕ КУПОЛА НЕТ — сперва шахта на них: иначе запрет купола запер бы рост (Уроки §13, п. 16)
       if (wantDome && !feedOk && feedLack.length && freeHand() && !sites(col).some(st => COL_MINES[st.kind])) for (const k of feedLack) {
         const m = !goal && !dumping(col, k) && mineForNew([k], 'под новый купол: на все купола не хватает — ' + rawName(k), 'need'); if (m) goal = m; }
+      // УСЛОВИЯ ГУБЯТ КУПОЛА, А ОЧИСТНЫЕ УЖЕ НЕ ПОМОГАЮТ (ступень 3б прошла): улучшение купола закрывает часть условий (DOME_SHIELD). Берётся старший —
+      // жители переселяются в него первыми. Нет ни компонентов, ни сырья на них — заказ маршрутам, лестница идёт дальше: шахты на это сырьё не запираем.
+      const domeUpOk = b => { const U = upgradeSpec(COL_BUILDING.dome, b.lvl + 1);
+        return !!U && b.lvl < (U.maxLvl || COL_BUILDING.dome.maxLvl || 1) && (U.tier || 1) <= (prodB ? prodB.lvl : 0); };
+      const domeTop = () => L.filter(b => b.kind === 'dome' && !b.dead && domeUpOk(b)).sort((a, b) => b.lvl - a.lvl)[0];
+      if (!goal && D && D.grow1 < 0 && D.Q < 1 && !sites(col).some(st => st.upgrade && st.kind === 'dome')) {
+        const d = domeTop();
+        if (d && domeG(D.Q, d.lvl + 1) > domeG(D.Q, d.lvl) && !upShortErr(d)) {
+          const U = upgradeSpec(COL_BUILDING.dome, d.lvl + 1), T = U.tier || 1, raw = {};
+          for (const m in U.comp || {}) { const n = U.comp[m] - ((col.comp || {})[m + T] || 0); if (n > 0) compToRaw((k, v) => { raw[k] = (raw[k] || 0) + v; }, m + T, n); }
+          const no = Object.keys(raw).filter(k => freeForBuild(col, k) < raw[k]);
+          if (!no.length) goal = parGoal({ kind: 'dome', hex: { q: d.q, r: d.r }, upgradeOf: d,
+            why: 'условия губят купола: рост ' + domeG(D.Q, d.lvl).toFixed(2) + ' → ' + domeG(D.Q, d.lvl + 1).toFixed(2) });
+          else { const q = {}; for (const k of no) q[k] = (raw[k] - freeForBuild(col, k)) / COL.LIFE_DAYS; upAsk(col, { q }); }
+        }
+      }
       if (!goal && wantDome && feedOk) {
         // Новый купол или улучшение младшего — что дешевле за те же 10 мест. Новому — цена постройки плюс
         // потеря биомассы от токсичности за PAYBACK_DAYS суток (купол — 1 секция: на пустом гексе даром).
         const h = autoHex(col, surf, 'dome');
         const added = h ? (hexCells(col, h) > 0 ? COL_BUILDING.dome.cells : 0) : 0;
-        const newCost = !h || toxKills(added) ? Infinity
+        const newCost = !h || !new1 || toxKills(added) ? Infinity
           : valueOfRaw(COL_BUILDING.dome.cost.raw || {}) + toxTick(added) * COL.DAY_TICKS * COL.PAYBACK_DAYS;
-        const d = L.filter(b => b.kind === 'dome' && !b.dead).sort((a, b) => a.lvl - b.lvl)[0];
-        const U = d && upgradeSpec(COL_BUILDING.dome, d.lvl + 1);
-        const upOk = U && d.lvl < (U.maxLvl || COL_BUILDING.dome.maxLvl || 1) && (U.tier || 1) <= (prodB ? prodB.lvl : 0);
+        const d = new1 ? L.filter(b => b.kind === 'dome' && !b.dead).sort((a, b) => a.lvl - b.lvl)[0] : domeTop();   // плохие условия — старший: он защищает лучше
+        const U = d && upgradeSpec(COL_BUILDING.dome, d.lvl + 1), upOk = !!d && domeUpOk(d);
         const upCostV = upOk ? upCost(U) : Infinity;
         if (upCostV < newCost) goal = parGoal({ kind: 'dome', hex: { q: d.q, r: d.r }, upgradeOf: d,
           why: 'жильё: улучшение купола (' + Math.round(upCostV) + ' крипты против ' + (isFinite(newCost) ? Math.round(newCost) : '—') + ' за новый)',
-          alt: h ? { kind: 'dome', hex: h, why: 'жильё: купола полны, население растёт' } : null });
-        else if (h) goal = parGoal({ kind: 'dome', hex: h, why: ahead ? (growBy === 'dome' ? 'жильё наперёд: людей нужно ' + growNeed(col).toFixed(1) + ' в сутки' : lack0 > 0 ? 'жильё наперёд: рабочих мест больше жителей на ' + lack0 : 'жильё наперёд: свободных людей меньше нормы на ' + lack) : 'жильё: купола полны, население растёт' });
+          alt: h && new1 ? { kind: 'dome', hex: h, why: 'жильё: купола полны, население растёт' } : null });
+        else if (h && new1) goal = parGoal({ kind: 'dome', hex: h, why: ahead ? (growBy === 'dome' ? 'жильё наперёд: людей нужно ' + growNeed(col).toFixed(1) + ' в сутки' : lack0 > 0 ? 'жильё наперёд: рабочих мест больше жителей на ' + lack0 : 'жильё наперёд: свободных людей меньше нормы на ' + lack) : 'жильё: купола полны, население растёт' });
       }
     }
     // 4. сырьё на содержание
@@ -6615,17 +6657,18 @@ const Colony = (() => {
     if (!goal.upgradeOf && !goal.live && !goal.ecoPath && !['eco', 'farm', 'gen', 'terraform'].includes(goal.kind)) {   // live — шахта выживания (вода), ecoPath — производство под очистные
       const B = COL_BUILDING[goal.kind];
       const addAt = h => hexCells(col, h) > 0 ? B.cells : Math.max(0, B.cells - 1);
-      if (toxKills(addAt(goal.hex))) {
+      const dRad = radOfKind(goal.kind);   // реактор светит на любом гексе — другой гекс не спасает, спасут очистные
+      if (toxKills(addAt(goal.hex), dRad)) {
         const name = B.name, from = goal.why;
         let alt = null;
         if (!COL_MINES[goal.kind]) for (const h of surf.hexes) {
-          if (hexCells(col, h) + B.cells > cellsOf(h) || !placeOk(B, h) || toxKills(addAt(h))) continue;
+          if (hexCells(col, h) + B.cells > cellsOf(h) || !placeOk(B, h) || toxKills(addAt(h), dRad)) continue;
           if (!alt || addAt(h) < addAt(alt)) alt = h;
         }
         if (alt) goal = Object.assign({}, goal, { hex: { q: alt.q, r: alt.r }, why: from + ' (на свободный гекс: иначе купола убывают от токсичности)' });
         else {
           goal = null;
-          if (col.toxNote !== name) { col.toxNote = name; note(col, 'Последствия: «' + name + '» уведёт рост куполов в минус (токсичность) — сперва очистные'); }
+          if (col.toxNote !== name) { col.toxNote = name; note(col, 'Последствия: «' + name + '» уведёт рост куполов в минус (' + (dRad > 0 ? 'радиация' : 'токсичность') + ') — сперва очистные'); }
           if ((!have('eco') && !sites(col).some(st => st.kind === 'eco')) || ecoCan()) { const r = milestone('eco', 'подстраховка перед «' + name + '»'); if (r) return r.ret; }
           col.buildGoal = goal ? goal.kind : 'eco';
           if (!goal) return null;
@@ -7441,7 +7484,7 @@ const Colony = (() => {
       npc: !!col.npc,
       pop: col.pop || 0,
       prod, upkeep: up, profit: prod - up,
-      grow: Math.max(-1, Math.min(1, 2 * env.all - 1)),   // прирост сытого купола за такт
+      grow: domeAvgG(col, env.all),   // прирост сытого купола за такт, средний по жителям
       domes: domes.length,
       cap: domeCap(col),
       // «вместимость исходя из экологии»: сколько мест колония реально удержит при нынешних условиях.
@@ -8325,7 +8368,7 @@ const Colony = (() => {
   return { reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
     shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind,
     blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
-    eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
+    eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeG, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     spillSoon, capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
     shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, shipGone, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
@@ -9543,6 +9586,7 @@ const Habitat = (() => {
     return '<div class="hab"><span>Для заселения</span><b style="color:' + COLORS[s.cls[1]] + '">' + s.cls[0] +
       (s.pct != null ? ' · ' + s.pct + ' % от среднего' : '') + '</b></div>' +
       '<div class="hab"><span>Рост сытого купола</span><b style="color:' + COLORS[s.cls[1]] + '">' + (s.grow1 >= 0 ? '+' : '−') + Math.abs(s.grow1).toFixed(2).replace('.', ',') + ' за такт</b></div>' +
+      (s.k.all < 1 ? '<div class="hab"><span>Купол 2 / 3 уровня</span><b>' + [2, 3].map(l => { const g = Colony.domeG(s.k.all, l); return (g >= 0 ? '+' : '−') + Math.abs(g).toFixed(2).replace('.', ','); }).join(' / ') + ' за такт</b></div>' : '') +
       row('Токсичность', (tox != null ? tox : s.env.toxicity) + ' / 100', s.k.tox) +
       row('Радиация', s.env.radiation + ' / 100', s.k.rad) +
       tempRow(Math.round(s.env.tempK), s.k.temp) +
