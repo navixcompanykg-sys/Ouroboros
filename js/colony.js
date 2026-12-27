@@ -6126,6 +6126,10 @@ const Colony = (() => {
         }
       }
     }
+    // ЛЮДЕЙ МЕНЬШЕ НОРМЫ — КУПОЛ ВПЕРЕДИ ШАХТЫ «НА ОКУПАЕМОСТЬ» (слово пользователя 2026-12-28: «ставить раньше»): handLack — скольких свободных не хватает до
+    // IDLE_NORM; такая шахта (minePend) ждёт решения ступени 3в и ставится, если купол не нужен или его нельзя.
+    const handLack = col.needsChain !== false ? Math.ceil((col.pop || 0) * COL.IDLE_NORM) - Math.max(0, (col.pop || 0) - crew.people) : 0;
+    let minePend = null;
     if (!goal && have('port') && !col.yard) {
       const fp = fleetPlan(col);
       // РОСТ ФЛОТА БЕЗ ПОТОЛКА (слово пользователя 2026-12-11: «почему один добытчик? можно растить всё больше и
@@ -6193,7 +6197,7 @@ const Colony = (() => {
         // Шахта выигрывает, только если mineFor ставит именно НОВУЮ шахту: места нет — он уходит в улучшение с
         // совсем другой окупаемостью (Пратэшар b: «шахта 0,2 сут», а заложено улучшение на 5,8 сут).
         const g = mine && shipDays > 0 && mine.days < shipDays ? mineFor(keys, 'шахта окупится за ' + mine.days.toFixed(1) + ' сут, добытчик — за ' + shipDays.toFixed(1)) : null;
-        if (g && !g.upgradeOf) goal = parGoal(g);
+        if (g && !g.upgradeOf) { if (handLack > 0) minePend = g; else goal = parGoal(g); }
         else if (fp.afford && isFinite(shipDays)) {
           if (!battOk && !sites(col).some(st => st.kind === 'gen')) {
             want('gen', 'батареи новому кораблю (в его цене)');
@@ -6208,7 +6212,7 @@ const Colony = (() => {
           if (battOk && !parSkip('ship'))
             return shipStep(col, Object.assign({}, pick, { why: pick.why + (shipDays > 0 ? ' — окупится за ' + shipDays.toFixed(1) + ' сут с периферией (подвоз ' + Math.round(V) + ' крипты/сут, крипта ' + Math.round(fc.crypto) + ', маршрут ' + Math.round(fc.run) + ')' + (mine ? ', шахта — за ' + mine.days.toFixed(1) : '') : '') }));
         }
-        if (!goal && !col.yard) {
+        if (!goal && !minePend && !col.yard) {
           if (col.minerNote !== col.t - (col.t % COL.DAY_TICKS)) {
             col.minerNote = col.t - (col.t % COL.DAY_TICKS);
             note(col, 'Добытчик не нужен или ждёт: ' + (!fp.afford ? 'крипты мало на его содержание' : !isFinite(shipDays) ? 'не окупается с периферией (подвоз ' + Math.round(V) + ' крипты/сут против расходов ' + Math.round(fc ? fc.crypto + fc.run + fc.share : 0) + ')' : 'батарей мало'));
@@ -6260,8 +6264,9 @@ const Colony = (() => {
       const jobs = need.reduce((a, b) => a + crewOf(b), 0), lack0 = Math.max(0, jobs - (col.pop || 0));
       // СВОБОДНЫХ МЕНЬШЕ НОРМЫ (слова пользователя 2026-12-19: «держи норму безработицы в 20 процентов») — людей не хватает новым вахтам и
       // зданиям: ждать, пока рабочих мест станет больше жителей, поздно. У 2975 купола стояли на 49 из 50, свободных ноль, и колония не росла.
-      const lack = Math.max(lack0, col.needsChain !== false ? Math.ceil((col.pop || 0) * COL.IDLE_NORM) - free : 0);
-      const ahead = growBy === 'dome' || (lack > 0 && domeCap(col) - (col.pop || 0) < (lack0 > 0 ? Math.max(lack0 + COL.DOME_CAP, lack) : lack));
+      const lack = Math.max(lack0, handLack);
+      const ahead = growBy === 'dome' || (lack > 0 && domeCap(col) - (col.pop || 0) < (lack0 > 0 ? Math.max(lack0 + COL.DOME_CAP, lack) : lack))
+        || (handLack > 0 && !!D && growDay(col, D.grow1, domeCap(col)) < handLack);   // почти полные купола растут еле-еле: за сутки недостающих людей не дадут
       const wantDome = (col.pop >= domeCap(col) || ahead) && D && D.grow1 > 0 && (forSub || ahead || ((col.farmTight == null ? 1 : col.farmTight) < COL.FARM_TIGHT && free < COL.DOME_CAP));
       // КУПОЛ НУЖЕН, А ВОДЫ ИЛИ РЕГОЛИТА НА ВСЕ КУПОЛА НЕТ — сперва шахта на них: иначе запрет купола запер бы рост (Уроки §13, п. 16)
       if (wantDome && !feedOk && feedLack.length && freeHand() && !sites(col).some(st => COL_MINES[st.kind])) for (const k of feedLack) {
@@ -6298,6 +6303,7 @@ const Colony = (() => {
         else if (h && new1) goal = parGoal({ kind: 'dome', hex: h, why: ahead ? (growBy === 'dome' ? 'жильё наперёд: людей нужно ' + growNeed(col).toFixed(1) + ' в сутки' : lack0 > 0 ? 'жильё наперёд: рабочих мест больше жителей на ' + lack0 : 'жильё наперёд: свободных людей меньше нормы на ' + lack) : 'жильё: купола полны, население растёт' });
       }
     }
+    if (!goal && minePend) goal = parGoal(minePend);   // купол не нужен или нельзя — шахта, как и было бы без него
     // 4. сырьё на содержание
     // 4. СТРОЙКА И ТОРГОВЛЯ В ПЛЮСЕ (ТЗ §8.10б «Цикл развития», шаг 3): сырьё расхода или цели стройки, приход которого не больше
     //    расхода, — шахта: излишка нет ни складу стройки, ни продаже.
