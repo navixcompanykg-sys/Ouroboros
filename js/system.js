@@ -869,15 +869,7 @@
   // уничтоженные палубы грузовых отсеков; остов можно отбуксировать или разобрать на запчасти, а груз подобрать в трюм»): погибший в стычке корабль остаётся на
   // месте гибели (star, sx, sy, sh — курс) из уцелевших палуб (deckDead — разрушенные); груз — сундуком рядом (World.lootAdd, подбор лучом захвата), в доле
   // вместимости трюма уцелевших палуб к полной (cargoCapacity). Живёт World.WRECK_MS, как прочие останки; разбирают его спасатели NPC (npc.js) и — этап 4 — игрок.
-  function wreckOut(sh, x) {
-    const D = shipDesign(sh), gone = new Set(sh.deckDead || []);
-    const full = D ? cargoCapacity(D) : 0, left = D ? cargoCapacity(Object.assign({}, D, { decks: D.decks.map(k => gone.has(k[0] + ':' + k[1]) ? [k[0], k[1], []] : k) })) : 0;
-    const k = full > 0 ? left / full : 1, goods = {};
-    for (const g in sh.cargo || {}) { const q = Math.floor((sh.cargo[g] || 0) * k); if (q >= 1) goods[g] = q; }
-    Object.assign(sh, { star: sys.gstar.id, planet: null, landed: false, sx: x.x, sy: x.y, sh: x.heading, cargo: {}, route: null, mine: null, deadAt: sh.deadAt || Date.now() });
-    if (Object.keys(goods).length && World.lootAdd) World.lootAdd({ star: sys.gstar.id, planet: null, x: x.x + 6, y: x.y + 6, goods, from: (sh.design || '') + ' #' + sh.id, t: Date.now() });
-    return { k, goods };
-  }
+  const wreckOut = (sh, x) => Ship.wreckOut(sh, sys.gstar.id, x.x, x.y, x.heading, Date.now());   // остов и груз — ядро (colony.js Ship.wreckOut)
   function fightEnd(why) {
     if (!fight || fight.room) return; const f = fight; fight = null; drawCPanel();
     const a = World.active(); if (a && a.dead && !BattleSim.alive(f.me) && a.sx == null) wreckOut(a, f.me);

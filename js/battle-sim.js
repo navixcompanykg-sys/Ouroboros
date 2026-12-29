@@ -247,7 +247,9 @@ const BattleSim = (() => {
   // пролетит, пока доворачивает нос со стартовой дуги (дуга ÷ MISSILE_TURN). Пущенная — может развернуться.
   // Ближе — не пускаем: ракета доворачивает со стартовой дуги на скорости пуска (разгон — только когда курс лёг на цель), дуга — по дальности
   // (MISSILE_ARC_FULL/MISSILE_ARC_MIN); запрет — где путь на развороте ещё больше расстояния до цели. Наименьшая дуга даёт предел снизу.
-  const missileMin = tier => { const A = GUN_ANIM.gun_missile, lv = missileLaunchV(tier), w = MISSILE_TURN[tier - 1];
+  const MMIN = {};   // missileMin — чистая функция уровня: запоминаем (замер нагрузки 2026-12-30: 4 % боя на 72 корабля)
+  const missileMin = tier => MMIN[tier] != null ? MMIN[tier] : (MMIN[tier] = missileMin0(tier));
+  const missileMin0 = tier => { const A = GUN_ANIM.gun_missile, lv = missileLaunchV(tier), w = MISSILE_TURN[tier - 1];
     let d = lv * A.arc / w; for (let i = 0; i < 20; i++) d = 2 * lv * A.arc * Math.max(MISSILE_ARC_MIN, Math.min(1, d / MISSILE_ARC_FULL)) / w; return d; };   // ×2 — запас на доворот (замер: на 300 ед. попадала четверть)
   const distBand = d => d < 100 ? 0 : d < 250 ? 1 : d < 500 ? 2 : d < 1000 ? 3 : 4;   // полосы дальности для учёта: <100, <250, <500, <1000, дальше
   const stat = (s, k, v = 1) => { s.stats[k] = (s.stats[k] || 0) + v; };
@@ -1199,9 +1201,25 @@ const BattleSim = (() => {
     order(B, c.id, { kind: 'move', x: tx, y: ty, vmax: C.vmax });
   }
   // Расталкивание от соседей (уклонение от столкновений): к нужной скорости приказа прибавляется увод от кораблей ближе AI.SEP корпусов.
+  // СЕТКА ДЛЯ РАСТАЛКИВАНИЯ (замер нагрузки 2026-12-30: перебор «каждый с каждым» — время боя росло быстрее числа кораблей): клетка не меньше
+  // наибольшего радиуса расталкивания (корпуса × AI.SEP, волна реактора × PLACE.WAVE_K) плюс путь за шаг (корабли двигаются по очереди внутри шага);
+  // соседи — из 3 × 3 клеток В ПОРЯДКЕ B.ships (сумма сил складывается в том же порядке — исход боя тот же, отпечаток tools/battle-fp.js совпал).
+  function avoidGrid(B, dt) {
+    let rmax = 0, wmax = 0, vmax = 0; const L = [];
+    B.ships.forEach((o, i) => { if (o.craft) return; L.push(i); rmax = Math.max(rmax, o.r || 0); wmax = Math.max(wmax, o.waveR || 0); vmax = Math.max(vmax, Math.hypot(o.vx || 0, o.vy || 0) + (o.accel || 0) * dt); });
+    const C = Math.max(AI.SEP * 2 * rmax, wmax * PLACE.WAVE_K) + 2 * vmax * dt + 1, m = new Map();
+    for (const i of L) { const o = B.ships[i], k = Math.floor(o.x / C) * 65536 + Math.floor(o.y / C); let a = m.get(k); if (!a) m.set(k, a = []); a.push(i); }
+    return { C, m };
+  }
+  function near(B, s) {
+    const G = B.ag; if (!G) return B.ships;
+    const cx = Math.floor(s.x / G.C), cy = Math.floor(s.y / G.C), I = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const a = G.m.get((cx + dx) * 65536 + cy + dy); if (a) for (const i of a) I.push(i); }
+    I.sort((a, b) => a - b); return I.map(i => B.ships[i]);
+  }
   function avoid(B, s) {
     let ax = 0, ay = 0;
-    for (const o of B.ships) { if (o === s || !alive(o) || o.craft || s.craft) continue; const dx = s.x - o.x, dy = s.y - o.y, d = Math.hypot(dx, dy), R = AI.SEP * (s.r + o.r);
+    for (const o of near(B, s)) { if (o === s || !alive(o) || o.craft || s.craft) continue; const dx = s.x - o.x, dy = s.y - o.y, d = Math.hypot(dx, dy), R = AI.SEP * (s.r + o.r);
       if (d < R && d > 1e-6 && Math.abs((o.h + (o.dodge || 0)) - (s.h + (s.dodge || 0))) < (s.r + o.r) * HULL_FLAT * 2) { const k = (R - d) / R; ax += dx / d * k; ay += dy / d * k; }
       // свой корабль с реактором — не ближе волны реактора (своей или его) × PLACE.WAVE_K (слово пользователя 2026-12-26: «отходят от своих сразу»)
       else if (o.side === s.side && d > 1e-6) { const Rw = Math.max(s.waveR || 0, o.waveR || 0) * PLACE.WAVE_K; if (d < Rw) { const k = (Rw - d) / Rw; ax += dx / d * k; ay += dy / d * k; stat(s, 'waveKeep', 0); } } }
@@ -1229,7 +1247,9 @@ const BattleSim = (() => {
   function step(B, dt) {
     if (B.over) return;
     aiStep(B, dt); if (B.over) return;
+    B.ag = B.ai ? avoidGrid(B, dt) : null;
     for (const s of B.ships) if (alive(s)) stepShip(B, s, dt);
+    B.ag = null;
     collisions(B);
     visStep(B);
     for (const s of B.ships) if (alive(s)) { if (!B.noHazards && !s.craft && !s.ext) hazards(B, s, dt); energyStep(B, s, dt); gunsStep(B, s, dt); shieldsStep(B, s, dt); }

@@ -9499,6 +9499,20 @@ const Ship = (() => {
     return lost;
   }
   const setCharge = (ship, v) => { ship.charge = Math.max(0, +v || 0); };
+  // ОСТОВ И ГРУЗ ПОГИБШЕГО (слова пользователя 2026-12-27: «остаётся остов корабля из неуничтоженных палуб и модулей на них, весь груз за вычетом доли,
+  // что приходилась на уничтоженные палубы грузовых отсеков»; 2026-12-30: «погибший корабль игрока так же, как NPC: остаётся остов из неуничтоженных
+  // палуб и контейнер с содержимым трюма пропорционально цельным трюмам к уничтоженным»): остов — в месте гибели (star, sx, sy, sh — курс), груз —
+  // контейнером рядом (World.lootAdd) в доле вместимости трюма уцелевших палуб к полной (cargoCapacity). Один для игрока и NPC в любом бою.
+  function wreckOut(sh, star, x, y, heading, now) {
+    const D = shipDesign(sh), gone = new Set(sh.deckDead || []);
+    const full = D ? cargoCapacity(D) : 0, left = D ? cargoCapacity(Object.assign({}, D, { decks: D.decks.map(k => gone.has(k[0] + ':' + k[1]) ? [k[0], k[1], []] : k) })) : 0;
+    const k = full > 0 ? left / full : 1, goods = {};
+    for (const g in sh.cargo || {}) { const q = Math.floor((sh.cargo[g] || 0) * k); if (q >= 1) goods[g] = q; }
+    Object.assign(sh, { star, planet: null, landed: false, sx: x, sy: y, sh: heading || 0, cargo: {}, route: null, mine: null, deadAt: sh.deadAt || now || Date.now() });
+    delete sh.leg; delete sh.task;
+    if (Object.keys(goods).length && World.lootAdd) World.lootAdd({ star, planet: null, x: x + 6, y: y + 6, goods, from: (sh.design || '') + ' #' + sh.id, t: now || Date.now() });
+    return { k, goods };
+  }
   // АВТОЗАДАЧА КОРАБЛЯ ИГРОКА (js/autotask.js): поставить, сменить (task) или снять (null). Корабль в старом авторейсе колонии — сперва снять его.
   const TASK_KINDS = ['route', 'mine', 'guard', 'convoy', 'patrol'];
   function setTask(ship, task) {
@@ -9507,7 +9521,7 @@ const Ship = (() => {
     ship.task = Object.assign(JSON.parse(JSON.stringify(task)), { status: 'новая задача', i: 0, phase: null, at: null, since: null });
     return ship.task;
   }   // заряд аккумуляторов (щиты берут из накопленного)
-  return { setTask, park, putOne, boardPax, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
+  return { wreckOut, setTask, park, putOne, boardPax, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, drillPick, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, foundBare, ensureStartColony,
@@ -9530,7 +9544,7 @@ Core.stage('ship', (t, env) => {
 }, 30);
 Core.stage('colonies', (t, env) => { for (const { star, planet, col } of World.colonyList()) { const s = env.surfaceOf(star, planet); if (s) Colony.advance(col, s, t); } }, 40);
 // КОМАНДЫ ЯДРА: всё, что меняет корабль (План «Ядро игры», шаг 1). Вызов снаружи — Core.do('Ship.…'), правила те же.
-Core.wrap(Ship, 'Ship', ['setTask', 'park', 'putOne', 'boardPax', 'setName', 'setFleet', 'setKeepFuel', 'setDraft', 'battleSync', 'setCharge', 'pickUp', 'jumpEat', 'flightEat',
+Core.wrap(Ship, 'Ship', ['wreckOut', 'setTask', 'park', 'putOne', 'boardPax', 'setName', 'setFleet', 'setKeepFuel', 'setDraft', 'battleSync', 'setCharge', 'pickUp', 'jumpEat', 'flightEat',
   'teleportSpend', 'tpFill', 'takeColFood', 'holdToLife', 'lifeGive', 'towAttach', 'towDetach', 'recrew', 'setFuelKey', 'topUp', 'rememberHull',
   'advance', 'harvest', 'unload', 'unloadOne', 'refuel', 'load', 'recharge', 'loadFood', 'rechargeFromHold', 'makeFuel', 'ensureStart', 'found',
   'foundBare', 'ensureStartColony']);

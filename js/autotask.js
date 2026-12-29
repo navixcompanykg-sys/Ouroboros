@@ -113,7 +113,9 @@ const AutoTask = (() => {
     for (const x of B.ships) { const w = who.get(x.key); if (!w) continue; const s = w.ship;
       const dmg = {}, shields = {}; for (const d of x.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of x.shields || []) shields[h.id] = h.charge;
       Ship.battleSync(s, { dmg, dead: x.decks.filter(d => d.dead).map(d => d.key), shields, ammo: x.ammo });
-      if (!BattleSim.alive(x)) { Object.assign(s, { dead: true, deadAt: t, deadWhy: w.mine ? 'погиб в бою автоохраны' : 'уничтожен охраной игрока', sos: null, route: null, mine: null }); if (w.mine) lost++; else kills++; } }
+      if (!BattleSim.alive(x)) { Object.assign(s, { dead: true, deadAt: t, deadWhy: w.mine ? 'погиб в бою автоохраны' : 'уничтожен охраной игрока', sos: null });
+        Ship.wreckOut(s, ship.star, x.x, x.y, x.heading, t);   // остов из уцелевших палуб и контейнер с долей груза
+        if (w.mine) lost++; else kills++; } }
     ship = World.fleet().find(s => s.id === F.lead) || ship;
     const T = ship.task; if (T) { T.kills = (T.kills || 0) + kills; T.lastFight = { t, sec: Math.round(B.t), kills, lost, foes: near.length, won: B.winner === 0 }; }
     say(ship, 'бой ' + Math.round(B.t) + ' с: уничтожено ' + kills + ' из ' + near.length + (lost ? ', потеряно ' + lost : '') + (B.winner === 0 ? ' — победа' : B.winner === 1 ? ' — поражение' : ''));
