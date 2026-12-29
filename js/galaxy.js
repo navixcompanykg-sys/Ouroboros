@@ -248,6 +248,8 @@
   // не видела, союзных связей колоний и торговцев тоже. Узлы — Colony.hubs('portal') (мир станций — Colony.setWorld, его ставит npc.js).
   function portalScan() {
     const out = [], seen = new Set();
+    // сетевая игра: связи считает сервер по всему миру (у страницы только видимые станции)
+    if (typeof Online !== 'undefined' && Online.views) { const L = (Online.views.links || []).filter(([a, b]) => gal.stars[a] && gal.stars[b]); portalLinks = L.map(([a, b]) => ({ a: gal.stars[a], b: gal.stars[b] })); portalSig = L.map(x => x.join('-')).join(); return; }
     const H = typeof Colony !== 'undefined' && Colony.hubs ? Colony.hubs('portal') : [], stars = [...new Set(H.map(h => h.col.star))];
     for (let i = 0; i < stars.length; i++) for (let j = i + 1; j < stars.length; j++) {
       const a = stars[i], b = stars[j]; if (!Colony.portalLink(a, b, 0)) continue;
@@ -395,10 +397,12 @@
       }
       ctx.restore();
     }
-    for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) {
+    // сетевая игра: станции всей галактики — сводка сервера (у страницы только видимые торговцы)
+    const NETV = typeof Online !== 'undefined' && Online.views, STL = NETV ? (NETV.stations || []).map(x => ({ station: { star: x.star }, color: x.color })) : (typeof World.traderList === 'function' ? World.traderList() : []);
+    for (const t of STL) {
       if (!t.station || !S[t.station.star]) continue;
       const p = starPos(S[t.station.star]), r = 4;
-      ctx.fillStyle = (Npc.traderColor && Npc.traderColor(t)) || 'rgba(255,210,90,0.9)'; ctx.beginPath();
+      ctx.fillStyle = t.color || (Npc.traderColor && Npc.traderColor(t)) || 'rgba(255,210,90,0.9)'; ctx.beginPath();
       ctx.moveTo(p.x + 9, p.y - r - 5); ctx.lineTo(p.x + 9 + r, p.y - 5); ctx.lineTo(p.x + 9, p.y + r - 5); ctx.lineTo(p.x + 9 - r, p.y - 5); ctx.fill();
     }
     // точки на экране: стоящий — со сдвигом от звезды (не закрывать её), летящий — на линии пути

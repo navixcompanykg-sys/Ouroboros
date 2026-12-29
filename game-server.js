@@ -108,7 +108,48 @@ function auth(q) { const p = doc.players[q.id]; return p && p.token && p.token =
 function others(me) { return Object.values(doc.players).filter(p => p !== me && p.name).map(p => ({ me: p.slice.me, name: p.name, online: online(p),
   ships: (p.slice.fleet || []).filter(s => !s.dead).map(s => ({ id: s.id, design: s.design, star: s.star, planet: s.planet, landed: !!s.landed, route: !!s.route })),
   cols: Object.keys(p.slice.col || {}) })); }
-const sharedFor = p => Object.assign({}, doc.shared, { ext: extMap(), others: others(p) });
+// ТОЛЬКО ВИДИМОЕ (слово пользователя 2026-12-29: «нет смысла передавать всю галактику, передавать только видимое»; «достаточно получать данные, где
+// игрок»): галактику, планеты и гексы клиент строит сам из сида; из живого мира он получает целиком только колонии NPC и торговцев у звёзд, где его
+// корабли (и куда летят) и колонии, — и только изменившиеся (версия предмета — хэш его JSON). Остальная галактика — сводка для карты (views).
+const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + '.' + s.length.toString(36); };
+function visStars(p) { const V = new Set(), add = x => { if (x != null && isFinite(x)) V.add(+x); };
+  for (const s of p.slice.fleet || []) { if (s.dead) continue; add(s.star); const L = s.route && s.route.leg; if (L && L.to) add(L.to.star); }
+  const tr = p.slice.travel; if (tr) { add(tr.from); add(tr.to); }
+  for (const k in p.slice.col || {}) add(k.split(':')[0]);
+  add(p.slice.star); return V; }
+const exLite = () => { const X = Object.assign({}, doc.shared.exchange || {}); delete X.audit; return X; };   // разбор рентабельности заданий клиенту не нужен
+function visible(p) { const V = visStars(p), out = {}, at = k => V.has(+String(k).split(':')[0]);
+  for (const [k, col] of Object.entries(doc.shared.npc || {})) if (at(k) || Object.keys(col.npcSubs || {}).some(at)) out['n|' + k] = col;
+  for (const t of doc.shared.traders || []) { const S = t.station, st = [S && S.star, t.ship && t.ship.star, t.ship2 && t.ship2.star, t.rescue && t.rescue.star]
+      .concat(((S && S.fleet) || []).map(s => s.star), Object.keys((S && S.npcSubs) || {}).map(k => +k.split(':')[0]));
+    if (st.some(x => x != null && V.has(+x))) out['t|' + t.id] = t; }
+  out.x = exLite(); return out; }
+// Сводка всей галактики для карт — тем же кодом игры, на мире сервера: звёзды колоний NPC, станции торговцев, связи порталов, корабли точками,
+// задания банка (Npc.taskList / stageKeys — с местами заданий этого игрока)
+const trimShip = s => s && { id: s.id, design: s.design, star: s.star, planet: s.planet, landed: !!s.landed, dead: !!s.dead, towedBy: s.towedBy || null, sos: s.sos || null, trader: s.trader, npc: s.npc, home: s.home };
+function views(p) { return withView(playerView(p), p, () => {
+  const T = now(), H = Colony.hubs('portal'), hs = [...new Set(H.map(h => h.col.star))], links = [];
+  for (let i = 0; i < hs.length; i++) for (let j = i + 1; j < hs.length; j++) if (Colony.portalLink(hs[i], hs[j], 0)) links.push([hs[i], hs[j]]);
+  return { tasks: safe(Npc.taskList()), stageKeys: safe(Npc.stageKeys(null, World.me())), colonyStars: safe(Npc.colonyStars()), links,
+    stations: World.traderList().filter(t => t.station).map(t => ({ id: t.id, colStar: t.colStar, star: t.station.star, planet: t.station.planet, color: Npc.traderColor(t) })),
+    ships: Npc.shipsView(T).filter(v => v.kind !== 'own').map(v => Object.assign({}, v, { ship: trimShip(v.ship), job: null })) };
+}); }
+// ТОЛЬКО ИЗМЕНИВШИЕСЯ ПОЛЯ: сервер помнит, что уже отдал этому игроку (p.sent — версия каждого поля каждого предмета, в памяти), и шлёт
+// новый предмет целиком, а знакомый — только изменившиеся поля верхнего уровня ({ $p: 1, set, del }). have — версии предметов у клиента
+// (страница перезагрузилась — у неё пусто, и всё видимое уходит целиком). Сводка карт и прочее общее — только когда изменились.
+function sharedFor(p, have) { const ents = {}, keep = [], vers = {}, V = visible(p), S = p.sent = (have ? p.sent : null) || {};
+  for (const k in V) { const o = V[k], fv = {}; let all = ''; for (const f in o) { const h = hash(JSON.stringify(o[f]) || ''); fv[f] = h; all += f + h; }
+    const v = hash(all); keep.push(k); vers[k] = v;
+    if (have && have[k] === v) continue;
+    const old = have && have[k] && S[k];
+    if (!old) ents[k] = JSON.parse(JSON.stringify(o));
+    else { const set = {}, del = []; for (const f in fv) if (old[f] !== fv[f]) set[f] = JSON.parse(JSON.stringify(o[f]) || 'null'); for (const f in old) if (!(f in fv)) del.push(f); ents[k] = { $p: 1, set, del }; }
+    S[k] = fv; }
+  for (const k in S) if (!(k in V)) delete S[k];
+  const misc = {}; for (const k in doc.shared) if (!['npc', 'traders', 'exchange'].includes(k)) misc[k] = doc.shared[k];
+  Object.assign(misc, { ext: extMap(), others: others(p) });
+  const mv = hash(JSON.stringify(misc)), vw = views(p), wv = hash(JSON.stringify(vw)); vers.$misc = mv; vers.$views = wv;
+  return { ents, keep, vers, misc: have && have.$misc === mv ? null : misc, views: have && have.$views === wv ? null : vw }; }
 // Ссылки на предметы мира в аргументах действия (js/online.js кодирует так же): общий мир — по месту, свои — по номеру
 function entity(path_, p) {
   const [kind, a, b] = String(path_).split('|');
@@ -141,7 +182,7 @@ function rpc(p, q) {
   const out = withView(playerView(p), p, () => {
     try { ret = f.apply(O, decode(q.args || [], p)); } catch (e) { err = String(e && e.message || e); console.error('rpc ' + q.fn, e); }
     const ents = {}; for (const e of touched) { const v = entity(e, p); if (v) ents[e] = v; }
-    return { ents: JSON.parse(JSON.stringify(ents)), x: JSON.parse(JSON.stringify(World.exchange())) };
+    return { ents: JSON.parse(JSON.stringify(ents)), x: JSON.parse(JSON.stringify(exLite())) };
   });
   const pend = p.pending || 0; p.pending = 0;
   return { ret: safe(ret), err, slice: p.slice, ents: out.ents, x: out.x, credit: pend };
@@ -173,8 +214,8 @@ async function api(req, res, url) {
     const [hid, htok] = String(req.headers['x-ouro'] || '').split(':'), p = auth({ id: hid, token: htok });   // номер и ключ — в заголовке, не в адресе
     if (!p) return send(req, res, 403, { err: 'не вошли' });
     const body = req.method === 'POST' ? await readBody(req) : {};
-    if (P === '/api/state') { p.seen = Date.now(); foldCredit(p); p.pending = 0; return send(req, res, 200, { state: Object.assign(sharedFor(p), p.slice), designs: p.designs, at: now() }); }
-    if (P === '/api/shared') { p.seen = Date.now(); return send(req, res, 200, { shared: sharedFor(p), at: now() }); }
+    if (P === '/api/state') { p.seen = Date.now(); foldCredit(p); p.pending = 0; return send(req, res, 200, { shared: sharedFor(p, null), slice: p.slice, designs: p.designs, at: now() }); }
+    if (P === '/api/shared') { p.seen = Date.now(); return send(req, res, 200, { shared: sharedFor(p, body.have || null), at: now() }); }
     if (P === '/api/push') { p.slice = Object.assign(body.slice || p.slice, { me: p.slice.me }); if (body.designs !== undefined) p.designs = body.designs; p.seen = Date.now();
       foldCredit(p); const d = p.pending || 0; p.pending = 0; return send(req, res, 200, { credit: d }); }
     if (P === '/api/rpc') return send(req, res, 200, rpc(p, body));

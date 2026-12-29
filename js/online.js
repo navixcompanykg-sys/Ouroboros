@@ -1,7 +1,10 @@
 // СЕТЕВАЯ ИГРА — КЛИЕНТ (game-server.js). Подключается ВТОРЫМ скриптом страницы игры (сразу после serve-guard.js), до world.js.
 // Включена, когда в хранилище есть вход на сервер (localStorage 'ouro.v3.net' = { on, id, token, name, me }, ставит меню «Играть по сети»);
 // иначе ничего не делает — одиночная игра как прежде.
-// Что делает: (1) до загрузки мира берёт у сервера состояние (общий мир + свой срез) и кладёт его под свой ключ 'ouro.v3.online' —
+// ТОЛЬКО ВИДИМОЕ (слово пользователя 2026-12-29): галактику, планеты и гексы страница строит из сида; от живого мира приходят целиком лишь колонии
+// NPC и торговцы у звёзд, где корабли и колонии игрока, и только изменившиеся (версии предметов), остальное — сводка для карт (Online.views:
+// звёзды колоний, станции, связи порталов, корабли точками, задания банка). Своё — флот, колонии, кошелёк — считает страница; сделки — сервер.
+// Что делает: (1) до загрузки мира берёт у сервера состояние (видимое + свой срез) и кладёт его под свой ключ 'ouro.v3.online' —
 // одиночная игра в 'ouro.v3' не трогается; (2) раз в 5 с отдаёт серверу свой срез (флот, колонии, кошелёк, курс) и забирает общий мир,
 // подменяя предметы НА МЕСТЕ (экраны держат ссылки на колонию и корабль); (3) действие над общим миром (сделка с колонией NPC, биржа,
 // задания банка, склад внаём, груз в космосе) пересылает серверу — он зовёт ту же функцию игры на своём мире; ответ и изменившиеся
@@ -20,14 +23,32 @@
   // (1) мир с сервера — синхронно: world.js читает хранилище при загрузке
   const S = xhr('GET', '/api/state');
   if (S.status !== 200 || !S.r) { fail(S.r && S.r.err || 'код ' + S.status); return; }
-  localStorage.setItem(OURO_KEY, JSON.stringify(S.r.state));
+  let vers = {}, views = null;
+  // видимое → состояние мира страницы: колонии NPC по месту, торговцы по номеру, биржа, прочее общее
+  function build(sh, st) {
+    st.npc = st.npc || {}; st.traders = st.traders || [];
+    const lost = [];
+    // знакомый предмет пришёл частью — только изменившиеся поля (game-server.js sharedFor)
+    const put = (dst, v) => { if (v && v.$p) { if (dst) { for (const f of v.del) delete dst[f]; Object.assign(dst, v.set); } return dst; } if (dst) { patch(dst, v); return dst; } return v; };
+    for (const k in sh.ents) { const v = sh.ents[k], [kind, id] = k.split('|');
+      if (v && v.$p) { const dst = kind === 'n' ? st.npc[id] : kind === 't' ? st.traders.find(t => String(t.id) === id) : k === 'x' ? st.exchange : null; if (!dst) { lost.push(k); continue; } put(dst, v); continue; }
+      if (kind === 'n') { if (st.npc[id]) patch(st.npc[id], v); else st.npc[id] = v; }
+      else if (kind === 't') { const o = st.traders.find(t => String(t.id) === id); if (o) patch(o, v); else st.traders.push(v); }
+      else if (k === 'x') { if (st.exchange) patch(st.exchange, v); else st.exchange = v; } }
+    const keep = new Set(sh.keep);
+    for (const k in st.npc) if (!keep.has('n|' + k)) delete st.npc[k];
+    st.traders = st.traders.filter(t => keep.has('t|' + t.id));
+    if (sh.misc) for (const k in sh.misc) st[k] = sh.misc[k];
+    vers = sh.vers || {}; for (const k of lost) delete vers[k];   // части не к чему приложить — в следующий раз предмет придёт целиком
+    if (sh.views) views = sh.views;
+  }
+  const patch = (dst, src) => { if (!dst || !src || dst === src) return; for (const k of Object.keys(dst)) if (!(k in src)) delete dst[k]; Object.assign(dst, src); };
+  { const st = Object.assign({}, S.r.slice); build(S.r.shared, st); localStorage.setItem(OURO_KEY, JSON.stringify(st)); }
   if (S.r.designs) localStorage.setItem('ouro.v3.ships', S.r.designs);
 
   const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks'];
   const slice = () => { const st = World.raw(), o = {}; for (const k of PLAYER_KEYS) if (k in st) o[k] = st[k]; return o; };
   const designs = () => localStorage.getItem('ouro.v3.ships');
-  // подмена предмета на месте: экраны держат ссылку на объект — меняем его поля, а не сам объект
-  const patch = (dst, src) => { if (!dst || !src || dst === src) return; for (const k of Object.keys(dst)) if (!(k in src)) delete dst[k]; Object.assign(dst, src); };
   // ---------- предметы общего мира и их адреса (game-server.js entity) ----------
   let where = new Map();
   function index() {
@@ -94,19 +115,24 @@
       const st = World.raw();
       const P = await fetch('/api/push', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), designs: designs() }) }).then(r => r.json());
       if (P && P.credit) World.crypto = (World.crypto || 0) + P.credit;   // продан лот другому игроку — деньги пришли
-      const R = await fetch('/api/shared', { headers: H }).then(r => r.json()), sh = R && R.shared; if (!sh) return;
-      // колонии NPC и торговцы — на месте по ключу и номеру; прочее общее — целиком
-      const N = st.npc || (st.npc = {}); for (const k in sh.npc || {}) { if (N[k]) patch(N[k], sh.npc[k]); else N[k] = sh.npc[k]; } for (const k in N) if (!(k in (sh.npc || {}))) delete N[k];
-      const T = st.traders || (st.traders = []), T2 = [];
-      for (const t of sh.traders || []) { const o = T.find(x => x.id === t.id); if (o) { patch(o, t); T2.push(o); } else T2.push(t); } st.traders = T2;
-      if (st.exchange) patch(st.exchange, sh.exchange); else st.exchange = sh.exchange;
-      for (const k in sh) if (!['npc', 'traders', 'exchange'].includes(k)) st[k] = sh[k];
+      const R = await fetch('/api/shared', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ have: vers }) }).then(r => r.json()), sh = R && R.shared; if (!sh) return;
+      build(sh, st);   // пришли только изменившиеся предметы; ушедшие из вида — убраны
       index(); World.save();
       window.dispatchEvent(new Event('ouro:net'));
     } catch (e) { console.warn('обмен с сервером', e && e.message || e); }
     finally { busy = false; }
   }
-  window.Online = { net, pull, call, others: () => (World.raw().others || []) };
-  window.addEventListener('DOMContentLoaded', () => { if (typeof World === 'undefined') return; wrap(); index(); setInterval(pull, 5000); });
+  // Функции, которые читают ВЕСЬ мир (карта галактики, задания), берут сводку сервера; корабли — свои и видимые на месте, прочие — точками сервера
+  function views_() {
+    if (typeof Npc === 'undefined') return;
+    const shipsView = Npc.shipsView, stageKeys = Npc.stageKeys;
+    Npc.colonyStars = () => (views && views.colonyStars) || [];
+    Npc.taskList = () => (views && views.tasks) || [];
+    Npc.stageKeys = (R, who) => R == null && views ? views.stageKeys || [] : stageKeys(R, who);
+    Npc.shipsView = now => { const L = shipsView(now), ids = new Set(L.map(v => v.ship && v.ship.id));
+      for (const v of (views && views.ships) || []) if (!ids.has(v.ship && v.ship.id)) L.push(v); return L; };
+  }
+  window.Online = { net, pull, call, others: () => (World.raw().others || []), get views() { return views; } };
+  window.addEventListener('DOMContentLoaded', () => { if (typeof World === 'undefined') return; wrap(); views_(); index(); setInterval(pull, 5000); });
   window.addEventListener('pagehide', () => { try { navigator.sendBeacon && fetch('/api/push', { method: 'POST', keepalive: true, headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), designs: designs() }) }); } catch (_) { /* уходим */ } });
 })();
