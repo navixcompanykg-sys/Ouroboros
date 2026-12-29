@@ -8465,6 +8465,9 @@ const Ship = (() => {
     return Math.min(mods, Math.ceil(n / Math.max(1, paxCap(d) / mods)));
   }
   const crew = ship => 1 + paxEaters(ship);                 // экипаж + занятые колониальные модули
+  // ПИЩА ТРЮМА В ПАЙКАХ — ОДНА МЕРА ДЛЯ ВСЕХ КОРАБЛЕЙ (слово пользователя 2026-12-29: «это общее правило для всех… единая механика»): food и food1 — ×1,
+  // food2 — ×2,67, food3 — ×8 (сытость, FOOD_K); в ЖО её кладёт holdToLife старшей первой
+  const cargoRations = ship => { const C = ship.cargo || {}; return (C.food || 0) + (C.food1 || 0) + (C.food2 || 0) * FOOD_K(2) + (C.food3 || 0) * FOOD_K(3); };
   const eatersFor = (ship, pax) => 1 + paxEaters({ design: ship.design, pax });   // едоков, если на борту будет pax пассажиров (планирование рейса)
   // ЛУЧШАЯ ПИЩА ДЛЯ ДАЛЬНЕГО РЕЙСА: сытость (1 / 2,67 / 8), которой колония заправит ЖО корабля целиком сверх своей брони (recharge берёт старшую первой)
   function bestFoodK(tbl, ship, col) {
@@ -8678,7 +8681,7 @@ const Ship = (() => {
     // висит там, где встал, пока игрок не придёт за ним (решение пользователя 2026-12-06).
     if (ship.dead) { ship.at = now; ship.mine = null; ship.route = null;
       return { st, ticks: 0, full: false, low: true, justLow: false, auto: 0, got: null, stop: 'экипаж погиб', madeFuel: 0, died: false, dead: true, noPower: false }; }
-    if (ship.food == null) ship.food = lifeCap(tbl, st);
+    if (ship.food == null) ship.food = lifeCap(tbl, st, ship);
     const wasLow = lifeShare(tbl, ship, st) <= COL.ALERT_LIFE;
     const last = ship.at || now;
     const dt = Math.max(0, Math.min(now - last, 28 * 24 * 3600 * 1000)); // больше четырёх недель за раз не отматываем
@@ -9354,7 +9357,7 @@ const Ship = (() => {
     return { moved, left: n - moved, got };
   }
 
-  return { setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
+  return { setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, drillPick, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, foundBare, ensureStartColony,

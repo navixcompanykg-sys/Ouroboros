@@ -1196,7 +1196,7 @@
     const a = World.active();   // песочница: корабль игрока меняется только в памяти страницы
     for (const k of ['deckDead', 'shieldQ', 'mods', 'sos', 'route', 'tow', 'towedBy', 'mine', 'deadAt', 'deadWhy', 'sx', 'sy']) delete a[k];
     Object.assign(a, { design: me.design, deckDmg: {}, dead: false, cargo: Object.assign({}, me.ammo), tank: SHIP_GEN_KEEP, pax: 0 });
-    try { a.food = Ship.lifeCap(tbl, Ship.stats(tbl, a)); } catch (_) { /* без ЖО ручное управление закрыто SOS */ }
+    try { a.food = Ship.lifeCap(tbl, Ship.stats(tbl, a), a); } catch (_) { /* без ЖО ручное управление закрыто SOS */ }
     Object.assign(ship, shipFromDesign()); if (ship.state === 'landed') ship.state = 'orbit';
     manualToggle();
     Object.assign(ship, { x: me.x, y: me.y, vx: 0, vy: 0, heading: me.heading });
@@ -1215,7 +1215,7 @@
     Object.assign(a, { design: n.design, cargo: Object.assign({}, n.ammo), dead: false, deckDmg: {}, shieldQ: {} });
     for (const d of n.decks) if (d.dmg > 0) a.deckDmg[d.key] = d.dmg; a.deckDead = n.decks.filter(d => d.dead).map(d => d.key); if (!a.deckDead.length) delete a.deckDead;
     for (const h of n.shields) a.shieldQ[h.id] = h.charge;
-    try { a.food = Ship.lifeCap(tbl, Ship.stats(tbl, a)); } catch (_) { /* ЖО — как было */ }
+    try { a.food = Ship.lifeCap(tbl, Ship.stats(tbl, a), a); } catch (_) { /* ЖО — как было */ }
     Object.assign(ship, shipFromDesign(), { x: n.x, y: n.y, vx: n.vx, vy: n.vy, heading: n.heading, state: 'manual' });
     view3.base = n.heading; view3.off = 0; setFollow(true); combatView();
     hzFeed('Ваш корабль уничтожен — управление на «' + n.design + '»', true);
