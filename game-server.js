@@ -6,6 +6,9 @@
 //     Routes.tickWorld / Ship.advance / Colony.advance, что пульс страницы);
 //   • действие игрока над общим миром (сделка с колонией NPC, биржа, задания банка, склад внаём, груз в космосе) выполняет сервер:
 //     js/online.js пересылает вызов функции, сервер зовёт ту же функцию игры на своём мире и возвращает ответ.
+//   • обмен — ПОСТОЯННЫМ СОЕДИНЕНИЕМ (WebSocket /api/ws, рукопожатие и кадры RFC 6455 здесь же, без пакетов; сжатие permessage-deflate):
+//     сервер сам присылает изменения видимого после каждого такта и после действий игроков; клиент шлёт по нему свой срез.
+//     Нет соединения — прежний опрос /api/push + /api/shared.
 // Хозяин-игрок — 'player:<номер>' (World.me), чтобы лоты, заказы и склады разных игроков не смешивались. Мир — data/world-online.json
 // (раз в минуту и при выходе); первый раз собирается из data/save-auto.json, его игрок — номер 1, его забирает первый вошедший.
 // Расчётов игры здесь нет — только загрузка того же кода, что у страницы, хранение и обмен (docs/ТЗ/Сеть.md).
@@ -45,7 +48,7 @@ const now = () => GDate.now();
 // ---------- мир: общий + срезы игроков ----------
 function deadDummy() { return { id: -1, dead: true, scrapped: true, design: null, star: 0, planet: null, cargo: {} }; }   // World.fleet() не пустой — иначе он заводит стартовый корабль
 function loadDoc() {
-  if (fs.existsSync(FILE)) return JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  if (fs.existsSync(FILE)) { const d = JSON.parse(fs.readFileSync(FILE, 'utf8')); for (const p of Object.values(d.players || {})) delete p.sent; return d; }
   const src = path.join(DATA, 'save-auto.json');
   const st = fs.existsSync(src) ? JSON.parse(JSON.parse(fs.readFileSync(src, 'utf8')).keys['ouro.v3']) : { g: 1 };
   const shared = {}, slice = { me: 'player:1' };
@@ -94,6 +97,7 @@ function tick() {
       for (const { star, planet, col } of World.colonyList()) { const s = surfaceOf(star, planet); if (s) Colony.advance(col, s, T); }
     }); } catch (e) { console.error('игрок ' + p.id, e); } }
   beatMs = performance.now() - t0; beats++;
+  broadcast();
 }
 
 // ---------- обмен с браузером ----------
@@ -134,10 +138,15 @@ function views(p) { return withView(playerView(p), p, () => {
     stations: World.traderList().filter(t => t.station).map(t => ({ id: t.id, colStar: t.colStar, star: t.station.star, planet: t.station.planet, color: Npc.traderColor(t) })),
     ships: Npc.shipsView(T).filter(v => v.kind !== 'own').map(v => Object.assign({}, v, { ship: trimShip(v.ship), job: null })) };
 }); }
-// ТОЛЬКО ИЗМЕНИВШИЕСЯ ПОЛЯ: сервер помнит, что уже отдал этому игроку (p.sent — версия каждого поля каждого предмета, в памяти), и шлёт
+// Сеанс — одна открытая страница игрока (номер sid придумывает страница): что ей уже отдано. В памяти, на диск не пишется; две вкладки
+// одного игрока не путают друг другу версии. Брошенный сеанс забывается через 10 минут.
+const sessions = new Map();
+function sessOf(p, sid) { const k = p.id + ':' + String(sid || 'http').slice(0, 40); let S = sessions.get(k);
+  if (!S) sessions.set(k, S = { sent: {}, have: null, keep: '', p }); S.at = Date.now(); return S; }
+// ТОЛЬКО ИЗМЕНИВШИЕСЯ ПОЛЯ: сервер помнит, что уже отдал этой странице (sess.sent — версия каждого поля каждого предмета), и шлёт
 // новый предмет целиком, а знакомый — только изменившиеся поля верхнего уровня ({ $p: 1, set, del }). have — версии предметов у клиента
 // (страница перезагрузилась — у неё пусто, и всё видимое уходит целиком). Сводка карт и прочее общее — только когда изменились.
-function sharedFor(p, have) { const ents = {}, keep = [], vers = {}, V = visible(p), S = p.sent = (have ? p.sent : null) || {};
+function sharedFor(p, sess, have) { const ents = {}, keep = [], vers = {}, V = visible(p), S = sess.sent = (have ? sess.sent : null) || {};
   for (const k in V) { const o = V[k], fv = {}; let all = ''; for (const f in o) { const h = hash(JSON.stringify(o[f]) || ''); fv[f] = h; all += f + h; }
     const v = hash(all); keep.push(k); vers[k] = v;
     if (have && have[k] === v) continue;
@@ -150,6 +159,79 @@ function sharedFor(p, have) { const ents = {}, keep = [], vers = {}, V = visible
   Object.assign(misc, { ext: extMap(), others: others(p) });
   const mv = hash(JSON.stringify(misc)), vw = views(p), wv = hash(JSON.stringify(vw)); vers.$misc = mv; vers.$views = wv;
   return { ents, keep, vers, misc: have && have.$misc === mv ? null : misc, views: have && have.$views === wv ? null : vw }; }
+// ---------- постоянное соединение: WebSocket (RFC 6455) без сторонних пакетов ----------
+// Рукопожатие: ответ = base64(sha1(ключ + GUID)). Кадр: FIN|RSV1|код, длина (7 бит / 16 / 64), у клиента — маска 4 байта. Сжатие (RFC 7692,
+// permessage-deflate без общего словаря): кадр сервера длиннее 256 байт — deflate с SYNC_FLUSH без хвоста 00 00 FF FF и отметкой RSV1;
+// браузер разжимает сам. Ключ игрока идёт первым сообщением (hello), а не в адресе. Пинг раз в 20 с, молчит 60 с — соединение закрыто.
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', WS_MAX = 16e6, WS_TAIL = Buffer.from([0, 0, 0xff, 0xff]), Z_SYNC = zlib.constants.Z_SYNC_FLUSH;
+const conns = new Set(), wsStat = { out: 0, in: 0, msgs: 0 };
+function wsFrame(op, data, rsv) { const n = data.length; let h;
+  if (n < 126) { h = Buffer.alloc(2); h[1] = n; } else if (n < 65536) { h = Buffer.alloc(4); h[1] = 126; h.writeUInt16BE(n, 2); }
+  else { h = Buffer.alloc(10); h[1] = 127; h.writeBigUInt64BE(BigInt(n), 2); }
+  h[0] = 0x80 | (rsv || 0) | op; return Buffer.concat([h, data]); }
+function wsAccept(req, sock) {
+  const key = req.headers['sec-websocket-key'];
+  if (!key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') { sock.destroy(); return null; }
+  const deflate = /permessage-deflate/.test(req.headers['sec-websocket-extensions'] || '');
+  sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' +
+    crypto.createHash('sha1').update(key + WS_GUID).digest('base64') + '\r\n' +
+    (deflate ? 'Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover\r\n' : '') + '\r\n');
+  sock.setNoDelay(true);
+  const ws = { open: true, deflate, last: Date.now(), out: 0, in: 0, onmsg: null, onclose: null };
+  const raw = b => { if (!ws.open) return; ws.out += b.length; wsStat.out += b.length; sock.write(b); };
+  ws.send = obj => { let d = Buffer.from(JSON.stringify(obj)), rsv = 0;
+    if (deflate && d.length > 256) { const z = zlib.deflateRawSync(d, { level: 4, finishFlush: Z_SYNC }); d = z.subarray(0, z.length - 4); rsv = 0x40; }
+    wsStat.msgs++; raw(wsFrame(1, d, rsv)); };
+  ws.ping = () => raw(wsFrame(9, Buffer.alloc(0)));
+  const end = () => { if (!ws.open) return; ws.open = false; conns.delete(ws); try { ws.onclose && ws.onclose(); } catch (e) { console.error(e); } };
+  ws.close = code => { if (!ws.open) return; const b = Buffer.alloc(2); b.writeUInt16BE(code || 1000); raw(wsFrame(8, b)); end(); sock.end(); };
+  let buf = Buffer.alloc(0), parts = [], comp = false, size = 0;
+  sock.on('data', d => { ws.in += d.length; wsStat.in += d.length; buf = buf.length ? Buffer.concat([buf, d]) : d;
+    while (buf.length >= 2) {
+      const b0 = buf[0], b1 = buf[1], op = b0 & 15; let n = b1 & 127, o = 2;
+      if (n === 126) { if (buf.length < 4) return; n = buf.readUInt16BE(2); o = 4; }
+      else if (n === 127) { if (buf.length < 10) return; n = Number(buf.readBigUInt64BE(2)); o = 10; }
+      if (!(b1 & 0x80) || n > WS_MAX) return ws.close(n > WS_MAX ? 1009 : 1002);   // кадр клиента обязан быть с маской
+      if (buf.length < o + 4 + n) return;
+      const m = buf.subarray(o, o + 4), p = Buffer.from(buf.subarray(o + 4, o + 4 + n)); for (let i = 0; i < n; i++) p[i] ^= m[i & 3];
+      buf = buf.subarray(o + 4 + n); ws.last = Date.now();
+      if (op === 8) { ws.close(1000); return; }
+      if (op === 9) { raw(wsFrame(10, p)); continue; }
+      if (op === 10) continue;
+      if (op !== 0) { parts = []; size = 0; comp = !!(b0 & 0x40); }
+      parts.push(p); size += n; if (size > WS_MAX) return ws.close(1009);
+      if (!(b0 & 0x80)) continue;
+      let msg = Buffer.concat(parts); parts = [];
+      try { if (comp) msg = zlib.inflateRawSync(Buffer.concat([msg, WS_TAIL]), { finishFlush: Z_SYNC });
+        ws.onmsg && ws.onmsg(JSON.parse(msg.toString('utf8'))); } catch (e) { console.error('ws', e && e.message || e); }
+    } });
+  sock.on('close', end); sock.on('error', end);
+  conns.add(ws); return ws;
+}
+setInterval(() => { const T = Date.now(); for (const ws of conns) if (T - ws.last > 60000) ws.close(1001); else ws.ping();
+  for (const [k, S] of sessions) if (T - S.at > 600000 && ![...conns].some(w => w.sess === S)) sessions.delete(k); }, 20000);
+// Обмен по соединению: hello {id, token, sid, have} — вход и версии того, что у страницы уже есть; push {slice, designs} — свой срез (как /api/push);
+// lost {keys} — части предмета не к чему приложить (следующий раз — целиком). Сервер шлёт shared — изменения видимого (как /api/shared), credit — деньги.
+function wsSession(ws) {
+  ws.onmsg = m => {
+    if (m.t === 'hello') { const p = auth(m); if (!p) { ws.send({ t: 'err', err: 'не вошли' }); return ws.close(4003); }
+      ws.p = p; ws.sess = sessOf(p, m.sid); ws.sess.have = m.have && Object.keys(m.have).length ? m.have : null; p.seen = Date.now();
+      return update(ws, true); }
+    const p = ws.p; if (!p) return;
+    if (m.t === 'push') { p.slice = Object.assign(m.slice || p.slice, { me: p.slice.me }); if (m.designs !== undefined) p.designs = m.designs; p.seen = Date.now();
+      foldCredit(p); const d = p.pending || 0; p.pending = 0; if (d) ws.send({ t: 'credit', credit: d }); }
+    else if (m.t === 'lost') { const h = ws.sess.have || {}; for (const k of m.keys || []) delete h[k]; }
+  };
+}
+// Изменения видимого — странице по соединению; ничего не изменилось — ничего не шлётся
+function update(ws, force) { if (!ws.open || !ws.p) return;
+  const S = ws.sess, sh = sharedFor(ws.p, S, S.have), keep = sh.keep.join(',');
+  S.have = sh.vers;
+  if (!force && !Object.keys(sh.ents).length && !sh.misc && !sh.views && keep === S.keep) return;
+  S.keep = keep; ws.send({ t: 'shared', shared: sh, at: now() }); }
+function broadcast() { for (const ws of conns) try { update(ws); } catch (e) { console.error('рассылка', e); } }
+let soon = null; const broadcastSoon = () => { if (!soon) soon = setTimeout(() => { soon = null; broadcast(); }, 100); };   // несколько действий подряд — одна рассылка
+
 // Ссылки на предметы мира в аргументах действия (js/online.js кодирует так же): общий мир — по месту, свои — по номеру
 function entity(path_, p) {
   const [kind, a, b] = String(path_).split('|');
@@ -199,7 +281,7 @@ async function api(req, res, url) {
   const q = Object.fromEntries(url.searchParams), P = url.pathname;
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
-      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats });
+      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat } });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
       if (!name) return send(req, res, 400, { err: 'нужно имя' });
@@ -214,11 +296,13 @@ async function api(req, res, url) {
     const [hid, htok] = String(req.headers['x-ouro'] || '').split(':'), p = auth({ id: hid, token: htok });   // номер и ключ — в заголовке, не в адресе
     if (!p) return send(req, res, 403, { err: 'не вошли' });
     const body = req.method === 'POST' ? await readBody(req) : {};
-    if (P === '/api/state') { p.seen = Date.now(); foldCredit(p); p.pending = 0; return send(req, res, 200, { shared: sharedFor(p, null), slice: p.slice, designs: p.designs, at: now() }); }
-    if (P === '/api/shared') { p.seen = Date.now(); return send(req, res, 200, { shared: sharedFor(p, body.have || null), at: now() }); }
+    const sid = req.headers['x-ouro-sid'];
+    if (P === '/api/state') { p.seen = Date.now(); foldCredit(p); p.pending = 0; const S = sessOf(p, sid), sh = sharedFor(p, S, null); S.have = sh.vers; S.keep = sh.keep.join(',');
+      return send(req, res, 200, { shared: sh, slice: p.slice, designs: p.designs, at: now() }); }
+    if (P === '/api/shared') { p.seen = Date.now(); const S = sessOf(p, sid), sh = sharedFor(p, S, body.have || null); S.have = sh.vers; return send(req, res, 200, { shared: sh, at: now() }); }
     if (P === '/api/push') { p.slice = Object.assign(body.slice || p.slice, { me: p.slice.me }); if (body.designs !== undefined) p.designs = body.designs; p.seen = Date.now();
       foldCredit(p); const d = p.pending || 0; p.pending = 0; return send(req, res, 200, { credit: d }); }
-    if (P === '/api/rpc') return send(req, res, 200, rpc(p, body));
+    if (P === '/api/rpc') { const r = rpc(p, body); broadcastSoon(); return send(req, res, 200, r); }   // последствия действия — всем, кто их видит
     return send(req, res, 404, { err: 'нет такого' });
   } catch (e) { console.error(e); return send(req, res, 500, { err: String(e && e.message || e) }); }
 }
@@ -235,6 +319,9 @@ http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname.startsWith('/api/')) return api(req, res, url);
   return handle(req, res);
+}).on('upgrade', (req, sock) => {
+  if (new URL(req.url, 'http://x').pathname !== '/api/ws') return sock.destroy();
+  const ws = wsAccept(req, sock); if (ws) wsSession(ws);
 }).listen(PORT, () => {
   console.log('сервер игры: http://localhost:' + PORT);
   for (const list of Object.values(os.networkInterfaces())) for (const a of list) if (a.family === 'IPv4' && !a.internal) console.log('по сети: http://' + a.address + ':' + PORT);

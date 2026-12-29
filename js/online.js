@@ -5,15 +5,18 @@
 // NPC и торговцы у звёзд, где корабли и колонии игрока, и только изменившиеся (версии предметов), остальное — сводка для карт (Online.views:
 // звёзды колоний, станции, связи порталов, корабли точками, задания банка). Своё — флот, колонии, кошелёк — считает страница; сделки — сервер.
 // Что делает: (1) до загрузки мира берёт у сервера состояние (видимое + свой срез) и кладёт его под свой ключ 'ouro.v3.online' —
-// одиночная игра в 'ouro.v3' не трогается; (2) раз в 5 с отдаёт серверу свой срез (флот, колонии, кошелёк, курс) и забирает общий мир,
-// подменяя предметы НА МЕСТЕ (экраны держат ссылки на колонию и корабль); (3) действие над общим миром (сделка с колонией NPC, биржа,
+// одиночная игра в 'ouro.v3' не трогается; (2) держит ПОСТОЯННОЕ СОЕДИНЕНИЕ с сервером (WebSocket /api/ws): сервер сам присылает изменения
+// видимого после каждого своего такта и после действий игроков, страница кладёт их НА МЕСТО (экраны держат ссылки на колонию и корабль) и
+// раз в 5 с шлёт по нему свой срез (флот, колонии, кошелёк, курс); соединение оборвалось — переподключение (1, 2, 4 … 30 с), а пока его нет —
+// прежний опрос раз в 5 с (/api/push + /api/shared); (3) действие над общим миром (сделка с колонией NPC, биржа,
 // задания банка, склад внаём, груз в космосе) пересылает серверу — он зовёт ту же функцию игры на своём мире; ответ и изменившиеся
 // предметы кладутся на место. Пульс NPC (Npc.beat) страница в сетевой игре не считает — его считает сервер.
 (() => {
   let net = null; try { net = JSON.parse(localStorage.getItem('ouro.v3.net') || 'null'); } catch (_) { /* нет */ }
   if (!net || !net.on || !net.id) return;
   window.OURO_KEY = 'ouro.v3.online'; window.OURO_NET = net;
-  const H = { 'X-Ouro': net.id + ':' + net.token };
+  const SID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);   // сеанс страницы: сервер помнит, что ей уже отдал
+  const H = { 'X-Ouro': net.id + ':' + net.token, 'X-Ouro-Sid': SID };
   const xhr = (method, url, body) => { const x = new XMLHttpRequest(); x.open(method, url, false); for (const k in H) x.setRequestHeader(k, H[k]);
     if (body) x.setRequestHeader('Content-Type', 'application/json'); x.send(body ? JSON.stringify(body) : null);
     let r = null; try { r = JSON.parse(x.responseText); } catch (_) { /* не JSON */ } return { status: x.status, r }; };
@@ -41,6 +44,7 @@
     if (sh.misc) for (const k in sh.misc) st[k] = sh.misc[k];
     vers = sh.vers || {}; for (const k of lost) delete vers[k];   // части не к чему приложить — в следующий раз предмет придёт целиком
     if (sh.views) views = sh.views;
+    return lost;
   }
   const patch = (dst, src) => { if (!dst || !src || dst === src) return; for (const k of Object.keys(dst)) if (!(k in src)) delete dst[k]; Object.assign(dst, src); };
   { const st = Object.assign({}, S.r.slice); build(S.r.shared, st); localStorage.setItem(OURO_KEY, JSON.stringify(st)); }
@@ -88,7 +92,7 @@
     { const C = st.col || (st.col = {}); for (const k in r.slice.col || {}) { if (C[k]) patch(C[k], r.slice.col[k]); else C[k] = r.slice.col[k]; } for (const k in C) if (!(k in (r.slice.col || {}))) delete C[k]; }
     for (const p in r.ents || {}) patch(find(p), r.ents[p]);
     patch(World.exchange(), r.x);
-    World.save(); setTimeout(pull, 300);   // прочие последствия (станции, банк) — со следующим обменом
+    World.save(); if (!wsUp) setTimeout(pull, 300);   // прочие последствия (станции, банк) сервер пришлёт по соединению сам, без него — опросом
     return r.ret;
   }
   // Действия, которые всегда меняют общий мир (биржа, задания банка, груз в космосе), и действия над чужим предметом (колония NPC, станция)
@@ -107,10 +111,29 @@
       window.generateSurface = function (p, gstar) { const s = g(p, gstar); if (s && gstar && p && p.index != null) try { Object.defineProperty(s, '__at', { value: gstar.id + ':' + p.index }); } catch (_) { /* заморожен */ } return s; };
       window.generateSurface.__net = true; }
   }
-  // ---------- обмен раз в 5 с ----------
+  // ---------- постоянное соединение (game-server.js wsSession) ----------
+  let ws = null, wsUp = false, retry = 1000;
+  function onShared(sh) {
+    const lost = build(sh, World.raw()); index(); World.save();
+    if (lost.length && wsUp) ws.send(JSON.stringify({ t: 'lost', keys: lost }));
+    window.dispatchEvent(new Event('ouro:net'));
+  }
+  const push = () => { if (wsUp) ws.send(JSON.stringify({ t: 'push', slice: slice(), designs: designs() })); };
+  function connect() {
+    if (typeof WebSocket === 'undefined') return;
+    try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); } catch (_) { return; }
+    ws.onopen = () => { wsUp = true; retry = 1000; ws.send(JSON.stringify({ t: 'hello', id: net.id, token: net.token, sid: SID, have: vers })); push(); };
+    ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+      if (m.t === 'shared' && m.shared) onShared(m.shared);
+      else if (m.t === 'credit' && m.credit) { World.crypto = (World.crypto || 0) + m.credit; World.save(); }   // продан лот другому игроку
+      else if (m.t === 'err') console.warn('сервер: ' + m.err); };
+    ws.onclose = () => { const was = wsUp; wsUp = false; ws = null; if (was) window.dispatchEvent(new Event('ouro:net'));
+      setTimeout(connect, retry); retry = Math.min(30000, retry * 2); };
+  }
+  // ---------- запасной обмен опросом (нет соединения) ----------
   let busy = false;
   async function pull() {
-    if (busy) return; busy = true;
+    if (busy || wsUp) return; busy = true;
     try {
       const st = World.raw();
       const P = await fetch('/api/push', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), designs: designs() }) }).then(r => r.json());
@@ -132,7 +155,8 @@
     Npc.shipsView = now => { const L = shipsView(now), ids = new Set(L.map(v => v.ship && v.ship.id));
       for (const v of (views && views.ships) || []) if (!ids.has(v.ship && v.ship.id)) L.push(v); return L; };
   }
-  window.Online = { net, pull, call, others: () => (World.raw().others || []), get views() { return views; } };
-  window.addEventListener('DOMContentLoaded', () => { if (typeof World === 'undefined') return; wrap(); views_(); index(); setInterval(pull, 5000); });
+  window.Online = { net, pull, call, others: () => (World.raw().others || []), get views() { return views; }, get live() { return wsUp; } };
+  window.addEventListener('DOMContentLoaded', () => { if (typeof World === 'undefined') return; wrap(); views_(); index(); connect();
+    setInterval(() => { if (wsUp) push(); else pull(); }, 5000); });
   window.addEventListener('pagehide', () => { try { navigator.sendBeacon && fetch('/api/push', { method: 'POST', keepalive: true, headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), designs: designs() }) }); } catch (_) { /* уходим */ } });
 })();
