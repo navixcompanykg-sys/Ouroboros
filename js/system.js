@@ -648,6 +648,7 @@
     say(manText()); renderCard(true);
   }
   // Тяга за кадр в ручном режиме (k — нажатые действия (js/keys.js)); возвращает, была ли тяга.
+  const NOSE_BACK = 0.5;   // доля скорости поворота корабля, с которой нос возвращается по курсу (ДОПУЩЕНИЕ)
   function manualStep(s, dt) {
     if (s.edgeAP) return;                                // край системы под запретом выхода — ведёт автопилот (edgeStep)
     const k = manKeys, can = s.fuel > 0 && s.accel > 0 && !Ship.sosOf(World.active()) && !World.active().dead;
@@ -659,6 +660,12 @@
       const dh = Math.atan2(Math.sin(s.heading - h0), Math.cos(s.heading - h0)), d = dh, c = Math.cos(d), sn = Math.sin(d);
       const vx = s.vx * c - s.vy * sn, vy = s.vx * sn + s.vy * c; s.vx = vx; s.vy = vy; turnUsed = Math.abs(d) * v0;
     }
+    // НОС ВОЗВРАЩАЕТСЯ ПО КУРСУ (слово пользователя 2026-12-30: «нужно, чтоб при поворотах, газе и торможении постепенно корабль возвращался к нормальной
+    // ориентации носа по курсу; в режиме полёта оставляем как есть»): нос, развёрнутый Q/E, пока жмут A/D, W или S (и не жмут Q/E), доворачивается к
+    // направлению скорости со скоростью NOSE_BACK × поворот корабля; только боевой (ручной) режим.
+    if ((k.gas || k.brake || steer) && !k.turnL && !k.turnR && Math.hypot(s.vx, s.vy) > 1e-3) {
+      const cv = Math.atan2(s.vy, s.vx), err = Math.atan2(Math.sin(cv - s.heading), Math.cos(cv - s.heading)), mx = (s.turnW ?? TURN_RATE) * NOSE_BACK * dt;
+      s.heading += Math.max(-mx, Math.min(mx, err)); }
     const hx = Math.cos(s.heading), hy = Math.sin(s.heading);
     let ax = 0, ay = 0, used = 0;
     if (a > 0) {
