@@ -26,7 +26,7 @@ const ExchangeUI = (() => {
   const quote = (lots, n, cash) => { let left = Math.floor(n), got = 0, sum = 0;
     for (const { L, q } of lots) { const m = Math.floor(Math.min(left, q, (cash - sum) / unit(L))); if (!(m >= 1)) break; got += m; sum += m * unit(L); left -= m; if (!(left >= 1)) break; }
     return { got, sum }; };
-  const seller = L => { const o = String(L.owner); if (o === 'player') return 'ваш лот'; if (o === 'bank') return 'банк биржи';
+  const seller = L => { const o = String(L.owner); if (o === Colony.me()) return 'ваш лот'; if (Colony.isHuman(o)) return 'игрок ' + ((World.playerName && World.playerName(o)) || o.slice(7)); if (o === 'bank') return 'банк биржи';
     if (o.startsWith('npc:')) { const g = World.galaxy().stars[+o.slice(4)]; return 'колония ' + (g ? g.name : ''); } return 'торговец'; };
   const room = (tbl, ship) => Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship));
   const can = (tbl, ship, k, lots) => Math.floor(Math.min(lots.reduce((a, x) => a + x.q, 0), room(tbl, ship) / Math.max(1e-9, Colony.volOf(k))));
@@ -34,7 +34,7 @@ const ExchangeUI = (() => {
     if (typeof Npc === 'undefined' || !trader(star, planet)) return '';
     const here = ship.landed && ship.star === star && ship.planet === planet, cash = purse.get();
     const keys = [...new Set(Npc.exLots().filter(L => L.qty >= 1).map(L => L.key))];
-    const rows = keys.map(k => ({ k, lots: Npc.openLots(k, 'player') })).filter(x => x.lots.length)
+    const rows = keys.map(k => ({ k, lots: Npc.openLots(k, Colony.me()) })).filter(x => x.lots.length)
       .sort((a, b) => RAW_ALL.some(r => r.key === b.k) - RAW_ALL.some(r => r.key === a.k) || resName(a.k).localeCompare(resName(b.k), 'ru'));
     return '<div class="ex-box"><div class="ex-h">Общая биржа станций</div>' +
       `<div class="note">Лоты всех торговых станций, купить можно на любой. В цене уже есть комиссия ${Math.round(Npc.EX.FEE * 100)} %. Первыми берутся дешёвые лоты.` +
@@ -52,7 +52,7 @@ const ExchangeUI = (() => {
   }
   function mineHtml(tbl, ship, here) {
     const goods = Object.keys(ship.cargo || {}).filter(c => isGood(lotKey(c)) && haveOf(ship, c) >= 1), mine = {};
-    for (const L of Npc.exLots()) if (L.owner === 'player' && L.qty >= 1) { const m = mine[L.key] = mine[L.key] || { n: 0, v: 0 }; m.v = (m.v * m.n + L.price * L.qty) / (m.n + L.qty); m.n += L.qty; }
+    for (const L of Npc.exLots()) if (L.owner === Colony.me() && L.qty >= 1) { const m = mine[L.key] = mine[L.key] || { n: 0, v: 0 }; m.v = (m.v * m.n + L.price * L.qty) / (m.n + L.qty); m.n += L.qty; }
     let h = '<div class="ex-h">Выставить из трюма</div><div class="note">Цена лота — ваша цена покупки, усреднённая с ценой на бирже. Деньги придут, когда лот выкупят. Место на станции лот не занимает.</div>';
     h += goods.map(c => { const n = haveOf(ship, c), v = typed['s:' + c] != null ? typed['s:' + c] : n;
       return `<div class="ex-row"><div class="ex-more"><b>${esc(resName(lotKey(c)))}</b><span>в трюме ${n0(n)} · лот встанет по ${pr(myPrice(ship, c))} за штуку</span></div>` +
@@ -71,7 +71,7 @@ const ExchangeUI = (() => {
   function bind(ctx) {
     document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.exq; if (!k) return; typed[k] = e.target.value; if (/^[sm]:/.test(k)) return;
       const c = ctx(), el = e.target.parentNode.querySelector('[data-exs]'); if (!c.tbl || !c.ship || !el) return;
-      const lots = Npc.openLots(k, 'player'); if (!lots.length) return; const max = can(c.tbl, c.ship, k, lots), cash = purse.get();
+      const lots = Npc.openLots(k, Colony.me()); if (!lots.length) return; const max = can(c.tbl, c.ship, k, lots), cash = purse.get();
       el.textContent = sumText(quote(lots, Math.min(+typed[k] || 0, max), cash), Math.floor(+typed[k] || 0), quote(lots, max, cash).got, cash, unit(lots[0].L), max); });
   }
   // Щелчок по кнопке блока: текст сообщения ('' — только раскрыть список лотов)
@@ -82,7 +82,7 @@ const ExchangeUI = (() => {
     const inp = b.parentNode.querySelector('[data-exq]'), ask = Math.max(0, Math.floor(+(inp && inp.value) || 0));
     if (b.dataset.ex === 'sell') {
       const n = Math.min(ask, haveOf(ship, k)); if (!(n >= 1)) return fail('Не вышло: укажите количество');
-      const P = (ship.paid || {})[k], L = Npc.exList('player', T.id, lotKey(k), n, P && P.v > 0 ? P.v : resVal(lotKey(k)), Npc.exch().now || Date.now());
+      const P = (ship.paid || {})[k], L = Npc.exList(Colony.me(), T.id, lotKey(k), n, P && P.v > 0 ? P.v : resVal(lotKey(k)), Npc.exch().now || Date.now());
       if (!L) return fail('Не вышло: у товара нет цены');
       const had = (ship.cargo || {})[k] || 0;
       ship.cargo[k] -= n; if (ship.cargo[k] <= 1e-9) delete ship.cargo[k];
@@ -92,16 +92,16 @@ const ExchangeUI = (() => {
       return 'Выставлено: ' + resName(lotKey(k)) + ', ' + n0(n) + ' шт. по ' + pr(L.price);
     }
     if (b.dataset.ex === 'back') {
-      const n = Math.min(ask, Math.floor(room(tbl, ship) / Math.max(1e-9, Colony.volOf(k)))), w = purse.get(), got = n >= 1 ? Npc.exTake('player', purse, T.id, k, n) : 0;
+      const n = Math.min(ask, Math.floor(room(tbl, ship) / Math.max(1e-9, Colony.volOf(k)))), w = purse.get(), got = n >= 1 ? Npc.exTake(Colony.me(), purse, T.id, k, n) : 0;
       if (!got) return fail('Не вышло: нет места в трюме или крипты на комиссию');
       const had = (ship.cargo || {})[hold(k)] || 0;
       Colony.add(ship.cargo = ship.cargo || {}, hold(k), got); delete typed['m:' + k];
       pop('Возвращено с биржи', [{ name: resName(k), was: had, d: got }, { name: 'Крипта', was: w, d: purse.get() - w }]);
       return 'Возвращено: ' + resName(k) + ', ' + n0(got) + ' шт., комиссия ' + n0(w - purse.get());
     }
-    const lots = Npc.openLots(k, 'player'), el = inp, n = Math.min(Math.floor(+(el && el.value) || 0), can(tbl, ship, k, lots));
+    const lots = Npc.openLots(k, Colony.me()), el = inp, n = Math.min(Math.floor(+(el && el.value) || 0), can(tbl, ship, k, lots));
     if (!(n >= 1)) return fail('Не вышло: ' + (lots.length ? 'нет места в трюме или не указано количество' : 'лоты уже раскупили'));
-    const w0 = purse.get(), r = Npc.exBuy('player', purse, T.id, k, n); if (!(r.qty >= 1)) return fail('Не вышло: не хватает крипты');
+    const w0 = purse.get(), r = Npc.exBuy(Colony.me(), purse, T.id, k, n); if (!(r.qty >= 1)) return fail('Не вышло: не хватает крипты');
     const c = hold(k), C = ship.cargo = ship.cargo || {}, P = ship.paid = ship.paid || {}, o = P[c] || { n: 0, v: 0 }, had = C[c] || 0;
     Colony.add(C, c, r.qty); P[c] = { n: o.n + r.qty, v: (o.n * o.v + r.sum) / (o.n + r.qty) };
     delete typed[k];

@@ -12,7 +12,8 @@
 <div class="menu" id="m-main">
   <h1>УРОБОРОС</h1>
   <div class="sub">галактика · системы · планеты</div>
-  <a class="btn primary" href="index.html">Играть</a>
+  <a class="btn primary" href="index.html" id="b-play">Играть</a>
+  <button id="b-net" title="Общая вселенная на сервере игры (node game-server.js): мир живёт сам, к нему подключаются другие игроки">Играть по сети</button>
   <a class="btn" href="shipyard.html">Конструктор кораблей</a>
   <a class="btn" href="battle.html" title="Бой 12 на 12 на карте настоящей системы: один корабль — ваш, под ручным управлением; ничего не сохраняется">Боевая комната</a>
   <a class="btn" href="reference.html">Справочник</a>
@@ -23,6 +24,20 @@
   <button id="b-set">Настройки</button>
   <button id="b-newgal">Новый мир</button>
   <div class="glass ship" id="ship"></div>
+</div>
+<!-- СЕТЕВАЯ ИГРА (game-server.js, js/online.js): вход по имени; ключ входа хранится в этом браузере -->
+<div class="menu" id="m-net" hidden>
+  <h2>Играть по сети</h2>
+  <div class="sub" id="net-sub">Общая вселенная на сервере: колонии NPC и торговцы живут сами, ваш флот без вас ведёт сервер.</div>
+  <label class="glass keys" style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;padding:12px">
+    <span>Имя игрока</span><input id="net-name" maxlength="24" style="width:180px">
+  </label>
+  <label class="k-row" id="net-claimbox" hidden><span>Взять прежний мир<br><small class="muted">флот и колонии игры, из которой собран мир сервера (первый вход)</small></span><input type="checkbox" id="net-claim" checked></label>
+  <div class="glass keys" id="net-who" style="padding:10px"></div>
+  <div class="warn" id="net-msg" role="status"></div>
+  <button id="net-go" class="primary">Войти</button>
+  <button id="net-off" hidden>Выйти из сетевой игры</button>
+  <button id="net-back">Назад в меню</button>
 </div>
 <!-- НОВЫЙ МИР: сколько суток мир живёт до прилёта игрока (слово пользователя 2026-12-28) -->
 <div class="menu" id="m-new" hidden>
@@ -139,6 +154,29 @@
   };
   const showMenu = id => { for (const m of document.querySelectorAll('.menu')) m.hidden = m.id !== id; };
   document.getElementById('b-newgal').onclick = () => showMenu('m-new');
+  // сетевая игра: «Играть» — одиночная (вход на сервер остаётся, но выключен), «Играть по сети» — вход по имени
+  const NETK = 'ouro.v3.net', netGet = () => { try { return JSON.parse(localStorage.getItem(NETK) || 'null'); } catch (_) { return null; } };
+  const netSet = v => localStorage.setItem(NETK, JSON.stringify(v));
+  document.getElementById('b-play').onclick = () => { const n = netGet(); if (n && n.on) netSet(Object.assign(n, { on: false })); };
+  document.getElementById('b-net').onclick = async () => {
+    showMenu('m-net'); const n = netGet(), $ = id => document.getElementById(id);
+    if (n && n.name) $('net-name').value = n.name; $('net-off').hidden = !(n && n.on); $('net-msg').textContent = '';
+    try { const r = await fetch('/api/info').then(r => { if (!r.ok) throw new Error(); return r.json(); });
+      $('net-claimbox').hidden = !r.free || !!(n && n.token);
+      $('net-who').innerHTML = r.players.length ? 'Игроки: ' + r.players.map(p => p.name.replace(/[<&]/g, '') + (p.online ? ' — в сети' : '')).join(', ') : 'Игроков пока нет';
+    } catch (_) { $('net-who').textContent = 'Сервер запущен без сетевой игры. Запустите start-online.bat (или node game-server.js) и откройте меню снова.'; $('net-go').disabled = true; }
+  };
+  document.getElementById('net-back').onclick = () => showMenu('m-main');
+  document.getElementById('net-off').onclick = () => { const n = netGet(); if (n) netSet(Object.assign(n, { on: false })); showMenu('m-main'); };
+  document.getElementById('net-go').onclick = async () => {
+    const $ = id => document.getElementById(id), n = netGet(), name = $('net-name').value.trim(); if (!name) { $('net-msg').textContent = 'Введите имя'; return; }
+    try {
+      const r = await fetch('/api/join', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, token: n && n.name === name ? n.token : undefined, claim: !$('net-claimbox').hidden && $('net-claim').checked }) }).then(r => r.json());
+      if (!r.id) throw new Error(r.err || 'сервер не принял');
+      netSet({ on: true, id: r.id, token: r.token, name: r.name, me: r.me }); location.href = 'index.html';
+    } catch (err) { $('net-msg').textContent = 'Не вышло: ' + (err && err.message || err); }
+  };
   document.getElementById('n-back').onclick = () => showMenu('m-main');
   document.getElementById('n-go').onclick = () => {
     const days = Math.max(0, Math.min(60, Math.round(+document.getElementById('n-days').value || 0)));

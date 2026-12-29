@@ -43,6 +43,7 @@ const Saves = (() => {
   }
   // АВТОСОХРАНЕНИЕ: раз в AUTO_MS поверх data/save-auto.json; проверка каждые 30 с. Первый экран после запуска отсчёт только начинает.
   function autosave() {
+    if (typeof OURO_NET !== 'undefined' && OURO_NET) return;   // сетевая игра: мир хранит сервер (game-server.js)
     const last = () => { try { return +localStorage.getItem(LAST) || 0; } catch (_) { return 0; } };
     if (!last()) try { localStorage.setItem(LAST, String(wall())); } catch (_) { return; }
     const tick = () => { if (typeof World !== 'undefined' && World.sandbox && World.sandbox()) return;   // песочница боевой комнаты

@@ -592,25 +592,29 @@ const Colony = (() => {
   // колонии там в отдельных процессах и друг другу не мешают, поэтому и проверки нет.
   // Ключ владельца: 'player' или 'npc:<звезда колонии NPC>'.
   const ownerAt = (star, planet) => (typeof World !== 'undefined' && World.planetOwner) ? World.planetOwner(star, planet) : null;
-  const colOwner = col => !col ? null : col.owner ? col.owner : col.station && col.trader != null ? 'trader:' + col.trader : col.npc ? 'npc:' + (col.npcHome != null ? col.npcHome : col.star) : 'player';
+  // ИГРОК — 'player' в одиночной игре, 'player:<номер>' в сетевой (World.me); isHuman — любой игрок-человек
+  const ME = () => (typeof World !== 'undefined' && World.me) ? World.me() : 'player';
+  const isHuman = o => o === 'player' || /^player:/.test(String(o));
+  const colOwner = col => !col ? null : col.owner ? col.owner : col.station && col.trader != null ? 'trader:' + col.trader : col.npc ? 'npc:' + (col.npcHome != null ? col.npcHome : col.star) : ME();
   function shipOwner(ship) {
-    if (!ship) return 'player';
+    if (!ship) return ME();
     if (ship.trader != null) return 'trader:' + ship.trader;   // торговец NPC — свой хозяин (ТЗ §8.38)
     if (ship.owner) return ship.owner;                         // общий мир прогона: хозяин задан явно
     const h = ship.home || (ship.route && ship.route.home);
     const o = h && ownerAt(h.star, h.planet);
     if (o) return o;
     if (ship.npc) return 'npc:' + (h ? h.star : Math.floor((ship.id - 1000000) / 100));   // NPC_SHIP_ID + звезда × 100
-    return 'player';
+    return ME();
   }
   function foreign(me, star, planet) { const o = ownerAt(star, planet); return o && me && o !== me ? o : null; }
   // ДОБЫЧА НА ЧУЖОЙ ПЛАНЕТЕ (слово пользователя 2026-12-25: «нпс не строят на планетах, где есть постройки игрока, но могут вести добычу
   // с незастроенных гексов, пока игрок через дипломатию этого не запретит (по умолчанию могут)»): колонии NPC и торговцы на планете
   // игрока копают — застроенные гексы закрывает hexBuilt; стройка и вахты — по-прежнему foreign. Игрок у NPC и NPC у NPC — запрет.
   // Запрет дипломатией, уход кораблей при нём и правила между игроками — План («Дипломатия»).
-  function mineForeign(me, star, planet) { const o = foreign(me, star, planet); return o === 'player' ? null : o; }
+  function mineForeign(me, star, planet) { const o = foreign(me, star, planet); return isHuman(o) ? null : o; }
   function ownerName(o) {
-    if (o === 'player') return 'игрока';
+    if (o === ME()) return 'игрока';
+    if (isHuman(o)) return 'игрока ' + ((typeof World !== 'undefined' && World.playerName && World.playerName(o)) || String(o).slice(7));
     const st = typeof World !== 'undefined' && World.galaxy ? World.galaxy().stars[+String(o).split(':')[1]] : null;
     return 'колонии ' + (st ? st.name : 'NPC');
   }
@@ -4325,18 +4329,18 @@ const Colony = (() => {
     const ck = q.colKey || key, raw = isRawKey(ck), CC = col.comp = col.comp || {};
     let n;
     if (side === 'sell' && q.bank && q.bank.stage) {   // первый этап задания колонии: платит банк, товар ждёт перевозчика второго этапа
-      const g = BPROBE.stageGive(ck, Math.min(qty, lim, C[key] || 0), null, purse.owner || 'player'); if (!(g.qty > 0)) return { err: 'задание закрыто или от этой колонии вы уже выполняли задание за последние 30 минут' };
+      const g = BPROBE.stageGive(ck, Math.min(qty, lim, C[key] || 0), null, purse.owner || ME()); if (!(g.qty > 0)) return { err: 'задание закрыто или от этой колонии вы уже выполняли задание за последние 30 минут' };
       C[key] -= g.qty; if (C[key] <= 1e-9) delete C[key];
       purse.set(wallet + g.sum); return { qty: g.qty, price: g.sum / g.qty, sum: g.sum, bank: true };
     }
     if (side === 'sell' && q.bank && q.bank.ex) {   // задание общей биржи: товар — лотом банка, деньги станции не тратятся
-      n = Math.floor(BPROBE.exGive(ck, Math.min(qty, lim, C[key] || 0), col, purse.owner || 'player'));
+      n = Math.floor(BPROBE.exGive(ck, Math.min(qty, lim, C[key] || 0), col, purse.owner || ME()));
       if (!(n > 0)) return { err: 'вы сами выкупили столько этого товара с биржи' };
       C[key] -= n; if (C[key] <= 1e-9) delete C[key];
       purse.set(wallet + n * price); bankCount(ck, n, n * price, 'ex');
       return { qty: n, price, sum: n * price, bank: true };
     }
-    const tid = side === 'sell' && q.bank ? 'd' + col.bankTask.id : null, who = purse.owner || 'player', obj = col.star + ':' + col.planet;
+    const tid = side === 'sell' && q.bank ? 'd' + col.bankTask.id : null, who = purse.owner || ME(), obj = col.star + ':' + col.planet;
     if (tid && !BPROBE.slotOk(who, obj, tid)) return { err: 'одно задание одной колонии за 30 минут' };
     if (side === 'sell') {
       // покупка не вытесняет своё со склада (прогон 2026-12-14: колонии платили торговцам и тут же выбрасывали ради места
@@ -7901,7 +7905,7 @@ const Colony = (() => {
   const sameOwner = (a, b) => a.parent && b.parent && a.parent.star === b.parent.star && a.parent.planet === b.parent.planet;
   // СОЮЗНЫЕ ПОРТАЛЫ (слово пользователя 2026-12-29: «важно, что учитываются порталы торговцев и колоний как союзные»): порталы NPC — колоний и торговцев — связываются
   // друг с другом при любом хозяине; игрок — только своими (sameOwner).
-  const linkable = (a, b) => sameOwner(a, b) || colOwner(a) !== 'player' && colOwner(b) !== 'player';
+  const linkable = (a, b) => sameOwner(a, b) || !isHuman(colOwner(a)) && !isHuman(colOwner(b));
   const ownedBy = (st, col) => st.station && st.parent && st.parent.star === col.star && st.parent.planet === col.planet;
   // Занятые места станций у звезды: стоящие станции и заказанные (col.stationPlans).
   function stationsBusy(star) {
@@ -8413,7 +8417,7 @@ const Colony = (() => {
       r = r || stationUp(col); if (r) { PAR_N[r.kind] = (PAR_N[r.kind] || 0) + 1; } return r; } finally { PAR = null; }
   }
   return { reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
-    shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind,
+    me: ME, isHuman, shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind,
     blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeG, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     spillSoon, capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,

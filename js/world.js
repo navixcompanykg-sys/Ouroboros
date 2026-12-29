@@ -5,7 +5,9 @@
 // Корабль игрока — это АКТИВНЫЙ корабль флота. Старые обращения (World.design/fuel/ship) читают
 // и пишут именно его, поэтому экраны галактики и системы о флоте знать не обязаны.
 const World = (() => {
-  const KEY = 'ouro.v3';
+  // СЕТЕВАЯ ИГРА (js/online.js, game-server.js): мир живёт на сервере, страница хранит его копию под своим ключом — одиночная игра
+  // в 'ouro.v3' не трогается. OURO_KEY ставит online.js до загрузки этого файла.
+  const KEY = (typeof OURO_KEY === 'string' && OURO_KEY) || 'ouro.v3';
   const qs = new URLSearchParams(location.search);
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (_) { return {}; } };
   // ПЕСОЧНИЦА БОЕВОЙ КОМНАТЫ (system.html?room=1, 2026-12-27): мир читается как обычно, но ничего не записывается — ни в хранилище, ни в автосохранение
@@ -325,6 +327,7 @@ const World = (() => {
         for (const k in t.station.npcSubs || {}) if (built(t.station.npcSubs[k])) ownMap[k] = own(t.station.npcSubs[k], 'trader:' + t.id);   // вахты станции торговца
       }
     }
+    if (state.ext) for (const k in state.ext) if (!ownMap[k]) ownMap[k] = state.ext[k];   // планеты других игроков сетевой игры (game-server.js)
     return ownMap[star + ':' + planet] || null;
   }
 
@@ -372,7 +375,7 @@ const World = (() => {
     const L = typeof npcList === 'function' ? npcList() : (state.npc || []), e = L.length ? L[Math.floor(Math.random() * L.length)] : null;
     state.wrecks = (state.wrecks || []).concat((state.fleet || []).filter(s => s.dead && !s.scrapped && !s.stolen));
     state.col = {};
-    for (const x of L) { const c = x.col || x; if (c.held) delete c.held.player; if (Array.isArray(c.jobs)) c.jobs = c.jobs.filter(j => j.owner !== 'player'); }
+    for (const x of L) { const c = x.col || x; const me = state.me || 'player'; if (c.held) delete c.held[me]; if (Array.isArray(c.jobs)) c.jobs = c.jobs.filter(j => j.owner !== me); }
     state.crypto = PLAYER_START_CRYPTO; state.trader = true;
     state.travel = null; state.arrival = null;
     if (e) state.star = e.star;
@@ -389,6 +392,10 @@ const World = (() => {
     // Старые сохранения без state.crypto: undefined → кошелёк заводит первая колония (Colony.wallet), как раньше.
     get crypto() { return state.crypto; },
     set crypto(v) { state.crypto = v; },
+    // ХОЗЯИН-ИГРОК (сетевая игра): 'player' в одиночной игре, 'player:<номер>' — у каждого игрока сервера (state.me из его среза).
+    // Кошелёк другого игрока (лот, купленный у него) даёт сервер: purseOf; raw/adopt — подмена состояния сервером на время действия игрока.
+    me: () => state.me || 'player', purseOf: o => (World.purseHook ? World.purseHook(o) : null), purseHook: null, playerName: o => (state.names || {})[o] || null,
+    raw: () => state, adopt: s => { state = s; ownMap = null; }, keyName: KEY,
     hexLog, amTaken, amTake, planetOwner, towSync, lootList, lootAdd, lootTake, restart, WRECK_MS, hostile, setHostile, sandbox: () => SANDBOX,
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },

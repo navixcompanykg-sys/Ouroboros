@@ -44,7 +44,8 @@ function saveData(req, res, name) {
   });
 }
 
-http.createServer((req, res) => {
+// Обработчик раздачи — его же берёт сервер сетевой игры (game-server.js)
+function handle(req, res) {
   let p = decodeURIComponent(req.url.split('?')[0]);
   // Отметка «сервер жив» для js/serve-guard.js: страница, открытая как файл, грузит её
   // <script>-ом (fetch из file:// браузер не пускает) и по успеху сама перебрасывается сюда.
@@ -67,7 +68,9 @@ http.createServer((req, res) => {
       'Cache-Control': 'no-store' });
     res.end(data);
   });
-}).listen(PORT, () => {
+}
+module.exports = { handle, saveData };
+if (require.main === module) http.createServer(handle).listen(PORT, () => {
   console.log(`http://localhost:${PORT}`);
   for (const list of Object.values(os.networkInterfaces()))
     for (const a of list) if (a.family === 'IPv4' && !a.internal) console.log(`телефон: http://${a.address}:${PORT}`);

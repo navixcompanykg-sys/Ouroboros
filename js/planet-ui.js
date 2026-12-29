@@ -867,7 +867,7 @@ const PlanetUI = (() => {
     const ship = World.active(), here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
     let h = '<h4>Заказ производствам — <span style="color:' + F.color + '">' + F.who + '</span></h4>' + (jobMsg ? '<div class="note">' + esc(jobMsg) + '</div>' : '') +
       '<div class="note">Сырьё по рецепту — с вашего склада у этой колонии, затем из трюма ' + (here ? 'корабля' : '(корабль должен сесть здесь)') + '. Работают свободные мощности — после работы самой колонии. Работа — ' + Math.round(Colony.RENT.JOB * 100) + ' % цены. Готовое ложится на ваш склад у колонии — забрать кнопкой «→ трюм» в меню корабля.</div>';
-    const mine = (F.col.jobs || []).filter(j => j.owner === 'player');
+    const mine = (F.col.jobs || []).filter(j => j.owner === Colony.me());
     if (mine.length) h += '<div class="sect"><div class="rg-h">Ваши заказы</div>' + mine.map(j => kv(Colony.compName(j.mat, j.tier), n0(j.done) + ' из ' + n0(j.n))).join('') + '</div>';
     const G = ((F.col.held || {}).player || {}).goods || {}, C = here ? (ship.cargo || {}) : {};
     let any = false;
@@ -1104,7 +1104,7 @@ const PlanetUI = (() => {
         const F = foreign(); if (!F) return;
         const [m, t] = b.dataset.job.split(':'), inp = document.querySelector('#sect-body [data-q="job:' + m + t + '"]'), n = Math.max(0, Math.floor(+(inp && inp.value) || 0));
         const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed, cash = World.crypto || 0;
-        const r = Colony.jobPlace(F.col, ctxRef.surf, here ? ship : null, m, +t, n, 'player');
+        const r = Colony.jobPlace(F.col, ctxRef.surf, here ? ship : null, m, +t, n, Colony.me());
         jobMsg = r.err ? 'Не вышло: ' + r.err : 'Заказано ' + n0(r.qty) + ' шт. · за работу ' + n0(Math.round(r.fee)) + ' крипты';
         if (typeof GainPop !== 'undefined') { if (r.err) GainPop.show(jobMsg, [], true);
           else GainPop.show('Заказ производству', Object.keys(r.raw).map(k => ({ name: resName(k), was: null, d: -r.raw[k] })).concat([{ name: 'Крипта', was: cash, d: -r.fee }])); }

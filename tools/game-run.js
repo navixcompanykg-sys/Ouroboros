@@ -82,6 +82,8 @@ console.log('начато строек ' + builds + ' · смертей коло
 console.log('корабли колоний: в полёте ' + pc(time.fly) + ', на съёме ' + pc(time.mine) + ', ждут ' + pc(time.idle));
 console.log('авторейсов «нужды» ' + trips.length + ', из них пустых ' + empty + (trips.length ? ' (' + (100 * empty / trips.length).toFixed(0) + ' %)' : ''));
 { const TL = World.traderList().filter(t => t.station); const dry = TL.filter(t => !(((t.station.comp || {}).equip1 || 0) >= 1)).length; console.log('станций торговцев ' + TL.length + ', без буров на складе ' + dry); }
+{ const L = (ctx.Colony.bankStat() || {}).loan || { n: 0, sum: 0, back: 0, lost: 0 }, T = World.traderList(), owe = T.reduce((x, t) => x + [t.ship, t.ship2].reduce((y, sh) => y + ((sh && !sh.dead && sh.loan) || 0), 0), 0);
+  console.log('КРЕДИТ БАНКА ТОРГОВЦАМ: займов ' + L.n + ' на ' + Math.round(L.sum) + ' · погашено ' + Math.round(L.back) + ' · списано за гибель ' + Math.round(L.lost) + ' · долг сейчас ' + Math.round(owe) + ' · рейсов под задания ' + T.reduce((x, t) => x + ((t.stats || {}).taskRuns || 0), 0) + ' · крипта торговцев ' + Math.round(T.reduce((x, t) => x + (t.crypto || 0), 0) / 1000) + ' тыс.'); }
 console.log('рейсов на биржу ' + notes.filter(n => /^Рейс на биржу/.test(n.text)).length);
 { const k1 = kindsAll(), all = new Set(Object.keys(kinds0).concat(Object.keys(k1))); console.log('ПОСТРОЙКИ ПО ВИДАМ (колонии, вахты, станции): ' + [...all].sort().map(k => k + ' ' + (kinds0[k] || 0) + '→' + (k1[k] || 0)).join(' · ')); }
 { // ХАБЫ: заказы станций колоний, станции колоний, порталы и ускорители, связи порталов между звёздами

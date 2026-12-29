@@ -494,9 +494,9 @@
       const nc = npcHere(); if (!nc) return;
       const st = Ship.stats(tbl, ship);
       let r;
-      if (b.dataset.rtake) r = Colony.rentTake(nc, ship, b.dataset.rtake, amount('rent', b.dataset.rtake, Infinity), 'player', Ship.cargoFree(tbl, ship, st));
-      else if (b.dataset.rput) r = Colony.rentPut(nc, ship, $('rent-key').value, Math.floor(+$('rent-n').value || 0), 'player');
-      else { const [m, t] = $('job-key').value.split(':'); r = Colony.jobPlace(nc, surfOf(), ship, m, +t, Math.floor(+$('job-n').value || 0), 'player'); }
+      if (b.dataset.rtake) r = Colony.rentTake(nc, ship, b.dataset.rtake, amount('rent', b.dataset.rtake, Infinity), Colony.me(), Ship.cargoFree(tbl, ship, st));
+      else if (b.dataset.rput) r = Colony.rentPut(nc, ship, $('rent-key').value, Math.floor(+$('rent-n').value || 0), Colony.me());
+      else { const [m, t] = $('job-key').value.split(':'); r = Colony.jobPlace(nc, surfOf(), ship, m, +t, Math.floor(+$('job-n').value || 0), Colony.me()); }
       note(r.err ? 'Не вышло: ' + r.err : b.dataset.job ? 'Заказано ' + n0(r.qty) + ' шт., за работу ' + n0(Math.round(r.fee)) + ' крипты'
         : b.dataset.rput ? 'Сдано на склад ' + n0(r.qty) : 'Забрано ' + n0(r.qty) + (r.paid ? ', за хранение ' + n0(Math.round(r.paid)) : ''));
       return save();
@@ -524,7 +524,7 @@
       if (q > 0 && col) { const r = Ship.unloadOne(ship, col, key, q); if (r.left > 0) note('Склад принял не всё: ' + n0(r.left) + ' осталось в трюме.'); }
       else if (q > 0) {                          // колония NPC — на её склад внаём (Colony.rentPut)
         const nc = npcHere(); if (!nc) return;
-        const r = Colony.rentPut(nc, ship, key, Math.floor(q), 'player');
+        const r = Colony.rentPut(nc, ship, key, Math.floor(q), Colony.me());
         note(r.err ? 'Не вышло: ' + r.err : 'На склад колонии: ' + n0(r.qty) + ' · хранение ' + Math.round(Colony.RENT.DAY * 100) + ' % ценности в сутки');
       }
       return save();

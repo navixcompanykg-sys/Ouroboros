@@ -23,7 +23,10 @@
   // Те же Npc.beat по тактам, что и в игре, только время задано, а не настенное, и без бюджета; кусками по ~40 мс, чтобы
   // страница рисовала полосу. Корабль игрока не двигается — его часы начинаются «сейчас».
   let warming = false;
+  // СЕТЕВАЯ ИГРА (js/online.js): мир NPC считает сервер — страница его не крутит и не прокручивает
+  const NET = typeof OURO_NET !== 'undefined' && !!OURO_NET;
   function warmUp() {
+    if (NET) return false;
     const w = World.warm(); if (!w || warming) return !!w;
     warming = true;
     const t0 = w.t0 || w.t, box = document.createElement('div');
@@ -65,7 +68,7 @@
     // Двенадцать чужих колоний живут своим ходом (ТЗ §8.32): догнать, похоронить погибшие,
     // досеять до двенадцати. Экономика у них общая с игроком — js/colony.js.
     // Бюджет 60 мс на пульс: такт NPC с рейсами дорогой, отставание догоняется за несколько пульсов.
-    if (typeof Npc !== 'undefined') Npc.beat(tbl, surfaceOf, Date.now(), 60);
+    if (typeof Npc !== 'undefined' && !NET) Npc.beat(tbl, surfaceOf, Date.now(), 60);
     const now = Date.now();
     // Масса корпуса — для ручного полёта с грузом (Ship.flightK): у экранов системы и галактики
     // таблицы нет при открытии, они берут её отсюда.

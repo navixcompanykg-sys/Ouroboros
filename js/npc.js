@@ -1317,7 +1317,8 @@ const Npc = (() => {
   // Кошелёк по хозяину: 'trader:<id>' — торговец, 'npc:<звезда>' — колония NPC (её кошелёк — col.crypto).
   function ownerPurse(owner) {
     const o = String(owner || '');
-    if (o === 'player') return { get: () => World.crypto || 0, set: v => { World.crypto = v; } };   // лот игрока (js/exchange-ui.js): без этого деньги за него пропадали
+    if (o === Colony.me()) return { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
+    if (Colony.isHuman(o)) return World.purseOf ? World.purseOf(o) : null;   // лот другого игрока сетевой игры — кошелёк даёт сервер   // лот игрока (js/exchange-ui.js): без этого деньги за него пропадали
     for (const t of World.traderList()) if (trOwner(t) === o || 'trader:' + t.id === o) return trPurse(t);
     for (const e of World.npcList()) if (e.col && (e.col.owner === o || 'npc:' + e.star === o)) { const c = e.col; return { get: () => c.crypto || 0, set: v => { c.crypto = v; } }; }
     return null;
@@ -1434,7 +1435,7 @@ const Npc = (() => {
   // ОДНО ЗАДАНИЕ ОДНОЙ КОЛОНИИ НА ИСПОЛНИТЕЛЯ ЗА 30 МИНУТ (слово пользователя 2026-12-18: «1 задание на одного игрока, включая торговца, за
   // 30 минут… от одной колонии, на других объектах можно»): X.slot['кто|колония'] = { id, t }. Общая биржа — один объект 'ex'. То же
   // задание можно довозить частями. Отсчёт — от сдачи, у второго этапа — от получения груза.
-  const SLOT_MS = 1800000, slotNow = who => who === 'player' ? Date.now() : nowEx(), slots = () => { const X = exch(); return X.slot = X.slot || {}; };
+  const SLOT_MS = 1800000, slotNow = who => Colony.isHuman(who) ? Date.now() : nowEx(), slots = () => { const X = exch(); return X.slot = X.slot || {}; };
   const slotLeft = (who, obj, id) => { const a = slots()[who + '|' + obj]; return !a || (id && a.id === id) ? 0 : Math.max(0, a.t + SLOT_MS - slotNow(who)); };
   const slotOk = (who, obj, id) => !who || slotLeft(who, obj, id) <= 0;
   function slotTake(who, obj, id) { if (!who) return; const S = slots(), k = who + '|' + obj, now = slotNow(who); if (!(S[k] && S[k].id === id && now - S[k].t < SLOT_MS)) S[k] = { id, t: now }; }
@@ -1517,6 +1518,25 @@ const Npc = (() => {
   }
   // ЗАЛОГ (слово пользователя 2026-12-18: «любые задания, где игроку выдаются ресурсы, требуют залога»): purse — кошелёк игрока; берётся
   // средняя цена груза, возвращается при сдаче; корабль погиб — залог остаётся банку. Торговцы NPC возят без залога: груз им не продать.
+  // Кредита банка у игрока нет (слово пользователя 2026-12-29: «у игрока нет такого, это помощь NPC — только торговцам»).
+  // КРЕДИТ БАНКА ПОД ЗАДАНИЕ (слово пользователя 2026-12-29: «торговцам позволь брать кредит у банка на выполнение заданий (покупку сырья к перевозке)
+  // и возвратом его сразу по выполнению задания; в случае гибели корабля кредит возвращать не надо»; «это касается любых заданий, где нужно внести залог»):
+  // своих свободных денег (own) не хватило на закупку под задание банка или на залог — недостачу даёт банк, долг пишется на корабль (ship.loan). Предел —
+  // то, что банк сам заплатит за этот груз (room): цена задания × штук. Только торговцам NPC — у игрока кредита нет (слово пользователя); залог возят они без него. Гасится из кошелька, как только задание сдано или груз
+  // возвращён (loanRepay); не хватило — остаток гасится при следующей сдаче. Корабль погиб — долг списан (loanForgive). Счёт — Colony.bankStat().loan.
+  const loanStat = () => { const B = Colony.bankStat(); return (B.loan = B.loan || { n: 0, sum: 0, back: 0, lost: 0 }); };
+  function onLoan(purse, ship, own, room, act) {
+    if (!(room > 0) || !ship) return act();
+    const c0 = purse.get(); purse.set(c0 + room); let r;
+    try { r = act(); } finally { const spent = c0 + room - purse.get(), loan = Math.min(room, Math.max(0, spent - Math.max(0, own)));
+      purse.set(purse.get() - (room - loan)); if (loan > 0) { ship.loan = (ship.loan || 0) + loan; const L = loanStat(); L.n++; L.sum += loan; } }
+    return r;
+  }
+  function loanRepay(purse, ship) {
+    const d = (ship && ship.loan) || 0; if (!(d > 0) || !purse) return 0;
+    const p = Math.min(d, Math.max(0, purse.get())); purse.set(purse.get() - p); ship.loan = d - p; if (!(ship.loan > 1e-6)) delete ship.loan; loanStat().back += p; return p;
+  }
+  function loanForgive(ship) { if (ship && ship.loan > 0) { loanStat().lost += ship.loan; delete ship.loan; } }
   const stageDep = id => { const B = carryAll()[id], c = B && taskCol(B.star, B.planet); return c ? Colony.bankPrice(c, B.k) / Colony.BANK_PAY : 0; };
   // ---------- ЗАДАНИЯ ВАХТ (слово пользователя 2026-12-25) ----------
   // Колония NPC раз в час выставляет перевозки со своими вахтами (Colony.haulLists): X.hauls[id] = { id, dir, base, sub, from, to, k, n, pay, why }. Груз даёт колония
@@ -1567,19 +1587,19 @@ const Npc = (() => {
   function haulDrop(ship, purse) {
     const b = ship.bankBox, none = { qty: 0, sum: 0 }, e = haulBase(b.haul), sub = e && haulSub(e, b.haul);
     // заказчика не стало — груз исполнителю не нужен, залог назад
-    if (!e || b.haul.dir === 'in' && !sub) { if (b.dep) purse.set(purse.get() + b.n * b.dep); haulLeft(ship); return none; }
+    if (!e || b.haul.dir === 'in' && !sub) { if (b.dep) purse.set(purse.get() + b.n * b.dep); loanRepay(purse, ship); haulLeft(ship); return none; }
     const n = Colony.haulPut(b.haul.dir === 'in' ? sub : e.col, b.haul.dir, b.k, b.n); if (!(n >= 1)) return none;   // места нет — груз на борту, попробовать позже
     const sum = n * b.pay, M = haulStat(), own = Colony.haulFund(e.col) >= sum;
     if (own) { e.col.crypto -= sum; M.sumCol += sum; } else M.sumBank += sum;
     M.done++; M.n += n; b.n -= n; if (!(b.n >= 1)) delete ship.bankBox;
-    purse.set(purse.get() + sum + n * (b.dep || 0));
+    purse.set(purse.get() + sum + n * (b.dep || 0)); loanRepay(purse, ship);
     Colony.note(e.col, 'Задание вахты ' + b.haul.sub.star + ':' + b.haul.sub.planet + ' выполнено: ' + (b.haul.dir === 'in' ? 'привезено вахте ' : 'забрано у вахты ') + n + ' ' + b.k + ', оплата ' + Math.round(sum) + (own ? '' : ' — платит банк'));
     return { qty: n, sum, dep: n * (b.dep || 0), key: b.k };
   }
   function haulBack(ship, purse) {   // вернуть взятое туда, где взял
     const b = ship.bankBox; if (!b || !b.haul || !ship.landed || ship.star !== b.haul.from.star || ship.planet !== b.haul.from.planet) return 0;
     const e = haulBase(b.haul), c = e && (b.haul.dir === 'in' ? e.col : haulSub(e, b.haul)), n = c ? Colony.haulPut(c, null, b.k, b.n) : 0; if (!(n >= 1)) return 0;
-    if (purse && b.dep) purse.set(purse.get() + n * b.dep); b.n -= n; if (!(b.n >= 1)) delete ship.bankBox; return n;
+    if (purse && b.dep) purse.set(purse.get() + n * b.dep); loanRepay(purse, ship); b.n -= n; if (!(b.n >= 1)) delete ship.bankBox; return n;
   }
   // Торговец: свободен — берёт самую выгодную перевозку; к месту погрузки и к сдаче летит по одному разу
   function haulStep(tbl, t, now) {
@@ -1615,7 +1635,7 @@ const Npc = (() => {
     return n;
   }
   function stageBack(ship, purse) {   // груз не довезён — снова ждёт перевозчика, залог назад
-    const b = ship.bankBox; if (!b) return; if (b.haul) return haulBack(ship, purse); delete ship.bankBox; if (purse && b.dep) purse.set(purse.get() + b.n * b.dep); if (!(b.n >= 1)) return;
+    const b = ship.bankBox; if (!b) return; if (b.haul) return haulBack(ship, purse); delete ship.bankBox; if (purse && b.dep) purse.set(purse.get() + b.n * b.dep); loanRepay(purse, ship); if (!(b.n >= 1)) return;
     const id = b.star + ':' + b.planet + '|' + b.k, B = carryAll()[id] = carryAll()[id] || { star: b.star, planet: b.planet, k: b.k, n: 0, pay: b.pay };
     B.pay = (B.pay * B.n + b.pay * b.n) / (B.n + b.n); B.n += b.n;
   }
@@ -1623,7 +1643,7 @@ const Npc = (() => {
     const b = ship.bankBox; if (!b || !ship.landed || ship.star !== b.star || ship.planet !== b.planet) return { qty: 0, sum: 0 };
     if (b.haul) return haulDrop(ship, purse);
     const c = taskCol(b.star, b.planet), n = c ? Colony.bankReceive(c, b.k, b.n, b.pay) : 0; b.n -= n; stageBack(ship, purse);   // не вошло — обратно банку
-    if (n) purse.set(purse.get() + n * (b.pay + (b.dep || 0)));
+    if (n) purse.set(purse.get() + n * (b.pay + (b.dep || 0))); loanRepay(purse, ship);
     return { qty: n, sum: n * b.pay, dep: n * (b.dep || 0), key: b.k };
   }
   function stageTidy(now) {   // колонии больше нет — её груз банк продаёт лотом
@@ -1638,7 +1658,7 @@ const Npc = (() => {
   function taskTake(t, now) { const P = t.plan; if (!P || !P.task) return; P.t0 = now; tkOf(tkKind(P)).take++; t.stats = t.stats || {}; t.stats.taskRuns = (t.stats.taskRuns || 0) + 1; }
   function taskSold(P, n, sum) { P.soldN = (P.soldN || 0) + n; P.rev = (P.rev || 0) + sum; }
   function taskEnd(t, ship, now) {
-    const P = t.plan; t.plan = null; if (!P) return; if (P.leg2) stageBack(ship); if (!P.task) return;
+    const P = t.plan; t.plan = null; if (!P) return; if (P.leg2) stageBack(ship); loanRepay(trPurse(t), ship); if (!P.task) return;   // задание сдано — кредит банку сразу
     const exp = (Ship.crew(ship) * COL.FOOD_PER_POP * Math.max(0, now - (P.t0 || now)) / COL.TICK_MS + (P.hopF || 0)) * valueOfComp('food', 1), k = tkKind(P);
     if (P.soldN > 0) tkDone(k, P.soldN, P.rev, (P.unit || 0) * P.soldN, exp); else { const A = tkOf(k); A.fail++; A.exp += exp; }
   }
@@ -2063,11 +2083,11 @@ const Npc = (() => {
     for (const G of stageKeys(null, me)) { const k = G.k; let left = G.left, n = 0, buy = 0;
       const own = exLots().find(L => L.owner === me && L.key === k && L.qty >= 1), paid = (t.paidAvg || {})[k] || 0;
       if (own && paid + own.price * EX.FEE < G.price) { const c0 = PU.get(), m = exTake(me, PU, t.id, k, left); n += m; left -= m; buy += c0 - PU.get() + m * paid; }
-      const ask = exAsk(k, me); let cash = Math.max(0, t.crypto - keepOf(t));
+      const ask = exAsk(k, me), free0 = Math.max(0, t.crypto - keepOf(t)), cr = left * G.price; let cash = free0 + cr;   // недостачу своих — кредит банка (onLoan)
       if (left >= 1 && ask < G.price && Math.min(left, exQty(k, me, G.price), cash / ask) * (G.price - ask) >= TR.ARB_MIN) {
-        const cp = { get: () => Math.min(PU.get(), cash), set: v => { PU.set(PU.get() - (cash - v)); cash = v; } }, r = exBuy(me, cp, t.id, k, left, G.price); n += r.qty; buy += r.sum; }
+        onLoan(PU, t.ship, free0, cr, () => { const cp = { get: () => Math.min(PU.get(), cash), set: v => { PU.set(PU.get() - (cash - v)); cash = v; } }, r = exBuy(me, cp, t.id, k, left, G.price); n += r.qty; buy += r.sum; }); }
       if (!(n >= 1)) continue;
-      const r = stageGive(k, n, null, me); t.crypto += r.sum; t.stats = t.stats || {}; t.stats.bank = (t.stats.bank || 0) + r.sum; tkDone('этап 1: лотом с биржи', r.qty, r.sum, buy * r.qty / n, 0);
+      const r = stageGive(k, n, null, me); t.crypto += r.sum; loanRepay(PU, t.ship); t.stats = t.stats || {}; t.stats.bank = (t.stats.bank || 0) + r.sum; tkDone('этап 1: лотом с биржи', r.qty, r.sum, buy * r.qty / n, 0);
       if (n - r.qty >= 1) exList(me, t.id, k, n - r.qty, buy / n, nowEx()); }
   }
   // КОРАБЛЬ НА СТАНЦИИ — ПЕРЕПРОДАЖА С БИРЖИ: лоты, которые знакомые колонии берут по свежей цене не ниже лота с комиссией ÷ TR.ARB
@@ -2454,16 +2474,16 @@ const Npc = (() => {
       const q = (t.mem[key].q || []).find(x => x.key === P0.key), B = P0.sell.star + ':' + P0.sell.planet, mB = t.mem[B];
       const qb = mB && now - mB.t <= TR.FRESH_MS ? mB.q.find(x => x.key === P0.key) : null;
       if (P0.toEx && q && q.sellQty > 0 && q.ask < P0.toEx) {             // под далёкое задание — на биржу
-        const n = Math.floor(Math.min(P0.n, q.sellQty, Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE / q.ask, room() / Colony.volOf(P0.key)));
-        if (n > 0) { const r = Colony.trade(e.col, surf, ship, P0.key, n, 'buy', room(), P); if (r.qty) { bought += r.sum; planBought(t, ship, P0, r); byK(P0.key, r.sum); } }
+        const own = Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE, n = Math.floor(Math.min(P0.n, q.sellQty, room() / Colony.volOf(P0.key)));   // недостачу своих — кредит банка
+        if (n > 0) { const r = onLoan(P, ship, own, n * P0.toEx, () => Colony.trade(e.col, surf, ship, P0.key, n, 'buy', room(), P)); if (r.qty) { bought += r.sum; planBought(t, ship, P0, r); byK(P0.key, r.sum); } }
       }
       const left = qb && !P0.toEx ? Math.max(0, qb.buyQty - inTransit(qb.bank === 'ex' ? null : B, P0.key, t)) : 0;
       if (q && qb && q.sellQty > 0 && q.ask < (qb.bank ? 1 : TR.ARB) * qb.bid && left > 0) {
-        const cash = Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE;
+        const own = Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE, cr = qb.bank ? Math.min(P0.n, left) * qb.bid : 0, cash = own + cr;   // задание банка — недостачу своих даёт кредит
         const n = Math.floor(Math.min(P0.n, q.sellQty, left, cash / q.ask, room() / Colony.volOf(P0.key)));
         // дальний рейс: сперва паёк; не набрался — товар не берём
         if (n > 0 && P0.food) { const lackF = P0.food - Ship.cargoRations(ship); if (lackF > 0) { const sF = buyRation(e, surf, ship, lackF, room, P); bought += sF; byK('паёк', sF); } }
-        if (n > 0 && (!P0.food || canReach(tbl, t, P0.sell.star))) { const r = Colony.trade(e.col, surf, ship, P0.key, Math.min(n, Math.floor(room() / Colony.volOf(P0.key))), 'buy', room(), P); if (r.qty) { bought += r.sum; planBought(t, ship, P0, r); byK(P0.key, r.sum); } }
+        if (n > 0 && (!P0.food || canReach(tbl, t, P0.sell.star))) { const m = Math.min(n, Math.floor(room() / Colony.volOf(P0.key))), r = onLoan(P, ship, Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE, cr, () => Colony.trade(e.col, surf, ship, P0.key, m, 'buy', room(), P)); if (r.qty) { bought += r.sum; planBought(t, ship, P0, r); byK(P0.key, r.sum); } }
       }
     }
     remember(t, e, surf, now);                                     // заявки после сделок
@@ -2626,10 +2646,10 @@ const Npc = (() => {
   function planLots(tbl, t, at, now) {
     const P = t.plan, ship = t.ship, me = trOwner(t), PU = trPurse(t), m = t.mem[P.sell.star + ':' + P.sell.planet], qb = m && m.q.find(x => x.key === P.key);
     if (!qb || !(qb.buyQty > 0)) return 0;
-    const free = Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship)); let cash = Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE;
+    const free = Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship)), own = Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE;
     const n = Math.floor(Math.min(P.n, qb.buyQty - inTransit(P.sell.star + ':' + P.sell.planet, P.key, t), free / Colony.volOf(P.key))); if (!(n >= 1)) return 0;
-    const cp = { get: () => Math.min(PU.get(), cash), set: v => { PU.set(PU.get() - (cash - v)); cash = v; } };
-    const r = exBuy(me, cp, at, P.key, n, (qb.bank ? 1 : TR.ARB) * qb.bid); if (!r.qty) return 0;
+    const cr = qb.bank ? n * qb.bid : 0; let cash = own + cr;   // задание банка — недостачу своих даёт кредит
+    const r = onLoan(PU, ship, own, cr, () => { const cp = { get: () => Math.min(PU.get(), cash), set: v => { PU.set(PU.get() - (cash - v)); cash = v; } }; return exBuy(me, cp, at, P.key, n, (qb.bank ? 1 : TR.ARB) * qb.bid); }); if (!r.qty) return 0;
     Colony.add(ship.cargo = ship.cargo || {}, P.key, r.qty); planBought(t, ship, P, r);
     const pd = (ship.paid = ship.paid || {})[P.key] || { n: 0, v: 0 }; pd.v = (pd.v * pd.n + r.sum) / (pd.n + r.qty); pd.n += r.qty; ship.paid[P.key] = pd;
     return r.qty;
@@ -2670,8 +2690,11 @@ const Npc = (() => {
         const want = qb.buyQty - inTransit(qb.bank === 'ex' ? null : B, qa.key, t);   // туда уже везут — спрос меньше
         const fd = near.has(B) ? 0 : 1.5 * Ship.jumpFood(ship, starKpc(+A.split(':')[0], +B.split(':')[0])) + Ship.crew(ship) * COL.DAY_TICKS;   // с половиной пути назад (мерка hopFor) и сутками стоянки
         if (fd > 0 && (qa.lots || fd >= free)) continue;
-        let n = Math.floor(Math.min(qa.sellQty, want, (free - fd) / Colony.volOf(qa.key), (cash - fd * foodV) / qa.ask)), ask = qa.ask;
-        if (n > 0 && qa.lots) { const o = exOffer(qa.key, me, n, (qb.bank ? 1 : TR.ARB) * qb.bid, cash); n = o.n; ask = o.unit; }   // лоты — от дешёвых к дорогим
+        // задание банка: товар — в кредит банка (onLoan), своими — только паёк дороги
+        if (qb.bank && cash < fd * foodV) continue;
+        const cr = qb.bank ? Math.max(0, want) * qb.bid : 0;
+        let n = Math.floor(Math.min(qa.sellQty, want, (free - fd) / Colony.volOf(qa.key), (cash + cr - fd * foodV) / qa.ask)), ask = qa.ask;
+        if (n > 0 && qa.lots) { const o = exOffer(qa.key, me, n, (qb.bank ? 1 : TR.ARB) * qb.bid, cash + cr); n = o.n; ask = o.unit; }   // лоты — от дешёвых к дорогим
         if (!(n > 0)) continue;
         const [sa, pa] = pos(A), [sb, pb] = pos(B), ticks = legT(ship.star, sa) + legT(sa, sb);
         const gain = n * (qb.bid - ask) - ticks * Ship.crew(ship) * COL.FOOD_PER_POP * foodV;
@@ -2685,7 +2708,7 @@ const Npc = (() => {
       for (const [A, qa] of src) { const F = far[qa.key === 'food' ? 'food1' : qa.key];
         if (!F || qa.lots || !(qa.sellQty > 0) || !(qa.ask > 0) || !isFinite(qa.ask) || C.buy[A + ':' + qa.key] || now - t.mem[A].t > TR.FRESH_MS) continue;
         if (now - ((t.arbBad || {})[A + '>' + sb + ':' + pb + ':' + qa.key] || -Infinity) < TR.ARB_BAD_MS) continue;
-        const L = F.bid, n = Math.floor(Math.min(qa.sellQty, F.qty - exTransit(qa.key, t), free / Colony.volOf(qa.key), cash / qa.ask)); if (!(L > qa.ask) || !(n >= 1)) continue;
+        const L = F.bid, n = Math.floor(Math.min(qa.sellQty, F.qty - exTransit(qa.key, t), free / Colony.volOf(qa.key))); if (!(L > qa.ask) || !(n >= 1)) continue;   // под задание — в кредит банка
         const [sa, pa] = pos(A), ticks = legT(ship.star, sa) + legT(sa, sb), gain = n * (L - qa.ask) - ticks * Ship.crew(ship) * COL.FOOD_PER_POP * foodV; if (gain < TR.ARB_MIN) continue;
         const hours = ticks / 6 + 1;
         list.push({ sc: gain / hours, hours, key: qa.key, n, toEx: L, task: 'col', bid: L, gain: Math.round(gain), buy: { star: sa, planet: pa }, sell: { star: sb, planet: pb } });
@@ -2991,7 +3014,8 @@ const Npc = (() => {
   }
   // корабли торговца (главный, второй, спасатель) — торговые: не возрождаются (supply = null), только снимаются с маршрутов и заданий станции
   function traderLoss(tbl, t, now) {
-    const list = [t.ship, t.ship2, t.rescue]; if (!list.some(s => s && s.dead && !s.scrapped && !s.lost && !s.towedBy)) { if (t.wrecks) t.wrecks = t.wrecks.filter(wreckLive); return; }
+    const list = [t.ship, t.ship2, t.rescue]; for (const s of list) if (s && s.dead) loanForgive(s);   // погиб — кредит под задание списан
+    if (!list.some(s => s && s.dead && !s.scrapped && !s.lost && !s.towedBy)) { if (t.wrecks) t.wrecks = t.wrecks.filter(wreckLive); return; }
     const e = World.npcList().find(x => x.star === t.colStar);
     const homeOf = () => t.station ? { star: t.station.star, planet: t.station.planet } : e ? { star: e.star, planet: e.planet } : null;
     lossStep(tbl, list, p => { if (t.crypto - p < keepOf(t)) return false; t.crypto -= p; return true; }, homeOf, t, t.station || null, now, null);   // торговые — не возрождаются
@@ -3012,7 +3036,7 @@ const Npc = (() => {
     for (const e of World.colonyList ? World.colonyList() : []) busy.add(e.star);
     for (const x of World.traderList()) if (x.station && x.station !== S) { busy.add(x.station.star); if (x.station.jump) busy.add(x.station.jump.to); }   // и куда уже летит другая станция
     let best = null;
-    for (const A of Colony.hubs('portal')) { if (A.col.trader != null || A.col === S || Colony.colOwner(A.col) === 'player') continue;   // портал колонии NPC — якорь
+    for (const A of Colony.hubs('portal')) { if (A.col.trader != null || A.col === S || Colony.isHuman(Colony.colOwner(A.col))) continue;   // портал колонии NPC — якорь
       const R = Math.min(Colony.PORTAL_LY[A.b.lvl || 1] || 0, Colony.PORTAL_LY[L] || 0);
       for (const st of gal.stars) { if (busy.has(st.id) || Colony.starLy(A.col.star, st.id) > R || !me || Math.hypot(st.x - me.x, st.y - me.y) * 3261.56 > far) continue;
         const v = sysValue(st.id); if (v > 0 && (!best || v > best.v)) best = { to: st.id, name: st.name, anchor: A.col.star, v }; } }
@@ -3246,7 +3270,7 @@ const Npc = (() => {
   function allShips(mode = 'alive') {
     const out = [], ok = mode === 'any' ? () => true : mode === 'wreck' ? wreckOk : s => !s.dead;
     const add = (ship, owner, from) => { if (ship && ok(ship)) out.push({ ship, owner, from }); };
-    if (typeof World.fleetList === 'function') { for (const s of World.fleetList()) add(s, 'player', null); for (const s of World.wrecks()) add(s, 'player', null); }
+    if (typeof World.fleetList === 'function') { for (const s of World.fleetList()) add(s, Colony.me(), null); for (const s of World.wrecks()) add(s, Colony.me(), null); }
     for (const x of World.traderList()) {
       const o = trOwner(x);
       add(x.ship, o, x); add(x.ship2, o, x); add(x.rescue, o, x);
@@ -3856,7 +3880,7 @@ const Npc = (() => {
     if (typeof World.lootList !== 'function') return;
     const L = World.lootList(null, now); if (!L.length) return;
     for (const x of allShips()) {
-      if (x.owner === 'player') continue;
+      if (Colony.isHuman(x.owner)) continue;
       const s = x.ship; if (s.towedBy || s.tow || Ship.sosOf(s)) continue;
       for (const c of L.filter(c => c.star === s.star && c.goods && Object.keys(c.goods).length)) {
         if (lootValue(c.goods) < LOOT_MIN) continue;
@@ -3942,5 +3966,5 @@ const Npc = (() => {
     Colony.setWorld({ galaxy: () => World.galaxy(), colonies: () => gw().list, colonyAt: (s, p) => gw().map[s + ':' + p] || null });
   }
   if (Colony.setBankProbe) Colony.setBankProbe({ mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake, makeUnit, makeQty, makeBuy });   // сразу: экраны читают цены до первого пульса
-  return { fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  return { loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();
