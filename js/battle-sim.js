@@ -206,19 +206,11 @@ const BattleSim = (() => {
   //   тратить зря вычисления», «камни останутся только для лучей»): луч обрывается на первом камне линии, камень цел (Scene3D.rockOnSeg);
   //   поток — ракета теряет здоровье с уроном потока в секунду (Streams.DPS по плотности), снаряд кинетики детонирует с вероятностью
   //   1 − e^(−путь × плотность ÷ заложенная ÷ SHELL_MFP) за шаг (SHELL_MFP — средний пробег при заложенной плотности, ДОПУЩЕНИЕ).
-  //   Плотность — сетка STREAM_CELL ед., пересобирается раз в STREAM_DT с (частиц тысячи, снарядов сотни).
-  const SHELL_MFP = 400, STREAM_CELL = 30, STREAM_DT = 0.2;   // сетка — раз в STREAM_DT с (частица потока за это время смещается ≈ 20 ед., меньше клетки; ДОПУЩЕНИЕ ради счёта)
-  function streamGrid(B) {
-    if (B.sg && B.t - B.sg.t < STREAM_DT - 1e-9) return B.sg;
-    const m = new Map(), v = new Map(), at = new Map(), H = 0.05;
-    for (const o of B.sys.streams || []) Streams.each(o, B.t, 1, (x, y, a, q) => { const k = Math.floor(x / STREAM_CELL) + ',' + Math.floor(y / STREAM_CELL); m.set(k, (m.get(k) || 0) + 1); at.set(q, [x, y, k]); });
-    // течение по клеткам (откуда бьёт поток — щит этого борта): второе положение частиц через H с
-    for (const o of B.sys.streams || []) Streams.each(o, B.t + H, 1, (x, y, a, q) => { const p = at.get(q); if (!p) return;
-      const ux = (x - p[0]) / H, uy = (y - p[1]) / H; if (Math.hypot(ux, uy) > 5000) return; const c = v.get(p[2]) || [0, 0, 0]; c[0] += ux; c[1] += uy; c[2]++; v.set(p[2], c); });
-    return (B.sg = { t: B.t, m, v });
-  }
-  const streamFlow = (B, x, y) => { const c = streamGrid(B).v.get(Math.floor(x / STREAM_CELL) + ',' + Math.floor(y / STREAM_CELL)); return c && c[2] ? { x: c[0] / c[2], y: c[1] / c[2] } : null; };
-  const streamRatio = (B, x, y) => { const g = streamGrid(B), n = g.m.get(Math.floor(x / STREAM_CELL) + ',' + Math.floor(y / STREAM_CELL)) || 0; return n ? n / (STREAM_CELL * STREAM_CELL) / Streams.DENSITY : 0; };
+  //   Плотность и течение — поток как один объект (Streams.density / Streams.flow по месту в ленте, без частиц; слово пользователя 2026-12-30), в круге
+  //   той же площади, что прежняя клетка сетки STREAM_CELL ед.
+  const SHELL_MFP = 400, STREAM_CELL = 30, STREAM_R = STREAM_CELL / Math.sqrt(Math.PI);
+  const streamFlow = (B, x, y) => { const F = Streams.flow(B.sys.streams, B.t, x, y, STREAM_R); return F.n > 0 ? { x: F.vx, y: F.vy } : null; };
+  const streamRatio = (B, x, y) => Streams.density(B.sys.streams, B.t, x, y, STREAM_R) / Streams.DENSITY;
   // ВСПЫШКИ ДЛЯ ЭКРАНА (слово пользователя: «анимацию детонации кинетических зарядов не забудь»; «анимация взрыва и прямого попадания должна
   // отличаться… цветом или видом»): hitShell — прямое попадание снаряда (белая искра), flak — неконтактный подрыв (оранжево-серое облачко с
   // кольцом осколков), hitMissile — прямое попадание ракеты (белая вспышка в корпусе и разлёт обломков, без огненного шара), boom — ракета

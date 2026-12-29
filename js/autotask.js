@@ -11,8 +11,9 @@
 //   guard   { post: { star, planet } } — на посту бьёт врагов в радиусе радара; convoy { escort: номер корабля } — рядом с ним и бьёт врагов;
 //   patrol  { points: [{ star, planet }], i, stayMs } — облёт точек, на каждой стоит stayMs и бьёт врагов.
 // Перелёт — Routes.hop/hopGo (те же время, топливо и пища за скачок, что у авторейсов); нет топлива или пищи на путь — корабль ждёт («пока есть
-// ресурсы»). Враг — корабль хозяина, враждебного игроку (World.hostile); бой — расчёт размена Combat (кто кого успевает убить): проигравший погибает,
-// победитель получает урон палубам по доле прочности, ушедшей за время боя.
+// ресурсы»). Враг — корабль хозяина, враждебного игроку (World.hostile). БОЙ — боевое ядро battle-sim.js без экрана (слово пользователя 2026-12-30
+// «делай бой для автоохраны»): BattleSim.skirmish из настоящих кораблей (урон палуб, щиты, боезапас из трюма), ИИ боя ведёт обе стороны до конца боя
+// или FIGHT_SEC секунд боя; итог — в корабли (Ship.battleSync: урон и погибшие палубы, щиты, боезапас; гибель). Нет боевого ядра — расчёт размена Combat.
 const AutoTask = (() => {
   const KINDS = { route: 'Маршрут', mine: 'Добыча', guard: 'Охрана', convoy: 'Конвой', patrol: 'Патруль' };
   const STAY_MS = 10 * 60 * 1000, MINE_LIMIT = 5, NEAR_STARS = 12;
@@ -71,7 +72,55 @@ const AutoTask = (() => {
     for (const x of Colony.deckDurs(ship)) { if (dead.includes(x.key) || !(x.dur > 0)) continue; M[x.key] = Math.min(x.dur, (M[x.key] || 0) + x.dur * f); if (M[x.key] >= x.dur) dead.push(x.key); }
     if (!dead.length) delete ship.deckDead;
   }
+  // БОЙ АВТООХРАНЫ: сторона А — корабли игрока с военной задачей здесь (охрана, конвой, патруль), сторона Б — враги в радиусе радара и корабли их
+  // хозяина рядом с ними. Расстановка — у своих тел системы (враг на том же теле — на дальности огня в сторону); ИИ боя — обе стороны.
+  const FIGHT_SEC = 600, FIGHT_DT = 0.05, AMMO_KEYS = ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3'];
+  const MILITARY = new Set(['guard', 'convoy', 'patrol']);
+  // БОЙ ПО ЧАСТЯМ: бой живёт в памяти (FIGHTS — номер корабля игрока → бой) и за такт идёт не дольше FIGHT_BUDGET мс расчёта (метеорные потоки системы —
+  // до 96 % времени боя, замер 2026-12-30: 1,36 с против 0,055 с без них); шаги те же — исход от числа частей не зависит. Корабли в бою стоят.
+  const FIGHTS = new Map(), FIGHT_BUDGET = 150, wall = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : 0);
   function fight(env, ship, t) {
+    if (typeof BattleSim === 'undefined' || !BattleSim.skirmish) return quickFight(env, ship, t);
+    const F0 = FIGHTS.get(ship.id); if (F0) return fightRun(env, ship, t, F0);
+    const foes = enemies(env, ship); if (!foes.length) return false;
+    // сетевая игра: автобой считает сервер (один исход на всех, страница не тормозит) — итог придёт поправкой
+    if (typeof OURO_NET !== 'undefined' && OURO_NET) { say(ship, 'враг в радиусе радара — бой ведёт сервер'); return true; }
+    const g = World.galaxy().stars[ship.star], sys = generateSystem(g), tb = TBL(env);
+    const mine = World.fleet().filter(s => !s.dead && !s.leg && s.star === ship.star && s.planet === ship.planet && (s === ship || s.task && MILITARY.has(s.task.kind)));
+    const near = Npc.allShips().filter(x => !x.ship.dead && !x.ship.leg && x.ship.star === ship.star && foes.some(f => f.owner === x.owner) && Math.abs(orbitA(x.ship.star, x.ship.planet) - orbitA(ship.star, ship.planet)) <= radarAt(env, ship) * 1.5);
+    const posOf = s => { const b = s.planet != null ? sysBody(sys, s.planet) : null; return b ? bodyPos(sys, b, 0) : { x: 0, y: 0 }; };
+    const P0 = posOf(ship), reach = Math.max(1, ...designPlaced(shipDesign(ship)).filter(p => /^gun_/.test(p.key)).map(p => (GUN_RANGE[p.key] || [4])[p.tier - 1] || 4)) * gunRangeUnit();
+    const L = [], who = new Map();
+    mine.forEach((s, i) => { const d = shipDesign(s); if (!d) return; const C = s.cargo || {}, ammo = {}; for (const k of AMMO_KEYS) ammo[k] = C[k] || 0;
+      L.push({ key: 'p' + s.id, design: d.name, side: 0, wing: 'me', x: P0.x + i * 0.3, y: P0.y, heading: 0, deckDmg: s.deckDmg || {}, ammo }); who.set('p' + s.id, { ship: s, mine: true }); });
+    near.forEach((x, i) => { const d = shipDesign(x.ship); if (!d) return; let p = posOf(x.ship);
+      if (Math.hypot(p.x - P0.x, p.y - P0.y) < reach * 0.5) p = { x: P0.x + reach * 0.9, y: P0.y + i * 0.3 };
+      const C = x.ship.cargo || {}, ammo = {}; for (const k of AMMO_KEYS) ammo[k] = C[k] || 0;
+      L.push({ key: 'n' + i, design: d.name, side: 1, wing: String(x.owner), x: p.x, y: p.y, heading: Math.PI, deckDmg: x.ship.deckDmg || {}, ammo }); who.set('n' + i, { ship: x.ship, owner: x.owner }); });
+    if (!L.some(e => e.side === 0) || !L.some(e => e.side === 1)) return false;
+    let B; try { B = BattleSim.skirmish({ sys, star: g, tbl: tb, seed: (Math.floor(t / 1000) % 1000000) + 1, ships: L }); } catch (e) { say(ship, 'бой не начался: ' + (e && e.message || e)); return quickFight(env, ship, t); }
+    for (const x of B.ships) { const w = who.get(x.key); if (!w || !w.mine) continue; for (const h of x.shields || []) { const q = (w.ship.shieldQ || {})[h.id]; if (q != null) h.charge = Math.min(h.cap, q); } }
+    const F = { B, who, near, lead: ship.id, tick: null }; for (const w of who.values()) if (w.mine) FIGHTS.set(w.ship.id, F);
+    return fightRun(env, ship, t, F);
+  }
+  function fightRun(env, ship, t, F) {
+    const B = F.B, who = F.who, near = F.near;
+    if (F.tick !== t) { F.tick = t; const lim = wall() + FIGHT_BUDGET; do BattleSim.step(B, FIGHT_DT); while (!B.over && B.t < FIGHT_SEC && wall() < lim); }
+    if (!B.over && B.t < FIGHT_SEC) { say(ship, 'бой идёт: ' + Math.round(B.t) + ' с, врагов ' + near.length); return true; }
+    for (const w of who.values()) if (w.mine) FIGHTS.delete(w.ship.id);
+    // итог — в корабли игры
+    let kills = 0, lost = 0;
+    for (const x of B.ships) { const w = who.get(x.key); if (!w) continue; const s = w.ship;
+      const dmg = {}, shields = {}; for (const d of x.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of x.shields || []) shields[h.id] = h.charge;
+      Ship.battleSync(s, { dmg, dead: x.decks.filter(d => d.dead).map(d => d.key), shields, ammo: x.ammo });
+      if (!BattleSim.alive(x)) { Object.assign(s, { dead: true, deadAt: t, deadWhy: w.mine ? 'погиб в бою автоохраны' : 'уничтожен охраной игрока', sos: null, route: null, mine: null }); if (w.mine) lost++; else kills++; } }
+    ship = World.fleet().find(s => s.id === F.lead) || ship;
+    const T = ship.task; if (T) { T.kills = (T.kills || 0) + kills; T.lastFight = { t, sec: Math.round(B.t), kills, lost, foes: near.length, won: B.winner === 0 }; }
+    say(ship, 'бой ' + Math.round(B.t) + ' с: уничтожено ' + kills + ' из ' + near.length + (lost ? ', потеряно ' + lost : '') + (B.winner === 0 ? ' — победа' : B.winner === 1 ? ' — поражение' : ''));
+    return true;
+  }
+  // запасной бой — расчёт размена (без боевого ядра на странице)
+  function quickFight(env, ship, t) {
     if (typeof Combat === 'undefined') return false;
     const L = enemies(env, ship); if (!L.length) return false;
     const x = L[0], tb = TBL(env);
@@ -165,7 +214,7 @@ const AutoTask = (() => {
       const tb = TBL(env), sf = s.landed && s.mine ? surfOf(env, s.star, s.planet) : null;
       Ship.advance(tb, s, sf, t);   // пища, энергия, добыча на стоянке (с поверхностью — и у активного: шаг 'ship' её не даёт; второй вызов за миг — пустой)
       if (s.dead || Ship.sosOf(s)) { say(s, Ship.sosOf(s) ? 'SOS: нет пищи' : 'погиб'); continue; }
-      const f = RUN[s.task.kind]; if (f) try { f(env, s, t); } catch (e) { say(s, 'ошибка: ' + (e && e.message || e)); }
+      const f = FIGHTS.has(s.id) ? (e, x, tt) => fight(e, x, tt) : RUN[s.task.kind]; if (f) try { f(env, s, t); } catch (e) { say(s, 'ошибка: ' + (e && e.message || e)); }
     }
     // ФЛОТ ВМЕСТЕ С ВЕДУЩИМ БЕЗ ЗАДАЧИ (активный корабль летает вручную): отставшие корабли флота без своей задачи догоняют его своим перелётом
     const lead = World.active();

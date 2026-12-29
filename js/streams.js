@@ -1,4 +1,4 @@
-// МЕТЕОРНЫЕ ПОТОКИ — ЧАСТИЦЫ ЛЕНТ (перенесено из system.js: частицы нужны и ядру боя js/battle-sim.js — урон кораблям и ракетам, слово
+// МЕТЕОРНЫЕ ПОТОКИ — ЛЕНТЫ: поток — один объект (плотность и течение по месту в ленте, field/density/flow), частицы — только рисунок (each). ЧАСТИЦЫ ЛЕНТ (перенесено из system.js: частицы нужны и ядру боя js/battle-sim.js — урон кораблям и ракетам, слово
 // пользователя 2026-12-26: «частиц потоки так же наносят урон ракете, как и кораблю»). Частицы детерминированы seed потока; положение — от
 // времени simT (игровые секунды). density — плотность частиц у точки (в круге R) — та же мерка, что урон метеорного потока на карте системы.
 const Streams = (() => {
@@ -34,14 +34,18 @@ const Streams = (() => {
     // (где по Кеплеру всё растянуто) частицы мчались. С переносом в начало дуги.
     // Число — по площади ленты при плотности STREAM_DENSITY (как у прежних облаков), не больше STREAM_MAX.
     const STREAM_DENSITY = 65 / (Math.PI * 2.2 * 27.5 * 27.5), STREAM_MAX = 1500, STREAM_MIN = 150;
-    function streamParts(o) {
+    // Дуга ленты (lo…hi по сдвигу от головы) и число частиц — одни и для частиц рисунка, и для плотности объекта
+    function arcOf(o) {
       orbitTable(o);
+      if (o.lo == null) { const span = 2 * Math.PI * o.arc, ring = o.arc > 0.95; o.lo = ring ? -span / 2 : -span * 0.8; o.hi = ring ? span / 2 : span * 0.2; }
+      if (o.count == null) o.count = Math.max(STREAM_MIN, Math.min(STREAM_MAX, Math.round(STREAM_DENSITY * o.perimeter * o.arc * 2 * o.width)));
+      return o;
+    }
+    function streamParts(o) {
+      arcOf(o);
       const rng = mulberry32(hashSeed(o.seed));
       const g = () => (rng() + rng() + rng() - 1.5) / 1.5; // ≈ нормальное, −1…1
-      const span = 2 * Math.PI * o.arc, ring = o.arc > 0.95;
-      o.lo = ring ? -span / 2 : -span * 0.8; o.hi = ring ? span / 2 : span * 0.2;
-      const len = o.perimeter * o.arc;
-      const n = Math.max(STREAM_MIN, Math.min(STREAM_MAX, Math.round(STREAM_DENSITY * len * 2 * o.width)));
+      const span = o.hi - o.lo, n = o.count;
       return Array.from({ length: n }, () => {
         const core = rng() < 0.35;
         const dM = core ? -Math.abs(g()) * span * 0.12 : o.lo + rng() * (o.hi - o.lo);
@@ -70,28 +74,64 @@ const Streams = (() => {
     }
 
 
-    // Плотность частиц всех потоков системы в круге R у точки (x0, y0), на единицу площади; 0 — вне потоков.
+    // ===== ПОТОК — ОДИН ОБЪЕКТ (слова пользователя 2026-12-30: «метеорные потоки нужно считать как единый объект, а плотность определять по положению
+    // внутри потока, тогда не нужно считать каждую частицу отдельно»; «анимация — одно, частицы — другое»). Частицы (each) — только рисунок. Плотность
+    // и течение в точке — по её месту в ленте: ближайшая точка орбиты (таблица ORB_K: через NEAR_STEP узлов, потом каждый узел рядом и доводка по
+    // отрезку) → сдвиг от головы dM и поперечный сдвиг lat. Вдоль ленты частицы лежат ровно (count на дугу), поперёк — те же нити и ширина, что у
+    // частиц (streamParts: g ≈ нормальное с σ ≈ 1/3, к хвосту шире), сглаженные кругом пробы R (σ² + (R/2)²). Течение — скорость частиц той же
+    // формулы, что в each: средняя аномалия частицы растёт со скоростью dir × (n − rate), rate в среднем −0,75 n.
+    const NEAR_STEP = 16, SQ2PI = Math.sqrt(2 * Math.PI);
+    function rangeOf(o) {
+      if (o.rr) return o.rr; const tab = orbitTable(o); let lo = Infinity, hi = 0;
+      for (let k = 0; k < ORB_K; k++) { const r = Math.hypot(tab[2 * k], tab[2 * k + 1]); if (r < lo) lo = r; if (r > hi) hi = r; }
+      const W = o.width * ((o.strands > 1 ? (o.strands - 1) / 2 * 0.7 + 0.18 : 0.6) * 1.4 + 0.5);
+      return (o.rr = { lo: lo - W, hi: hi + W, W });
+    }
+    function locate(o, x, y) {
+      const tab = orbitTable(o); let bi = 0, bd = Infinity;
+      for (let k = 0; k < ORB_K; k += NEAR_STEP) { const dx = tab[2 * k] - x, dy = tab[2 * k + 1] - y, d = dx * dx + dy * dy; if (d < bd) { bd = d; bi = k; } }
+      for (let k = bi - NEAR_STEP; k <= bi + NEAR_STEP; k++) { const kk = (k + ORB_K) % ORB_K, dx = tab[2 * kk] - x, dy = tab[2 * kk + 1] - y, d = dx * dx + dy * dy; if (d < bd) { bd = d; bi = kk; } }
+      let best = null;   // доводка: проекция на отрезки по обе стороны ближайшего узла
+      for (const a of [(bi - 1 + ORB_K) % ORB_K, bi]) { const b = (a + 1) % ORB_K, ax = tab[2 * a], ay = tab[2 * a + 1], sx = tab[2 * b] - ax, sy = tab[2 * b + 1] - ay, l2 = sx * sx + sy * sy || 1;
+        const u = Math.max(0, Math.min(1, ((x - ax) * sx + (y - ay) * sy) / l2)), px = ax + sx * u, py = ay + sy * u, d = (x - px) ** 2 + (y - py) ** 2;
+        if (!best || d < best.d) { const sl = Math.sqrt(l2); best = { d, M: 2 * Math.PI * (a + u) / ORB_K, tx: sx / sl, ty: sy / sl, lat: (x - px) * (-sy / sl) + (y - py) * (sx / sl), dlM: sl * ORB_K / (2 * Math.PI) }; } }
+      return best;
+    }
+    // плотность одного потока в точке (на единицу площади), сглаженная кругом R; и место в ленте
+    function field(o, simT, x, y, R) {
+      arcOf(o); const rr = rangeOf(o), r = Math.hypot(x, y);
+      if (r < rr.lo - R || r > rr.hi + R) return null;
+      const L = locate(o, x, y); if (!L || Math.abs(L.lat) > rr.W * 1.4 + R * 2) return null;
+      const span = o.hi - o.lo, Mh = o.m0 + o.dir * o.n * simT;
+      let dM = o.dir * (Mh - L.M); dM = o.lo + (((dM - o.lo) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      if (dM > o.hi) return null;                                                     // вне дуги ленты
+      const widen = 0.6 + 0.8 * Math.min(1, Math.abs(dM) / (span * 0.5)), S = o.strands > 1 ? o.strands : 1;
+      const sd = (S > 1 ? 0.18 : 0.6) * o.width * widen / 3, se = Math.sqrt(sd * sd + (R / 2) * (R / 2));
+      let pdf = 0; for (let k = 0; k < S; k++) { const c = S > 1 ? (k - (S - 1) / 2) * o.width * 0.7 * widen : 0, z = (L.lat - c) / se; pdf += Math.exp(-0.5 * z * z) / (se * SQ2PI); }
+      pdf /= S;
+      const rho = o.count / span / Math.max(1e-9, L.dlM) * pdf;
+      return rho > 0 ? { rho, L } : null;
+    }
+    // Плотность всех потоков системы у точки (x0, y0) в круге R, на единицу площади; 0 — вне потоков.
     function density(streams, simT, x0, y0, R) {
+      let n = 0; for (const o of streams || []) { const f = field(o, simT, x0, y0, R); if (f) n += f.rho; } return n;
+    }
+    // Урон потока (ТЗ §7.3а, слово пользователя: «небольшой урон порядка 5 в секунду», «потоки разной плотности — учесть»): DPS при плотности
+    // DENSITY в круге PROBE ед. (+ размер тела); кораблям и ракетам одинаково.
+    const DPS = 5, PROBE = 30;
+    const dps = (streams, simT, x, y, r) => { const d = density(streams, simT, x, y, PROBE + (r || 0)); return d > 0 ? DPS * d / STREAM_DENSITY : 0; };
+    // Течение потока у точки (откуда бьёт поток — щит этого борта): средняя скорость частиц по плотности потоков; n — ожидаемое число частиц в круге R
+    function flow(streams, simT, x0, y0, R) {
+      let n = 0, vx = 0, vy = 0;
+      for (const o of streams || []) { const f = field(o, simT, x0, y0, R); if (!f) continue;
+        const v = f.L.dlM * o.dir * o.n * 1.75, w = f.rho * Math.PI * R * R; n += w; vx += f.L.tx * v * w; vy += f.L.ty * v * w; }
+      return n > 0 ? { n, vx: vx / n, vy: vy / n } : { n: 0, vx: 0, vy: 0 };
+    }
+    // Прежний счёт по частицам (для проверки модели объекта: tools, отладка) — плотность в круге R
+    function densityParts(streams, simT, x0, y0, R) {
       let n = 0;
       for (const o of streams || []) each(o, simT, 1, (x, y) => { if (Math.abs(x - x0) < R && Math.abs(y - y0) < R && Math.hypot(x - x0, y - y0) < R) n++; });
       return n / (Math.PI * R * R);
     }
-    // Урон потока (ТЗ §7.3а, слово пользователя: «небольшой урон порядка 5 в секунду», «потоки разной плотности — учесть»): DPS при заложенной
-    // плотности DENSITY в круге PROBE ед. (+ размер тела); кораблям и ракетам одинаково.
-    const DPS = 5, PROBE = 30;
-    const dps = (streams, simT, x, y, r) => { const d = density(streams, simT, x, y, PROBE + (r || 0)); return d > 0 ? DPS * d / STREAM_DENSITY : 0; };
-    // Течение потока у точки: средняя скорость частиц в круге R (по двум положениям через FLOW_H с) — откуда бьёт поток (щит этого борта).
-    // { n, vx, vy } — n частиц; скачки частиц через начало дуги (перенос) отброшены.
-    const FLOW_H = 0.05;
-    function flow(streams, simT, x0, y0, R) {
-      const at = new Map(); let n = 0, vx = 0, vy = 0;
-      for (const o of streams || []) each(o, simT, 1, (x, y, a, q) => { if (Math.abs(x - x0) < R && Math.abs(y - y0) < R && Math.hypot(x - x0, y - y0) < R) at.set(q, x * 1e9 + y); });
-      if (!at.size) return { n: 0, vx: 0, vy: 0 };
-      const P = new Map();
-      for (const o of streams || []) each(o, simT, 1, (x, y, a, q) => { if (at.has(q)) P.set(q, [x, y]); });
-      for (const o of streams || []) each(o, simT + FLOW_H, 1, (x, y, a, q) => { const p = P.get(q); if (!p) return;
-        const ux = (x - p[0]) / FLOW_H, uy = (y - p[1]) / FLOW_H; if (Math.hypot(ux, uy) > 5000) return; n++; vx += ux; vy += uy; });
-      return n ? { n, vx: vx / n, vy: vy / n } : { n: 0, vx: 0, vy: 0 };
-    }
-    return { each, density, dps, flow, orbitTable, orbitAt, DENSITY: STREAM_DENSITY, DPS, PROBE };
+    return { each, density, densityParts, field, dps, flow, orbitTable, orbitAt, DENSITY: STREAM_DENSITY, DPS, PROBE };
 })();
