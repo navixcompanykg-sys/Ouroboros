@@ -2950,7 +2950,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       }
       const kinds = new Set(((col && col.buildings) || []).filter(x => !x.dead).map(x => x.kind));
       const glow = kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
-      const rot = simT * STATION_SPIN + b.index, owner = col && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
+      const rot = simT * STATION_SPIN + b.index, owner = col && col.station && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
       if (v3) stMesh.push({ id: b.index, x: bp.x, y: bp.y, r: stationR3(b), rot, glow, owner, blink: Math.floor(Date.now() / 600) % 2 === 0 });
       else {
       if (glow) {

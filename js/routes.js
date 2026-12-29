@@ -353,7 +353,7 @@ const Routes = (() => {
   const scanCache = new WeakMap();
   function scan(tbl, ship, homeRef, target, env) {
     const hcol = env.colony(homeRef.star, homeRef.planet);
-    const key = [homeRef.star, homeRef.planet, target, target === 'need' && hcol ? JSON.stringify(Colony.needs(hcol).def) + Object.keys(ROUTE_EXCL).join() : target === 'crit' ? JSON.stringify(ROUTE_CRIT_NEED) : '', !!(hcol && Colony.has(hcol, 'gen')), ship.design, Ship.fuelKeyOf(ship), Ship.crew(ship),
+    const key = [homeRef.star, homeRef.planet, target, target === 'need' && hcol ? (N0 => JSON.stringify(N0.def) + JSON.stringify(N0.raw || {}))(Colony.needs(hcol)) + Object.keys(ROUTE_EXCL).join() : target === 'crit' ? JSON.stringify(ROUTE_CRIT_NEED) : '', !!(hcol && Colony.has(hcol, 'gen')), hcol ? (hcol.buildings || []).filter(b => !b.dead).length + (hcol.sites || []).length : 0, ship.design, Ship.fuelKeyOf(ship), Ship.crew(ship),
       FUEL.energy1.yield, FUEL.energy2.yield, FUEL.energy3.yield].join('|');
     let byTbl = scanCache.get(tbl);
     if (!byTbl) scanCache.set(tbl, byTbl = new Map());
@@ -370,7 +370,13 @@ const Routes = (() => {
     const st = Ship.stats(tbl, ship), fs = fly(ship);
     const home = { star: hs, planet: hp };
     const hc = env.colony(homeRef.star, homeRef.planet), gen = !!(hc && Colony.has(hc, 'gen'));
-    if (target === 'need' && hc) { ROUTE_NEED_W = Object.assign({}, Colony.needs(hc).w); for (const k in ROUTE_EXCL) ROUTE_NEED_W[k] = Math.min(ROUTE_NEED_W[k] || 0, 0.02); }
+    // ОЦЕНКА РЕЙСА «НУЖДЫ» — ТОЙ ЖЕ МЕРКОЙ, ЧТО СЪЁМ НА МЕСТЕ (2026-12-29): гекс, на котором hexValue не тратит бур (нужного мало или нет вовсе — только
+    // попутное с весом 0,02), рейса не даёт; нужное в оценке — не больше нужды (left). Без этого план вёз 3 288 осмирида при нужде 6, на месте бур
+    // не тратился и рейс возвращался пустым — 80 % рейсов NPC за трое суток игры.
+    let NEED_LEFT = null;
+    if (target === 'need' && hc) { const N = Colony.needs(hc); ROUTE_NEED_W = Object.assign({}, N.w); NEED_LEFT = Object.assign({}, N.raw || {});
+      for (const k in ROUTE_EXCL) { ROUTE_NEED_W[k] = Math.min(ROUTE_NEED_W[k] || 0, 0.02); delete NEED_LEFT[k]; } }
+    const share = Ship.mineShare(ship);
     const out = [];
     // Путевой лист (цель 'need') — по планетам СВОЕЙ системы: между ними секунды, а скачок с грузом — часы.
     const stars = [{ s: hs, d: 0 }].concat(target === 'need' ? [] : nearStars(gal, hs));
@@ -384,8 +390,12 @@ const Routes = (() => {
         const L = legs(fs, home, { star: s, planet: p }, st.mass);
         let best = null;
         for (const h of surf.hexes) {
+          if (Colony.hexBuilt(s.id, p.index, h)) continue;   // под постройкой — закрыт для съёма (hexFree): план вёл на застроенный гекс, рейс возвращался пустым (2026-12-29)
+          if (NEED_LEFT && !(hexValue(h, ROUTE_NEED_W, share, NEED_LEFT) > 0)) continue;
           const e = estimate(tbl, ship, st, fs, L, h, target, gen);
           if (!e || e.err) { if (e && e.err && !best) best = { err: e.err, hex: h }; continue; }
+          if (NEED_LEFT) { let g = 0; for (const k in e.goods) { const wk = ROUTE_NEED_W[k] || 0; g += (wk >= 0.5 && NEED_LEFT[k] != null ? Math.min(e.goods[k], NEED_LEFT[k]) : e.goods[k]) * wk; }
+            e.net -= e.gross - g; e.gross = g; e.perHour = e.net / (e.sec / 3600); if (!(e.net > 0)) continue; }
           if (!best || best.err || e.perHour > best.perHour) best = Object.assign(e, { hex: h });
         }
         if (!best) continue;
@@ -510,6 +520,9 @@ const Routes = (() => {
   function drillsPer(ship) {
     const m = Ship.miners(ship); return m.length ? { [m[0]]: 1 } : {};
   }
+  // ЗА БУРАМИ — ЛЮБОЙ КОРАБЛЬ (2026-12-29): «нет буров» — рейс на биржу за ними (exchJob drill), как у корабля маршрута (drillTrip). Прежде путевой
+  // лист ждал час и просил снова — у колоний без производства оба корабля стояли сутками при нужде в воде и богатых гексах рядом.
+  const drillLack = err => /^нет буров/.test(err || '');
   const hasDrill = ship => Ship.hasDrill(ship);   // любой бур не выше уровня шахтёра (Ship.drillFor)
   function prepare(tbl, ship, col, pick, env) {
     if (pick.multi) {                                   // путевой лист: снимок нужд на этот вылет
@@ -712,7 +725,7 @@ const Routes = (() => {
     if (!p) return 'сканер не нашёл рентабельной планеты';
     if (p.err) return p.err;
     if (target === 'need' && !p.crit) p.multi = true;
-    if (!ready) { const err = prepare(tbl, ship, col, p, env); if (err) return err; }
+    if (!ready) { const err = prepare(tbl, ship, col, p, env); if (err) return drillLack(err) && exchJob(tbl, ship, col, env, now, true) ? null : err; }
     ship.route = { home, target, auto: !pick, stop: false, trips: 0, last: null, sheet: [] };
     depart(ship, p, now, ship.route);
     Colony.note(col, 'Авторейс: ' + shipLabel(ship) + ' → ' + p.name + ' за «' + ROUTE_TARGETS[target].name.toLowerCase() + '»');
@@ -794,9 +807,8 @@ const Routes = (() => {
   }
   // Бур тратится только на гекс, где есть НУЖНОЕ (вес ≥ 0,5): попутное (вес 0,02) само по себе
   // съёма не стоит — иначе буры уходили на реголит, которого у колонии сотни тысяч.
-  // БУР ДОЛЖЕН ОКУПАТЬСЯ (2026-12-07): нужного с гекса — не больше, чем его ещё нужно (left), и
-  // не меньше ROUTE.DRILL_MIN единиц за съём; иначе гекс не снимаем. Прогон: сто стартовых буров
-  // ушли за полдня на рейсы «16 единиц нужного за 3 200 т груза».
+  // БУР ДОЛЖЕН ОКУПАТЬСЯ НУЖНЫМ (2026-12-29): нужного с гекса — не больше, чем его ещё нужно (left), и по RESOURCE_VALUE
+  // не дешевле бура. Прежний порог «10 единиц нужного за съём» не пропускал родий никогда (4–8 за съём при цене 455).
   function hexValue(hex, w, share, left) {
     // СЕКТОР ПОЛЯ (2026-12-11): съём берёт ВЕСЬ улов сектора, поэтому бур окупает всё, что там выпадает, а нужное
     // считается по ожиданию (шанс × среднее), без округления вверх: 0,1 осмирида не становится единицей.
@@ -812,11 +824,11 @@ const Routes = (() => {
     for (const k in o) {
       if ((w[k] || 0) < 0.5) continue;
       const q = left && left[k] != null ? Math.min(o[k], left[k]) : o[k];
-      v += q * w[k]; got += q;
+      v += q * w[k]; got += q * (RESOURCE_VALUE[k] || 0);
     }
     // и окупать бур в токенах: всё, что снимется, по RESOURCE_VALUE — не дешевле бура
     let tok = 0; for (const k in o) tok += o[k] * (RESOURCE_VALUE[k] || 0);
-    return got >= ROUTE.DRILL_MIN && tok >= compValue('equip', 1) ? v : 0;
+    return got >= compValue('equip', 1) && tok >= compValue('equip', 1) ? v : 0;
   }
   // Улов ресурса k с гекса за съём — если съём под k окупает бур (hexValue); иначе 0. Одна мерка на выбор
   // остановки (lineStops), прикидку подвоза (est) и выбор гекса на месте (bestHexAt).
@@ -1133,7 +1145,7 @@ const Routes = (() => {
   // Состояние — в ship.route (target 'line'), сохраняется вместе с флотом; функций туда не кладём.
   const LINE = {
     STAY: 36,    // ДОПУЩЕНИЕ: съёмов на остановке за круг по умолчанию (6 ч при одном шахтёре)
-    WAIT: 6,     // тактов ожидания у колонии, если круг не собран (мало топлива, пищи, буров)
+    WAIT: 1,     // тактов ожидания у колонии, если круг не собран (мало топлива, пищи, буров); решение — заново в следующий такт (слово пользователя 2026-12-29: «длинные ожидания — огромные потери»)
     BAD_LOOPS: 3, // ДОПУЩЕНИЕ: кругов без улова ресурса — и остановка за ним снимается (col.lineBad)
     STOCK_DAYS: 10, // ДОПУЩЕНИЕ: склад держит столько суток содержания по ресурсам маршрута — дальше круг не нужен
   };
@@ -1349,7 +1361,10 @@ const Routes = (() => {
   }
   const dutyFit = (ship, col, x) => !ship.dead && !ship.rescuer && !ship.unpaid && Ship.hasMiner(ship) && !militaryRole(shipRole(ship)) && !(x && x.star !== col.star && (sysOnlyShip(ship) || !jumpFit(ship, col, x)));
   function shipDuties(col, env) {
-    if (!col.auto || col.station || !(col.subs || []).length && col.trader == null && col.dutyT != null && col.t - col.dutyT < 6) return;
+    // ТОРГОВЫЙ КОРАБЛЬ — col.tradeShip (2026-12-29): прежде лежал в col.trader, а это поле — хозяин станции торговца (colOwner), и колония с торговым
+    // кораблём считала свою планету чужой — стройка вставала у всех колоний NPC. Старые сохранения переносятся здесь.
+    if (!col.station && col.trader != null) { if (col.tradeShip == null) col.tradeShip = col.trader; delete col.trader; }
+    if (!col.auto || col.station || !(col.subs || []).length && col.tradeShip == null && col.dutyT != null && col.t - col.dutyT < 6) return;
     col.dutyT = col.t;
     const mine = Colony.fleetOf(col).filter(s => !s.dead), used = new Set(), at = p => (col.subs || []).find(x => x.star === p.star && x.planet === p.planet);
     for (const x of col.subs || []) { const v = env.colony(x.star, x.planet); x.self = !!v && Colony.selfFed(v, x.self);   // голодный или пустой купол — снова вахта: у неё свой корабль
@@ -1373,14 +1388,14 @@ const Routes = (() => {
       const cur = (r.nextLine || r.line).stops, out = cur.filter(p => { const y = at(p); return p.plan || p.extra || !y || y === x || !y.self && y.line == null; });
       if (out.length < cur.length) r.nextLine = { stops: out }; }
     // ТОРГОВЫЙ — из свободных, когда вахты закрыты и у колонии остаётся снабженец; грузовой — всегда торговый
-    delete col.supplier; if (col.trader != null && !Colony.dutyShip(col, 'trader')) col.trader = null;
+    delete col.supplier; if (col.tradeShip != null && !Colony.dutyShip(col, 'trader')) col.tradeShip = null;
     // НЕТ НИ ОДНОГО СНАБЖЕНЦА — СНАБЖАЕТ ТОРГОВЫЙ (166, 2026-12-25: второй корабль ушёл на вахту, торговый возил на биржу, а воды и криолёда не хватало)
-    const T1 = Colony.dutyShip(col, 'trader'); if (T1 && shipRole(T1) !== 'hauler' && Ship.hasMiner(T1) && !Colony.suppliers(col, mine).length) { col.trader = null; Colony.note(col, 'Корабль ' + shipLabel(T1) + ' — снабженец: другого нет'); }
-    const free = mine.filter(s => !used.has(s.id) && !militaryRole(shipRole(s)) && !s.rescuer && shipRole(s) !== 'colonial' && s.id !== col.trader && !(s.route && (s.route.target === 'line' || s.route.back)));   // back — отлучился с круга и вернётся на него
+    const T1 = Colony.dutyShip(col, 'trader'); if (T1 && shipRole(T1) !== 'hauler' && Ship.hasMiner(T1) && !Colony.suppliers(col, mine).length) { col.tradeShip = null; Colony.note(col, 'Корабль ' + shipLabel(T1) + ' — снабженец: другого нет'); }
+    const free = mine.filter(s => !used.has(s.id) && !militaryRole(shipRole(s)) && !s.rescuer && shipRole(s) !== 'colonial' && s.id !== col.tradeShip && !(s.route && (s.route.target === 'line' || s.route.back)));   // back — отлучился с круга и вернётся на него
     const say = (s, what) => Colony.note(col, 'Корабль ' + shipLabel(s) + ' — ' + what), bare = (col.subs || []).some(x => !x.self && x.line == null);
-    if (col.trader == null) { const s = free.find(z => shipRole(z) === 'hauler'); if (s) { col.trader = s.id; say(s, 'торговый'); } }
+    if (col.tradeShip == null) { const s = free.find(z => shipRole(z) === 'hauler'); if (s) { col.tradeShip = s.id; say(s, 'торговый'); } }
     // последнего снабженца не отдаём: сырьё главной колонии возит он
-    if (!bare && col.trader == null && Colony.suppliers(col, mine).length > 1) { const s = free.find(z => Ship.hasMiner(z) && !sysOnlyShip(z)); if (s) { col.trader = s.id; say(s, 'торговый'); } }
+    if (!bare && col.tradeShip == null && Colony.suppliers(col, mine).length > 1) { const s = free.find(z => Ship.hasMiner(z) && !sysOnlyShip(z)); if (s) { col.tradeShip = s.id; say(s, 'торговый'); } }
   }
   // Свободный корабль — на вахту, у которой своего нет: голодная (по заявке) первой. true — встал на круг.
   function subPost(tbl, ship, col, env, T) {
@@ -1390,7 +1405,7 @@ const Routes = (() => {
     for (const x of (col.subs || []).filter(x => !x.self && x.line == null && dutyFit(ship, col, x)).sort((a, b) => left(a) - left(b))) {
       x.line = ship.id;                                  // до старта: круг вахтового не проверяется на окупаемость (lineLoop)
       if (!lineStart(tbl, ship, col, [subStop(x, env.colony(x.star, x.planet))], T, env)) {
-        if (col.trader === ship.id) col.trader = null;   // вахта важнее: роль возьмёт следующий свободный или новый корабль
+        if (col.tradeShip === ship.id) col.tradeShip = null;   // вахта важнее: роль возьмёт следующий свободный или новый корабль
         Colony.note(col, 'Корабль ' + shipLabel(ship) + ' приписан к вахте ' + x.name); return true; }
       x.line = null;
     }
@@ -2101,6 +2116,9 @@ const Routes = (() => {
         return !(((col.lineDay || {})[k] || 0) > 0) || (col.stock[k] || 0) < col.lineDay[k] * stockDays(col, k);
       };
       const wantK = s.keys.filter(lowK); let noHex = !surf;
+      // ЧУЖАЯ ПЛАНЕТА — ВИНА ОСТАНОВКИ (2026-12-29): съём там запрещён (Colony.mineForeign), а ошибка съёма считалась виной корабля (как «нет буров»), и остановку
+      // не судили никогда: клипер станции #0 кружил к планете колонии NPC и стоял сутками «круг пустой». Её ресурсы — сразу «без улова», дома круг её снимает.
+      if (Colony.mineForeign(Colony.colOwner(col), s.star, s.planet)) { L.miss = L.miss || {}; for (const k of s.keys) L.miss[k] = LINE.BAD_LOOPS; noHex = true; done = true; }
       // сырьё, которого дому хватает, на этом круге не копали — это не промах остановки (иначе через LINE.BAD_LOOPS кругов
       // хорошую остановку снимали навсегда: прогон 0→20 2026-12-15 — станции потеряли остановки реголита и воды)
       for (const k of s.keys) if (!wantK.includes(k)) { (L.sated = L.sated || {})[k] = 1; (L.wasSated = L.wasSated || {})[k] = 1; }
@@ -2149,7 +2167,7 @@ const Routes = (() => {
     // круги без съёма остановку не судят: у маршрута, что возит одну провизию, её снимали за «нет улова», и вахту бросали
     else for (const s of L.stops) for (const k of s.keys) (L.wasSated = L.wasSated || {})[k] = 1;
     L.sated = {};   // круг без съёма (склад полон) — не промах
-    if (L.loops >= LINE.BAD_LOOPS && !r.nextLine) {
+    if ((L.loops >= LINE.BAD_LOOPS || Object.values(L.miss).some(v => v > LINE.BAD_LOOPS)) && !r.nextLine) {
       const bad = [];
       for (const s of L.stops) for (const k of s.keys) if (!((L.got || {})[k] > 0) && !(L.wasSated || {})[k] || (L.miss[k] || 0) >= LINE.BAD_LOOPS) { (col.lineBad = col.lineBad || {})[s.star + ':' + s.planet + ':' + k] = col.t; bad.push(k); }
       if (bad.length) {
@@ -2171,11 +2189,11 @@ const Routes = (() => {
     // круги «к вахте» по десятку за такт, 1 000 батарей в сутки. Вахту снабжает следующий круг после ожидания.
     // Пустые круги подряд — ожидание растёт вдвое (6, 12, 24 … тактов, не больше суток): баржа Улсуряр-794 b летала «развивать
     // вахту», которую на месте не закладывала, и жгла 44 батареи каждые 6 тактов.
-    if (!(Object.keys(goods).some(k => RAW_ALL.some(x => x.key === k) && goods[k] > 0))) {
+    if (!r.nextLine && !(Object.keys(goods).some(k => RAW_ALL.some(x => x.key === k) && goods[k] > 0))) {   // остановки сменились — новый круг без ожидания
       L.empty = (L.empty || 0) + 1;
       Colony.note(col, 'Маршрут ' + shipLabel(ship) + ', круг ' + L.loops + ': пусто');
       lineWait(ship, T, col, 'круг пустой');
-      r.next = T + Math.min(COL.DAY_TICKS, LINE.WAIT * Math.pow(2, L.empty - 1)) * TICK;
+      r.next = T + LINE.WAIT * TICK;   // было 1–24 ч с удвоением; лететь ли снова, решает вылет круга в следующий такт (2026-12-29)
       return;
     }
     L.empty = 0;
@@ -2609,8 +2627,11 @@ const Routes = (() => {
     r.idleNoted = true;
     // ЧАС (6 тактов), а не COL.UPKEEP_EVERY: тот с 2026-12-06 — сутки (содержание стало суточным), и
     // корабль, которому нечего везти, простаивал целые сутки, пока колония таяла.
-    r.phase = 'idle'; r.next = T + 6 * TICK;
+    r.phase = 'idle'; r.next = T + TICK;   // следующий такт (2026-12-29, прежде час)
     ship.landed = true; ship.star = r.home.star; ship.planet = r.home.planet; ship.mine = null;
+    // ВЗЯТОЕ ПОД НЕСОСТОЯВШИЙСЯ РЕЙС — НА СКЛАД (2026-12-29): prepare грузит буры и водород до последних проверок; отказ — и они лежали в трюме стоящего
+    // корабля, склад их не видел, производство делало буры снова (при попытке каждый такт: буров 3 327 вместо 1 856, жителей 961 вместо 1 423 за 3 суток)
+    if (col) Ship.unload(ship, col, true);
   }
   function replan(tbl, ship, T, env, col) {
     const r = ship.route;
@@ -2639,6 +2660,7 @@ const Routes = (() => {
       ship.route = null; Colony.note(col, 'Авторейс остановлен: нет рентабельной цели'); env.placed(ship); return;
     }
     const err = ready ? null : prepare(tbl, ship, col, pick, env);
+    if (err && r.target === 'need' && drillLack(err) && exchJob(tbl, ship, col, env, T, true)) { env.placed(ship); return; }
     if (err) {
       if (r.target === 'need') { idle(ship, T, col, err); env.placed(ship); return; }
       ship.route = null; Colony.note(col, 'Авторейс остановлен: ' + err); env.placed(ship); return;

@@ -244,27 +244,15 @@
   // меньшей дальности из двух (Colony.portalLink — то же правило для кораблей). Пересчёт раз в 5 с.
   const PORTAL_LY = (typeof Colony !== 'undefined' && Colony.PORTAL_LY) || [0, 4000, 12000, 20000];
   let portalLinks = [], portalSig = '', portalAt = -1;
+  // СВЯЗИ ПОРТАЛОВ — ТЕМ ЖЕ Colony.portalLink, ПО КОТОРОМУ ЛЕТАЮТ КОРАБЛИ (2026-12-29): прежде своя копия правила по группам хозяев — станций торговцев она
+  // не видела, союзных связей колоний и торговцев тоже. Узлы — Colony.hubs('portal') (мир станций — Colony.setWorld, его ставит npc.js).
   function portalScan() {
-    const owners = [];
-    const lvlOf = col => {
-      if (!col || !col.station || col.unpaid) return 0;
-      const b = (col.buildings || []).find(x => x.kind === 'portal' && !x.dead && !x.off);
-      return b ? (b.lvl || 1) : 0;
-    };
-    const mine = [];
-    for (const e of (World.colonyList ? World.colonyList() : [])) { const l = lvlOf(e.col); if (l) mine.push({ star: e.star, l }); }
-    owners.push(mine);
-    for (const e of (World.npcList ? World.npcList() : [])) {
-      const own = [];
-      for (const k in (e.col && e.col.npcSubs) || {}) { const l = lvlOf(e.col.npcSubs[k]); if (l) own.push({ star: +k.split(':')[0], l }); }
-      owners.push(own);
-    }
     const out = [], seen = new Set();
-    for (const L of owners) for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
-      const a = L[i], b = L[j]; if (a.star === b.star) continue;
-      const A = gal.stars[a.star], B = gal.stars[b.star]; if (!A || !B) continue;
-      if (Math.hypot(A.x - B.x, A.y - B.y) * LY_PER_KPC > Math.min(PORTAL_LY[a.l] || 0, PORTAL_LY[b.l] || 0)) continue;
-      const key = Math.min(a.star, b.star) + '-' + Math.max(a.star, b.star); if (seen.has(key)) continue;
+    const H = typeof Colony !== 'undefined' && Colony.hubs ? Colony.hubs('portal') : [], stars = [...new Set(H.map(h => h.col.star))];
+    for (let i = 0; i < stars.length; i++) for (let j = i + 1; j < stars.length; j++) {
+      const a = stars[i], b = stars[j]; if (!Colony.portalLink(a, b, 0)) continue;
+      const A = gal.stars[a], B = gal.stars[b]; if (!A || !B) continue;
+      const key = Math.min(a, b) + '-' + Math.max(a, b); if (seen.has(key)) continue;
       seen.add(key); out.push({ a: A, b: B });
     }
     portalLinks = out; portalSig = [...seen].sort().join();

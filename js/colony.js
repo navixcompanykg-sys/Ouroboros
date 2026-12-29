@@ -592,7 +592,7 @@ const Colony = (() => {
   // колонии там в отдельных процессах и друг другу не мешают, поэтому и проверки нет.
   // Ключ владельца: 'player' или 'npc:<звезда колонии NPC>'.
   const ownerAt = (star, planet) => (typeof World !== 'undefined' && World.planetOwner) ? World.planetOwner(star, planet) : null;
-  const colOwner = col => !col ? null : col.owner ? col.owner : col.trader != null ? 'trader:' + col.trader : col.npc ? 'npc:' + (col.npcHome != null ? col.npcHome : col.star) : 'player';
+  const colOwner = col => !col ? null : col.owner ? col.owner : col.station && col.trader != null ? 'trader:' + col.trader : col.npc ? 'npc:' + (col.npcHome != null ? col.npcHome : col.star) : 'player';
   function shipOwner(ship) {
     if (!ship) return 'player';
     if (ship.trader != null) return 'trader:' + ship.trader;   // торговец NPC — свой хозяин (ТЗ §8.38)
@@ -2734,6 +2734,28 @@ const Colony = (() => {
   // Расход буров у вставшего флота — ноль, и биржа звала их «не нужно»: 40 кораблей стояли при 74 тыс. буров на бирже. Одна мера для
   // заявки (prices) и задания банка (bankWants). Производства нет (снесено), а космодром стоит — сутки съёмов одного шахтёра (DRILL_KEEP).
   const DRILL_BID = 1.5;   // «покупает до V × 1,5» (число пользователя 2026-12-18)
+  // ДЕФИЦИТНЫЙ БУР СТОИТ ТОГО, ЧТО ОН ЗАРАБОТАЕТ (слова пользователя 2026-12-29: «вопрос не почём продаёт колония, а сколько она заработает, используя этот бур»;
+  // «надо везти, если заработок выше»; продажа — от излишка, покупка — когда дефицит и приходится покупать то, чего нет): заявка на бур при нехватке — улов
+  // ОДНОГО съёма нужного колонии сырья (вес нужды ≥ 0,5, не больше нужды) по RESOURCE_VALUE, среднее по DRILL_EARN_HEX лучшим гексам тел своей системы —
+  // там копают её корабли. Прежде — цена компонента × 1,5 (≈ 55 при цене станций от 168): буров на бирже нет, банк заявку не брал, флот стоял без буров.
+  // Купленное дорого дёшево не продаётся (col.paid × 1,1) — круга «купил дорого — продал дёшево» нет.
+  const DRILL_EARN_HEX = 10;   // ДОПУЩЕНИЕ: корабли расходятся по лучшим гексам, а не копают один
+  const SYS_HEX_OUT = {};      // звезда → улов съёма по каждому гексу тел системы (мир неподвижен — считается один раз)
+  function sysHexOut(star) {
+    if (SYS_HEX_OUT[star]) return SYS_HEX_OUT[star];
+    const g = galaxyOf() || (typeof World !== 'undefined' && World.galaxy ? World.galaxy() : null), gs = g && g.stars[star]; if (!gs) return [];
+    const out = [];
+    for (const b of generateSystem(gs).bodies) { if (!PLANET_TYPES[b.type].landable) continue;
+      const sf = generateSurface(b, gs); if (!sf || !sf.hexes || sf.field) continue;
+      for (const h of sf.hexes) { const o = shipOutput(h); if (Object.keys(o).length) out.push(o); } }
+    return (SYS_HEX_OUT[star] = out);
+  }
+  function drillEarn(col) {
+    const N = needs(col), w = N.w || {}, left = N.raw || {}, vals = [];
+    for (const o of sysHexOut(col.star)) { let v = 0; for (const k in o) if ((w[k] || 0) >= 0.5) v += Math.min(o[k], left[k] != null ? left[k] : o[k]) * (RESOURCE_VALUE[k] || 0); if (v > 0) vals.push(v); }
+    vals.sort((a, b) => b - a); const top = vals.slice(0, DRILL_EARN_HEX);
+    return top.length ? top.reduce((a, v) => a + v, 0) / top.length : 0;
+  }
   // ЗАПАС БУРОВ — СУТКИ СЪЁМОВ ОДНОГО КОРАБЛЯ (2026-12-25, «рост расхода буров не забудь учесть»): корабль снимает всеми шахтёрами за
   // такт (Ship.advance, harvestHere, lineStep), бур — на каждый съём. Прежде DRILL_KEEP — сутки одного шахтёра (1 съём за такт);
   // теперь × шахтёров самого «прожорливого» добытчика флота колонии (нет флота — один шахтёр, как прежде).
@@ -2743,7 +2765,9 @@ const Colony = (() => {
   }
   function drillLack(col) {
     if (col.station || col.role === 'supply' || !col.npc) return 0;
-    const L = live(col), prod = L.some(b => b.kind === 'prod'); if (!prod && !L.some(b => b.kind === 'port')) return 0;
+    // без производства и космодрома — тоже (2026-12-29): буры покупаются, если заработок съёма выше цены (drillEarn) — прежде такая колония дефицита
+    // не видела, и корабли стояли «нет буров» сутками при нужде в воде (765, 747, 2542 в игре)
+    const L = live(col), prod = L.some(b => b.kind === 'prod');
     return Math.max(0, Math.ceil((prod ? reserveComp(col, 'equip1') : drillKeep(col)) - drillStock(col) - (prod ? poolBatches(col, 'equip', 1, 1e6, 'energy') * (outOf('equip', 1) || 1) : 0)));
   }
   // Недостача компонента key (например 'equip1') в сырьё его рецепта; ингредиенты-компоненты прошлого
@@ -3092,7 +3116,7 @@ const Colony = (() => {
   // ПЛАТИТ КОЛОНИЯ, НЕТ ДЕНЕГ — БАНК («такая игровая условность для упрощения и стабильности»): деньги есть — сверх UPKEEP_RESERVE_DAYS суток жалованья и флота (мера биржи)
   const haulFund = col => (col.crypto || 0) - COL.UPKEEP_RESERVE_DAYS * COL.DAY_TICKS * ((col.wage || 0) + fleetCost(col));
   // РОЛИ КОРАБЛЕЙ (слово пользователя 2026-12-25: «1 вахта — 1 приписанный корабль; 1 корабль для торговли…; 1 для снабжения; чётко выделим роли»).
-  // Вахтовый — col.subs[i].line, торговый — col.trader (назначает Routes.shipDuties). СНАБЖЕНЦЫ — все остальные добытчики: возят сырьё ГЛАВНОЙ КОЛОНИИ, не вахтам; их
+  // Вахтовый — col.subs[i].line, торговый — col.tradeShip (назначает Routes.shipDuties; col.trader — только номер торговца у его станции). СНАБЖЕНЦЫ — все остальные добытчики: возят сырьё ГЛАВНОЙ КОЛОНИИ, не вахтам; их
   // сколько нужно, не меньше одного, при нехватке сырья колония строит ещё (слово пользователя 2026-12-25: «снабженец не один и возит не вахтам, он снабжает главную
   // колонию, и колония при нехватке ресурсов может строить новых»).
   // ХОДИТ ЛИ КОРАБЛЬ К ВАХТЕ — ПО ОСТАНОВКАМ КРУГА: запись ставилась при основании и держалась, пока корабль ходил хоть каким-то маршрутом, — вахта
@@ -3104,10 +3128,11 @@ const Colony = (() => {
   }
   const subShip = (col, x, fleet) => x.line == null ? null : (fleet || fleetOf(col)).find(s => s.id === x.line && servesSub(s, x)) || null;
   const boundSub = (col, ship) => (col.subs || []).find(x => x.line === ship.id && servesSub(ship, x)) || null;
-  const dutyShip = (col, role) => col[role] == null ? null : fleetOf(col).find(s => s.id === col[role] && !s.dead) || null;   // role: 'trader'
-  // торговые корабли: назначенный (col.trader) и все грузовые — им рейс на биржу каждый свой
-  const traders = (col, fleet) => (fleet || fleetOf(col)).filter(s => !s.dead && !s.unpaid && (s.id === col.trader || shipRole(s) === 'hauler'));
-  const suppliers = (col, fleet) => (fleet || fleetOf(col)).filter(s => !s.dead && !s.rescuer && s.id !== col.trader && Ship.hasMiner(s) && !militaryRole(shipRole(s)) && shipRole(s) !== 'colonial' && !boundSub(col, s));
+  const DUTY_FIELD = { trader: 'tradeShip' };   // роль → поле колонии
+  const dutyShip = (col, role) => { const f = DUTY_FIELD[role] || role; return col[f] == null ? null : fleetOf(col).find(s => s.id === col[f] && !s.dead) || null; };   // role: 'trader'
+  // торговые корабли: назначенный (col.tradeShip) и все грузовые — им рейс на биржу каждый свой
+  const traders = (col, fleet) => (fleet || fleetOf(col)).filter(s => !s.dead && !s.unpaid && (s.id === col.tradeShip || shipRole(s) === 'hauler'));
+  const suppliers = (col, fleet) => (fleet || fleetOf(col)).filter(s => !s.dead && !s.rescuer && s.id !== col.tradeShip && Ship.hasMiner(s) && !militaryRole(shipRole(s)) && shipRole(s) !== 'colonial' && !boundSub(col, s));
   // ===== СПОСОБ ДОБЫТЬ НЕДОСТАЮЩЕЕ СЫРЬЁ (ступень 3б-К) =====
   const RAW_WAIT = 3;   // ДОПУЩЕНИЕ: столько суток ждём корабль под решение (сборка и первый круг)
   // выбранный способ; rawElse — выбран, и это не шахта
@@ -3968,7 +3993,7 @@ const Colony = (() => {
       let want = use > 0 ? Math.max(0, use * Hc - stock) : 0, goalQ = 0;
       // компоненты цели и вехи — купить готовыми на свободные деньги (СПРОС ПОД ПЛАН, выше)
       // буры: по цене рынка, иначе их никто не повезёт (торговец берёт лот биржи, только если здесь заметно дороже)
-      if (k === 'equip1' && dLack >= 1) { want = Math.max(want, dLack); const ask = marketAsk(col, k); V = Math.max(base, isFinite(ask) ? ask : 0) * DRILL_BID; }   // с наградой (от +20 %) проходит порог торговца TR.ARB сразу
+      if (k === 'equip1' && dLack >= 1) { want = Math.max(want, dLack); V = drillEarn(col) / (1 - TRADE.MARGIN); }   // заявка (bid) = заработок съёма (drillEarn); дороже — не покупаем
       const pc = Math.max(0, (planComp[k] || 0) - stock) - want; if (rich && pc >= 1) { goalQ = pc; want += pc;
         // на цель — по цене рынка, как буры (2026-12-23): заявка 334–439 при самом дешёвом лоте 484 не исполнялась никогда, 166 и 3055 ждали 80 и 106 вычислителей при 18 тыс. на бирже
         const ask = marketAsk(col, k); if (isFinite(ask)) V = Math.max(V, ask * DRILL_BID); }
@@ -5116,7 +5141,7 @@ const Colony = (() => {
     if (!Object.keys(raw).length) {
       const STOCK_DAYS = 30, STOCK_MIN = 300;   // ДОПУЩЕНИЕ
       const day = dayUpkeep(col).raw;
-      for (const r of RAW_ALL) {
+      for (const r of RESOURCES) {   // только сырьё гексов (2026-12-29): старые ресурсы RAW_ALL (rareEarth, niobium…) нигде не добыть — висели в нуждах по 300
         if ((RESOURCE_VALUE[r.key] || 0) < 40 || r.key === 'antimatter') continue;   // 40 крипты (до перевода в крипту — 20): криолёд и дороже
         const v = Math.max(STOCK_MIN, (day[r.key] || 0) * riskDays(col, r.key)) - (col.stock[r.key] || 0);   // было STOCK_DAYS (30 суток) — теперь по риску
         if (v > 0) { raw[r.key] = v; w[r.key] = Math.max(w[r.key] || 0, 1); }
@@ -7861,6 +7886,9 @@ const Colony = (() => {
   }
   const allCols = () => (WREF && WREF.colonies ? WREF.colonies() : []).filter(Boolean);
   const sameOwner = (a, b) => a.parent && b.parent && a.parent.star === b.parent.star && a.parent.planet === b.parent.planet;
+  // СОЮЗНЫЕ ПОРТАЛЫ (слово пользователя 2026-12-29: «важно, что учитываются порталы торговцев и колоний как союзные»): порталы NPC — колоний и торговцев — связываются
+  // друг с другом при любом хозяине; игрок — только своими (sameOwner).
+  const linkable = (a, b) => sameOwner(a, b) || colOwner(a) !== 'player' && colOwner(b) !== 'player';
   const ownedBy = (st, col) => st.station && st.parent && st.parent.star === col.star && st.parent.planet === col.planet;
   // Занятые места станций у звезды: стоящие станции и заказанные (col.stationPlans).
   function stationsBusy(star) {
@@ -7915,7 +7943,7 @@ const Colony = (() => {
   function hubs(kind, star) {
     const out = [];
     for (const c of allCols()) {
-      if (!c.station || c.unpaid || (star != null && c.star !== star)) continue;
+      if (!c.station || c.unpaid || c.space || (star != null && c.star !== star)) continue;   // станция в открытом космосе (прыжок) — не узел
       for (const b of live(c)) if (b.kind === kind && !b.off) out.push({ col: c, b });
     }
     return out;
@@ -7927,7 +7955,7 @@ const Colony = (() => {
     const B = hubs('portal', toStar); if (!B.length) return null;
     const d = starLy(fromStar, toStar);
     for (const a of A) for (const b of B)
-      if (sameOwner(a.col, b.col) && d <= Math.min(PORTAL_LY[a.b.lvl] || 0, PORTAL_LY[b.b.lvl] || 0)) return { a, b, ly: d };
+      if (linkable(a.col, b.col) && d <= Math.min(PORTAL_LY[a.b.lvl] || 0, PORTAL_LY[b.b.lvl] || 0)) return { a, b, ly: d };
     return null;
   }
   // Звёзды, куда из fromStar ведёт портал (маршрут сравнивает их со своей системой — Routes.lineStops).
@@ -8064,10 +8092,10 @@ const Colony = (() => {
     if (E == null && !hubs('accel', col.star).some(h => ownedBy(h.col, col)) && wantModule(col, col.star, ['gen', 'accel'], false)) return 'accel';
     const cand = E != null ? E : far.filter(st => starLy(col.star, st) <= PORTAL_LY[1]).sort((a, b) => starLy(col.star, a) - starLy(col.star, b))
       .find(st => !portalLink(col.star, st, 0) && !planned(col, st, 'portal'));
-    if (cand != null) {
-      if (wantModule(col, col.star, ['gen', 'portal'], true)) return 'portal';
-      if (wantModule(col, cand, ['gen', 'portal'], true)) return 'portal';
-    }
+    // ПОРТАЛ — ТОЛЬКО ДОМА (слова пользователя 2026-12-29: «колония может построить свой портал, и тогда торговая станция с порталом телепортируется в какую-нибудь
+    // богатую свободную систему в радиусе их связи»): второй конец связи — станция торговца, прыгающая своим порталом (npc.js stationJump); заказа станции у дальней
+    // звезды с закладкой на корабле больше нет.
+    if (cand != null && wantModule(col, col.star, ['gen', 'portal'], true)) return 'portal';
     const g = galaxyOf(), home = hubs('portal', col.star).find(h => ownedBy(h.col, col));
     if (home && g && !allCols().some(c => ownedBy(c, col) && hasMod(c, 'collector')) && !(col.stationPlans || []).some(p => p.kit.some(x => x.kind === 'collector'))) {
       const range = PORTAL_LY[home.b.lvl] || 0;
@@ -8379,7 +8407,7 @@ const Colony = (() => {
     compKey, compName, compCost, compTotal,
     shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, shipGone, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
-    selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
+    sysHexOut, hubs, selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
     wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, REPAIR, repairHome, deckDurs, collideDmg, shipDamage, repairQuote, repairDo, wreckCheck, citadelLost, usePurse, riskDays, RISK, keepDays };
 })();
 
@@ -9307,8 +9335,8 @@ function valueOfComps(comps) {
 // улучшениями до L (buildCost), модуля — partPrice. ПРЫЖОК СТАНЦИИ (слово пользователя 2026-12-13: «станция может прыгнуть
 // с помощью своего портала, который нужно полностью зарядить, на 25 % расстояния портала, т. е. для максимальной
 // отдалённости нужно будет 4 прыжка и циклов накопления энергии»): прыжок — ПОЛНЫЙ накопитель, дальность — PORTAL_LY ÷ 4
-// (1 000 / 3 000 / 5 000 св. лет), от массы не зависит.
-// Новых чисел нет. В КОДЕ ПРЫЖКА СТАНЦИИ ЕЩЁ НЕТ (План, ступень 5 лестницы станции).
+// (1 000 / 3 000 / 5 000 св. лет) × доля массы станции в массе с пристыкованными кораблями (они прыгают с ней, решение 2026-12-29).
+// Новых чисел нет. Прыжок — npc.js stationJump.
 function portalTpCap(lvl) {
   const L = Math.max(1, Math.min(3, lvl || 1)), P = COL_BUILDING.portal; if (!P) return 0;
   const c = Colony.buildCost(P, L), price = valueOfComps(c.comp) + valueOfRaw(c.raw), mod = partPrice('teleport', L);

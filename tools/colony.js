@@ -51,6 +51,17 @@ function loadGame() {
       },
       fleet: () => ctx.__fleet || [],
       save() {}, galaxy: () => null, design: () => null,
+      // ХОЗЯИН ПЛАНЕТЫ — как World.planetOwner в игре (2026-12-29, слово пользователя «чтоб прогон и тест давали схожие значения»): живые постройки
+      // на теле → Colony.colOwner их колонии; колонии — из мира прогона (Colony.setWorld). Без этого прогон не видел запрета стройки на «чужой» планете.
+      planetOwner(star, planet) {
+        const w = ctx.__wref; if (!w) return null;
+        const now = Date.now(); if (!ctx.__own || now - ctx.__ownAt > 2000) { ctx.__own = {}; ctx.__ownAt = now;
+          const built = c => c && Array.isArray(c.buildings) && c.buildings.some(b => !b.dead);
+          for (const c of (w.colonies && w.colonies()) || []) if (built(c) && c.star != null) ctx.__own[c.star + ':' + c.planet] = ctx.Colony.colOwner(c); }
+        if (ctx.__own[star + ':' + planet] !== undefined) return ctx.__own[star + ':' + planet];
+        const c = w.colonyAt && w.colonyAt(star, planet);
+        return (ctx.__own[star + ':' + planet] = c && Array.isArray(c.buildings) && c.buildings.some(b => !b.dead) ? ctx.Colony.colOwner(c) : null);
+      },
     },
   };
   ctx.globalThis = ctx;
@@ -67,6 +78,7 @@ function loadGame() {
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/npc.js'), 'utf8').replace(/^const /gm, 'var '), ctx, { filename: 'js/npc.js' });
   ctx.__built = built;
   ctx.__nextId = 1000;
+  { const sw = ctx.Colony.setWorld; ctx.Colony.setWorld = w => { ctx.__wref = w; ctx.__own = null; sw(w); }; }   // мир прогона — и для planetOwner
   // Полный журнал колонии в прогоне (в игре он обрезан до 40 записей) — для --detail.
   ctx.__log = [];
   // --notes=ШАБЛОН: журнал держит записи по шаблону и всё о долгах (иначе предел 20 000 забивался в первые сутки)
@@ -796,7 +808,7 @@ async function runShared(N) {
       const x = S.gen.next();
       if (x.done) { S.done = true; S.res = x.value; S.cur = null; } else { S.cur = x.value && x.value.col ? x.value : null; if (S.cur) S.last = S.cur.col; }
     }
-    if (TICK % 6 === 0 && TICK <= END && !argv.includes('--notraders')) {   // торговцы — раз в час игрового времени (--notraders — общий мир без них, для сравнения)
+    if (TICK <= END && !argv.includes('--notraders')) {   // торговцы — каждый такт, как пульс игры (2026-12-29; было раз в час). --notraders — общий мир без них
       Colony.usePurse(TR_HOLD);
       const now = TICK * COL.TICK_MS;
       G.Npc.traderFill(now);

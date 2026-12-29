@@ -311,15 +311,18 @@ const World = (() => {
     if (!ownMap || now - ownAt > 2000) {
       ownMap = {}; ownAt = now;
       const built = c => c && Array.isArray(c.buildings) && c.buildings.some(b => !b.dead);
-      for (const e of colonyList()) if (built(e.col)) ownMap[e.star + ':' + e.planet] = 'player';
+      // ХОЗЯИН — ТЕМ ЖЕ Colony.colOwner, ЧЕМ СЕБЯ МЕРИТ КОЛОНИЯ (2026-12-29): своя копия правила здесь разошлась с ним (col.trader у колонии — её
+      // торговый корабль), и колонии NPC считали свою планету чужой. Запасное — прежнее правило, пока colony.js не загружен.
+      const own = (c, alt) => typeof Colony !== 'undefined' && Colony.colOwner ? Colony.colOwner(c) : alt;
+      for (const e of colonyList()) if (built(e.col)) ownMap[e.star + ':' + e.planet] = own(e.col, 'player');
       for (const e of npcList()) {
         const who = 'npc:' + e.star;
-        if (built(e.col)) ownMap[e.star + ':' + e.planet] = who;
-        for (const k in (e.col && e.col.npcSubs) || {}) if (built(e.col.npcSubs[k])) ownMap[k] = who;
+        if (built(e.col)) ownMap[e.star + ':' + e.planet] = own(e.col, who);
+        for (const k in (e.col && e.col.npcSubs) || {}) if (built(e.col.npcSubs[k])) ownMap[k] = own(e.col.npcSubs[k], who);
       }
       for (const t of traders()) if (t.station) {
-        if (built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = 'trader:' + t.id;
-        for (const k in t.station.npcSubs || {}) if (built(t.station.npcSubs[k])) ownMap[k] = 'trader:' + t.id;   // вахты станции торговца
+        if (built(t.station)) ownMap[t.station.star + ':' + t.station.planet] = own(t.station, 'trader:' + t.id);
+        for (const k in t.station.npcSubs || {}) if (built(t.station.npcSubs[k])) ownMap[k] = own(t.station.npcSubs[k], 'trader:' + t.id);   // вахты станции торговца
       }
     }
     return ownMap[star + ':' + planet] || null;
