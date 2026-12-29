@@ -51,6 +51,8 @@ const Notify = (() => {
       : World.systemUrl(ship.star) + '&pick=' + ship.id;
   }
   const shipAlert = (ship, id, text, kind) => push({ id: 'ship' + ship.id + ':' + id, text, kind, url: shipUrl(ship) });
+  // оповещения логики игры приходят событием ядра (js/core.js): логика экрана не знает
+  if (typeof Core !== 'undefined') Core.on('shipAlert', a => shipAlert(a.ship, a.id, a.text, a.kind));
 
   // На загрузке экрана показываем то, что накопилось.
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render);

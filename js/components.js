@@ -188,7 +188,7 @@ function loadParts(saved) {
 function loadPartsRaw(saved) {
   let s = saved === undefined ? null : saved;
   if (saved === undefined)
-    try { s = JSON.parse(localStorage.getItem(PARTS_KEY)); } catch (_) { /* испорчено — шаблон */ }
+    s = Core.store.json(PARTS_KEY, null);   // испорчено — шаблон
   const old = s && s.v !== PARTS_VER;         // формат сменился (см. PARTS_VER)
   // Ничего своего ещё нет — открываем страницу на ПРОБНОМ БАЛАНСЕ (js/parts-preset.js, собран
   // tools/parts-balance.js): сразу видны живые числа.
@@ -293,7 +293,7 @@ function loadPartsRaw(saved) {
   }
   return base;
 }
-function saveParts(t) { try { localStorage.setItem(PARTS_KEY, JSON.stringify(t)); } catch (_) { /* приватный режим */ } }
+function saveParts(t) { Core.store.setJson(PARTS_KEY, t); }
 
 // Влияние одного компонента типа t на ПАРАМЕТР при уровне tier.
 const influence = (tbl, t, paramKey, tier) => {

@@ -299,3 +299,36 @@ function trackPanels() {
   upd();
 }
 if (document.body.classList.contains('map')) trackPanels();
+
+// Ползунок в карточку полёта (экраны системы и галактики): onChange — перерисовать оценки.
+// ВСЁ В ПРОЦЕНТАХ ОСТАТКА БАКА (решение пользователя: «ползунок показывает, сколько процентов бака
+// из остатка расходует выбранный режим полёта; под кнопками „Экономно“ и „Быстро“ тоже»). Строка
+// под кнопками — по одной ячейке под каждой (порядок как у кнопок: экономно, быстро); у ползунка —
+// сколько остатка уйдёт на «Экономно» при выбранной цене. Числа ставит экран (updateEcoPay).
+function mountEcoPay(el, onChange) {
+  if (!el || el.dataset.ready) return;
+  el.dataset.ready = '1';
+  el.className = 'paybar';
+  el.innerHTML = '<div class="paycost"><span data-k="eco"></span><span data-k="fast"></span></div>' +
+    '<label><span>Цена скорости</span><input type="range" min="1" max="10" step="1"><b></b></label><i></i>';
+  const inp = el.querySelector('input');
+  inp.value = ecoPay();
+  inp.addEventListener('input', () => { setEcoPay(+inp.value); if (onChange) onChange(); });
+}
+// cost = {eco, fast, have} — доли ПОЛНОГО бака (eco/fast — на перелёт, have — сколько в баке);
+// Infinity/не число — двигатели кормит реактор. Пишет проценты от ОСТАТКА.
+function updateEcoPay(el, cost) {
+  if (!el || !el.dataset.ready) return;
+  const pct = x => {
+    if (!isFinite(x) || !(cost.have > 0) || !isFinite(cost.have)) return x === 0 || !isFinite(cost.have) ? 'топливо не тратится' : '—';
+    const p = x / cost.have * 100;
+    return (p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.round(p)).toString().replace('.', ',') + '% остатка' + (p > 100 ? ' — не хватит' : '');
+  };
+  el.querySelector('[data-k="eco"]').textContent = pct(cost.eco);
+  el.querySelector('[data-k="fast"]').textContent = pct(cost.fast);
+  const v = ecoPay();
+  el.querySelector('input').value = v;
+  el.querySelector('b').textContent = v + ' / 10';
+  el.querySelector('i').textContent = '«Экономно»: ' + pct(cost.eco) + ' · ' +
+    (v === 1 ? 'десятая часть топлива «Быстро», ' + (cost.warp ? 'пищи — больше всего' : 'дольше всего') : v === 10 ? 'как «Быстро»' : v + '/10 топлива «Быстро»');
+}

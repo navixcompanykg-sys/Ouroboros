@@ -15,7 +15,7 @@ const ROOT = path.join(__dirname, '..');
 
 const ctx = { Math, console, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
 vm.createContext(ctx);
-for (const f of ['js/data.js', 'js/ships.js', 'js/components.js', 'js/parts-preset.js', 'js/combat.js'])
+for (const f of ['js/core.js', 'js/data.js', 'js/ships.js', 'js/components.js', 'js/parts-preset.js', 'js/combat.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var '), ctx, { filename: f });
 const G = ctx;
 const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/parts.json'), 'utf8'));

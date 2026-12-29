@@ -15,7 +15,12 @@ https://github.com/navixcompanykg-sys/Ouroboros, ветка `main` (v2). Отт�
   их в приказы; прямую запись `ship.star/planet/landed` активного корабля сервер не примет. Хозяин-игрок —
   `World.me()`/`Colony.me()` ('player' или 'player:<номер>'), литерал `'player'` в коде не писать. Новое действие экрана над колонией NPC, станцией или биржей —
   внести в списки `ALWAYS`/`WHEN_SHARED` в online.js. Новую страницу игры — подключать `js/online.js` вторым скриптом. Дальше — План «Сетевая игра».
-- Обычные `<script>`, не ES-модули. Порядок подключения важен: data → gen → galaxy-gen → surface → viewport → world → orbit (система) → экран.
+- Обычные `<script>`, не ES-модули. Порядок подключения важен: core → data → gen → galaxy-gen → surface → viewport → world → orbit (система) → экран.
+- **ЯДРО ИГРЫ — `js/core.js`** (План «Ядро игры», шаг 0 сделан 2026-12-30): грузится ПЕРВЫМ логическим скриптом на каждой странице и в каждом
+  загрузчике node (`for (const f of ['js/core.js', 'js/data.js', …` — game-server.js, tools/*.js); новая страница или инструмент — так же. В логике
+  (data, gen, surface, ships, components, world, colony, routes, npc) НЕТ localStorage, document, Notify: хранилище — `Core.store`, сообщить экрану —
+  `Core.emit` (подписчик — notify.js). Перенос кода в ядро проверяется ПОБАЙТНО: `node tools/game-run.js <копия сохранения> --days=0.25 --rand=7 --out=…`
+  до и после, снимки обязаны совпасть (ТЗ §9.1 п. 6); сохранение для этого — копия, а не живой `data/save-auto.json`.
 - Числа ресурсов — только из таблицы пользователя (через `tools/balance.js`), не подгонять вручную. Всё, чего в таблице нет (частоты звёзд, жизни, эффекты ЧД, размеры), — допущения в коде, помечены комментариями.
 
 ## Уроки прошлых проектов

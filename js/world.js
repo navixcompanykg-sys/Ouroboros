@@ -9,11 +9,11 @@ const World = (() => {
   // в 'ouro.v3' не трогается. OURO_KEY ставит online.js до загрузки этого файла.
   const KEY = (typeof OURO_KEY === 'string' && OURO_KEY) || 'ouro.v3';
   const qs = new URLSearchParams(location.search);
-  const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (_) { return {}; } };
+  const load = () => Core.store.json(KEY, {}) || {};   // хранилище — услуга хозяина (js/core.js): localStorage страницы или память
   // ПЕСОЧНИЦА БОЕВОЙ КОМНАТЫ (system.html?room=1, 2026-12-27): мир читается как обычно, но ничего не записывается — ни в хранилище, ни в автосохранение
   // (Saves) и оповещения (Notify): полёт, урон и бой комнаты живут только в памяти страницы.
   const SANDBOX = qs.has('room');
-  const save = () => { if (SANDBOX) return; try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) { /* приватный режим */ } };
+  const save = () => { if (SANDBOX) return; Core.store.setJson(KEY, state); };
 
   let state = load();
   const seed = (parseInt(qs.get('g') || state.g || '1', 10) >>> 0) || 1;

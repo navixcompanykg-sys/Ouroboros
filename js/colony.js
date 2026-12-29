@@ -9644,7 +9644,7 @@ const Habitat = (() => {
   function average(gal) {
     if (avgCache && avgCache.seed === gal.seed) return avgCache.v;
     const key = 'ouro.v3.habAvg2.' + gal.seed + '.' + RACE_DEFAULT;
-    try { const c = JSON.parse(localStorage.getItem(key)); if (c && c.v > 0) { avgCache = { seed: gal.seed, v: c.v }; return c.v; } } catch (_) { /* нет */ }
+    { const c = Core.store.json(key, null); if (c && c.v > 0) { avgCache = { seed: gal.seed, v: c.v }; return c.v; } }
     let sum = 0, n = 0;
     for (const s of gal.stars) for (const p of generateSystem(s).planets) {
       if (!solid(p)) continue;
@@ -9652,7 +9652,7 @@ const Habitat = (() => {
     }
     const v = n ? sum / n : 1;
     avgCache = { seed: gal.seed, v };
-    try { localStorage.setItem(key, JSON.stringify({ v })); } catch (_) { /* приватный режим */ }
+    Core.store.setJson(key, { v });
     return v;
   }
   function classOf(k) {

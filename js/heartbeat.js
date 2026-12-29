@@ -80,7 +80,7 @@
     if (hullChanged) dispatchEvent(new Event('ouro:hull'));
     // Авторейсы всего флота (js/routes.js): события по порядку времени, колонии доводятся до
     // минуты прилёта — раньше, чем ниже их догонят до «сейчас».
-    if (typeof Routes !== 'undefined') { Routes.tickWorld(tbl, now); Routes.guard(); }
+    if (typeof Routes !== 'undefined') { Routes.tickWorld(tbl, now); routeGuard(); }
     const ship = World.active();
     // Корабль в рейсе живёт по своим фазам — его ведёт Routes, здесь не трогаем.
     if (ship.route) { World.save(); for (const { star, planet, col } of World.colonyList()) { const s = surfaceOf(star, planet); if (s) Colony.advance(col, s, now); } World.save(); return; }
@@ -119,4 +119,38 @@
     beat();
   });
   setInterval(beat, 5000);
+  // ЗАСЛОН АВТОРЕЙСА — интерфейс (перенесён из routes.js: логика игры экрана не трогает)
+  // ---------- заслон на экранах системы и галактики ----------
+  // Корабль в рейсе ведёт колония — вручную его не водят (ни щелчком по карте, ни скачком).
+  // Пока активен такой корабль, экран показывает, где он, и предлагает колонию, снятие с рейса
+  // или другой корабль флота. Рейс кончился — страница перезагружается и корабль снова в руках.
+  const shipLabel = s => (s.design || 'корабль') + ' #' + s.id;
+  function routeGuard() {
+    const ship = World.active();
+    let el = document.getElementById('route-guard');
+    if (!ship.route) { if (el) location.reload(); return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'route-guard';
+      el.style.cssText = 'position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;'
+        + 'background:rgba(4,6,12,.62);font:14px system-ui,sans-serif;color:#dfe6f2';
+      document.body.appendChild(el);
+      el.addEventListener('click', e => {
+        const b = e.target.closest('button'); if (!b) return;
+        const s = World.active();
+        if (b.dataset.g === 'colony') location.href = World.planetUrl(s.route ? s.route.home.star : s.star, s.route ? s.route.home.planet : s.planet);
+        if (b.dataset.g === 'stop') { Routes.stop(s, Date.now()); World.save(); routeGuard(); }
+        if (b.dataset.g === 'pick') { const o = World.fleet().find(x => x.id === +b.dataset.id); if (o) { World.setActive(o.id); location.href = Notify.shipUrl(o); } }
+      });
+    }
+    const others = World.fleet().filter(x => x.id !== ship.id && !x.route);
+    const btn = 'style="margin:4px;padding:8px 14px;border-radius:8px;border:1px solid #3a4a66;background:#16203a;color:#dfe6f2;cursor:pointer"';
+    el.innerHTML = '<div style="max-width:440px;padding:18px 20px;border-radius:12px;background:#0d1424;border:1px solid #2a3858">'
+      + '<div style="font-weight:600;margin-bottom:6px">' + shipLabel(ship) + ' в авторейсе</div>'
+      + '<div style="opacity:.85;margin-bottom:12px">' + Routes.status(ship, Date.now()) + '. Корабль ведёт колония — вручную им сейчас не управлять.</div>'
+      + '<button data-g="colony" ' + btn + '>К колонии</button>'
+      + (ship.route.stop ? '' : '<button data-g="stop" ' + btn + '>Снять с рейса</button>')
+      + others.map(o => '<button data-g="pick" data-id="' + o.id + '" ' + btn + '>Взять ' + shipLabel(o) + '</button>').join('')
+      + '</div>';
+  }
 })();

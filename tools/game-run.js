@@ -1,5 +1,5 @@
 // ПРОГОН РЕАЛЬНОГО МИРА ИГРЫ С УСКОРЕНИЕМ (слово пользователя 2026-12-29: «прогоны делай на реальном мире с ускорением по 3 дня для теста»).
-// node tools/game-run.js [сохранение игры] [--days=3] [--out=файл.json]
+// node tools/game-run.js [сохранение игры] [--days=3] [--out=файл.json] [--rand=зерно]
 // Берёт сохранение игры (по умолчанию data/save-auto.json), грузит те же скрипты, что страница, и крутит тот же Npc.beat, что пульс игры
 // (js/heartbeat.js warmUp), такт за тактом; часы Date.now — игровые. Своих расчётов нет — только счёт: жители и здания колоний NPC, доля
 // времени кораблей в полёте / на съёме / в ожидании, рейсы с грузом и пустые. Сохранение игры НЕ трогает; --out — снимок мира после прогона.
@@ -13,13 +13,18 @@ const store = Object.assign({}, S.keys);
 let NOW = S.at;
 class GDate extends Date { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } }
 const notes = [];
-const ctx = { Math, console, Date: GDate, JSON, Object, Array, Number, String, Set, Map, isFinite, isNaN, parseInt, parseFloat, Infinity, NaN, URLSearchParams, structuredClone,
+// --rand=N — СЛУЧАЙНОСТЬ ОТ ЗЕРНА (План «Ядро игры», шаг 0): Math.random прогона — генератор mulberry32 с зерном N, остальное Math — настоящее.
+// Тогда прогон повторяем до байта: два прогона одного кода на одном сохранении дают один снимок (--out), а перенос кода в ядро проверяется
+// совпадением снимков «до» и «после». Сама игра (страница) случайность не меняет.
+const RAND = opt('rand'), GMath = RAND == null ? Math : Object.create(Math);
+if (RAND != null) { let a = (+RAND >>> 0) || 1; GMath.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const ctx = { Math: GMath, console, Date: GDate, JSON, Object, Array, Number, String, Set, Map, isFinite, isNaN, parseInt, parseFloat, Infinity, NaN, URLSearchParams, structuredClone,
   location: { search: '' }, performance: { now: () => 0 },
   localStorage: { getItem: k => store[k] ?? null, setItem(k, v) { store[k] = v; }, removeItem(k) { delete store[k]; } },
   COL_LOG_HOOK: (col, text) => notes.push({ col, text }) };
 ctx.globalThis = ctx; ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js', 'js/ships.js', 'js/components.js', 'js/parts-preset.js',
+for (const f of ['js/core.js', 'js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js', 'js/ships.js', 'js/components.js', 'js/parts-preset.js',
   'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
 const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/parts.json'), 'utf8')));

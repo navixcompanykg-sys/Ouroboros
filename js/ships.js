@@ -631,47 +631,15 @@ const ECO_FUEL_SHARE = 0.1;
 // ЦЕНА СКОРОСТИ — ползунок 1…10 под кнопками «Быстро»/«Экономно» (решение пользователя: «игрок может
 // задать своё значение от 1 до 10, насколько он готов заплатить за скорость полёта»). Значение N —
 // сколько десятых топлива быстрого полёта готов потратить «Экономно»: 1 — десятая часть (по
-// умолчанию), 10 — как «Быстро». Одно значение на всю игру, хранится в localStorage.
+// умолчанию), 10 — как «Быстро». Одно значение на всю игру, хранится в хранилище игры (Core.store).
 const ECO_PAY_KEY = 'ouro.v3.ecoPay';
 function ecoPay() {
-  try { const v = Math.round(+localStorage.getItem(ECO_PAY_KEY)); return v >= 1 && v <= 10 ? v : 1; } catch (_) { return 1; }
+  const v = Math.round(+Core.store.get(ECO_PAY_KEY)); return v >= 1 && v <= 10 ? v : 1;
 }
 function setEcoPay(v) {
-  try { localStorage.setItem(ECO_PAY_KEY, String(Math.max(1, Math.min(10, Math.round(v))))); } catch (_) { /* приватный режим */ }
+  Core.store.set(ECO_PAY_KEY, String(Math.max(1, Math.min(10, Math.round(v)))));
 }
 const ecoShare = () => ecoPay() * ECO_FUEL_SHARE;
-// Ползунок в карточку полёта (экраны системы и галактики): onChange — перерисовать оценки.
-// ВСЁ В ПРОЦЕНТАХ ОСТАТКА БАКА (решение пользователя: «ползунок показывает, сколько процентов бака
-// из остатка расходует выбранный режим полёта; под кнопками „Экономно“ и „Быстро“ тоже»). Строка
-// под кнопками — по одной ячейке под каждой (порядок как у кнопок: экономно, быстро); у ползунка —
-// сколько остатка уйдёт на «Экономно» при выбранной цене. Числа ставит экран (updateEcoPay).
-function mountEcoPay(el, onChange) {
-  if (!el || el.dataset.ready) return;
-  el.dataset.ready = '1';
-  el.className = 'paybar';
-  el.innerHTML = '<div class="paycost"><span data-k="eco"></span><span data-k="fast"></span></div>' +
-    '<label><span>Цена скорости</span><input type="range" min="1" max="10" step="1"><b></b></label><i></i>';
-  const inp = el.querySelector('input');
-  inp.value = ecoPay();
-  inp.addEventListener('input', () => { setEcoPay(+inp.value); if (onChange) onChange(); });
-}
-// cost = {eco, fast, have} — доли ПОЛНОГО бака (eco/fast — на перелёт, have — сколько в баке);
-// Infinity/не число — двигатели кормит реактор. Пишет проценты от ОСТАТКА.
-function updateEcoPay(el, cost) {
-  if (!el || !el.dataset.ready) return;
-  const pct = x => {
-    if (!isFinite(x) || !(cost.have > 0) || !isFinite(cost.have)) return x === 0 || !isFinite(cost.have) ? 'топливо не тратится' : '—';
-    const p = x / cost.have * 100;
-    return (p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.round(p)).toString().replace('.', ',') + '% остатка' + (p > 100 ? ' — не хватит' : '');
-  };
-  el.querySelector('[data-k="eco"]').textContent = pct(cost.eco);
-  el.querySelector('[data-k="fast"]').textContent = pct(cost.fast);
-  const v = ecoPay();
-  el.querySelector('input').value = v;
-  el.querySelector('b').textContent = v + ' / 10';
-  el.querySelector('i').textContent = '«Экономно»: ' + pct(cost.eco) + ' · ' +
-    (v === 1 ? 'десятая часть топлива «Быстро», ' + (cost.warp ? 'пищи — больше всего' : 'дольше всего') : v === 10 ? 'как «Быстро»' : v + '/10 топлива «Быстро»');
-}
 // Мощность экономного скачка: самая высокая (то есть самая быстрая), при которой топлива уходит не
 // больше ECO_FUEL_SHARE от полной мощности. Топливо скачка ∝ fuelK(p) — время тяги растёт как 1/p,
 // тяга падает как p, и это сокращается. Если 1/10 недостижима (нет реактора — каждая секунда
@@ -1301,7 +1269,7 @@ const PRESET_UPDATES = [
 const SHIPS_KEY = 'ouro.v3.ships';
 function loadDesigns() {
   try {
-    const s = JSON.parse(localStorage.getItem(SHIPS_KEY));
+    const s = JSON.parse(Core.store.get(SHIPS_KEY));
     if (Array.isArray(s) && s.length) {
       for (const d of s) for (const deck of d.decks || []) {
         if (Array.isArray(deck[2])) deck[2] = deck[2].map(migrateModule).filter(Boolean);
@@ -1313,7 +1281,7 @@ function loadDesigns() {
       // Так же — корабли под цели (ROLE_DESIGNS): их заказывает колония, без них автоматике нечего строить.
       // Готовые сборки по назначению (2026-12-13) дописываются ОДИН РАЗ: удалённую игроком не возвращаем (список
       // предложенных — ouro.v3.ships.seeded). Имя занято своим кораблём игрока — не трогаем его.
-      let seeded = []; try { seeded = JSON.parse(localStorage.getItem(SHIPS_KEY + '.seeded')) || []; } catch (_) { /* нет */ }
+      const seeded = Core.store.json(SHIPS_KEY + '.seeded', []);
       let added = 0;
       for (const nm of PRESET_DESIGNS()) if (!seeded.includes(nm)) {
         if (!s.some(d => d.name === nm)) { s.push(JSON.parse(JSON.stringify(SHIP_LIBRARY.find(d => d.name === nm)))); added++; }
@@ -1321,7 +1289,7 @@ function loadDesigns() {
       }
       // дописанное — сразу в сохранённый список (2026-12-28): прежде помечалось «предложено», но список не записывался, пока игрок что-нибудь не изменит
       // в конструкторе, — со следующей загрузкой дописанные сборки пропадали насовсем (пометка не давала дописать их снова)
-      try { if (added) localStorage.setItem(SHIPS_KEY, JSON.stringify(s)); localStorage.setItem(SHIPS_KEY + '.seeded', JSON.stringify(seeded)); } catch (_) { /* приватный режим */ }
+      { if (added) Core.store.setJson(SHIPS_KEY, s); Core.store.setJson(SHIPS_KEY + '.seeded', seeded); }
       // ОБНОВЛЁННЫЕ ЗАВОДСКИЕ СБОРКИ: копия игрока, совпадающая с ПРЕЖНЕЙ заводской раскладкой до модуля (игрок её не правил), заменяется
       // новой; изменённую игроком — не трогаем (его ввод — источник истины).
       for (const d of s) { const up = PRESET_UPDATES.find(u => u.name === d.name), L = up && SHIP_LIBRARY.find(x => x.name === d.name);
@@ -1343,7 +1311,7 @@ function loadDesigns() {
   } catch (_) { /* нет или испорчено */ }
   return JSON.parse(JSON.stringify(SHIP_LIBRARY));
 }
-function saveDesigns(list) { try { localStorage.setItem(SHIPS_KEY, JSON.stringify(list)); } catch (_) { /* приватный режим */ } }
+function saveDesigns(list) { Core.store.setJson(SHIPS_KEY, list); }
 // Стартовый корабль игрока — самый быстрый из стартового флота v2 (4 малых дизайна), пока игрок
 // не выбрал другой в конструкторе.
 const START_DESIGN = 'Баржа Стартовая';   // до 2026-12-07 — «Фрегат Стартовый» (остался в библиотеке)
@@ -1376,7 +1344,7 @@ const sysOnlyShip = ship => ['sys', 'sysB'].includes((findDesign(ship.design) ||
 // сохранил правку); вызывающие findDesign дизайн только читают.
 let designCache = { raw: undefined, list: null };
 function findDesign(name) {
-  let raw = null; try { raw = localStorage.getItem(SHIPS_KEY); } catch (_) { /* нет хранилища */ }
+  const raw = Core.store.get(SHIPS_KEY);
   if (designCache.raw !== raw || !designCache.list) designCache = { raw, list: loadDesigns() };
   const L = designCache.list;
   return L.find(d => d.name === name) || L.find(d => d.name === START_DESIGN) || L[0];

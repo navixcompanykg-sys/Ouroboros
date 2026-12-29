@@ -3440,7 +3440,7 @@ const Npc = (() => {
   const who = t => t.colony ? 'колония NPC' : 'торговец #' + (t.id - TRADER_ID);
   function wreckGone(s, why) {
     Object.assign(s, { scrapped: true, cargo: {}, deadWhy: (s.deadWhy || 'погиб') + ' · ' + why });
-    if (s.owner == null && typeof Notify !== 'undefined' && World.fleetList && World.fleetList().includes(s)) Notify.shipAlert(s, 'wreck', 'Останки ' + (s.design || '') + ' #' + s.id + ': ' + why, 'bad');
+    if (s.owner == null && World.fleetList && World.fleetList().includes(s)) Core.emit('shipAlert', { ship: s, id: 'wreck', kind: 'bad', text: 'Останки ' + (s.design || '') + ' #' + s.id + ': ' + why });
   }
   function salvageInSpace(tbl, t, tg, now) {
     const r = t.rescue, s = tg.ship, got = Ship.pickUp(r, wreckComps(s)), goods = {};
