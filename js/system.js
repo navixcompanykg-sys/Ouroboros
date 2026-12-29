@@ -37,7 +37,7 @@
   const turning = e => !!e && (e.ctrlKey || e.button === 2 || (e.buttons & 2) !== 0);
   function drag3(dx, dy, e) {
     if (turning(e) || combatOn()) {
-      view3.off -= dx * 0.006; view3.pitch = Math.max(VIEW3.min, Math.min(VIEW3.max, view3.pitch + dy * 0.005)); saveView3();
+      view3.off -= dx * 0.006; view3.pitch = Math.max(VIEW3.min, Math.min(VIEW3.max, view3.pitch + dy * 0.005)); view3.hold = true; saveView3();
     } else {                                          // обзор: мир едет за курсором
       const y = view3.base + view3.off, k = dy / Math.max(0.25, Math.sin(view3.pitch));
       cam.x += (Math.sin(y) * dx + Math.cos(y) * k) / cam.zoom; cam.y += (-Math.cos(y) * dx + Math.sin(y) * k) / cam.zoom; cam.clampPan();
@@ -78,11 +78,11 @@
     // Плавно (слово пользователя 2026-12-23: «слишком сильный заворот, сделай плавнее»): скорость набирается и гаснет, а не включается рывком.
     const ks = 1 - Math.exp(-CAM_KEY.soft * dt), ease = (v, to) => { const n = v + (to - v) * ks; return !to && Math.abs(n) < 0.004 ? 0 : n; };
     view3.vr = ease(view3.vr || 0, kr * CAM_KEY.turn); view3.vp = ease(view3.vp || 0, kp * CAM_KEY.tilt);
-    if (view3.vr) view3.off += view3.vr * dt;
+    if (view3.vr) { view3.off += view3.vr * dt; view3.hold = true; }
     if (view3.vp) view3.pitch = Math.max(VIEW3.min, Math.min(VIEW3.max, view3.pitch + view3.vp * dt));
     // Подъём над планетой на стоянке — плавно, чтобы приход на орбиту и уход с неё были без скачка.
     const D = shipDesign(World.active()), pk = ship.planet && ['orbit', 'landing', 'landed', 'takeoff'].includes(ship.state) && !ship.planet.sector;
-    const need = pk ? Math.max(0, parkH(ship.planet, ship.planet.orbitR, lenAt(D, ME_PX, cam.zoom)) - Scene3D.shipHeight(D)) : 0;
+    const need = pk ? Math.max(0, parkH(ship.planet, ship.planet.orbitR, S3.shipLen(D)) - Scene3D.shipHeight(D)) : 0;
     view3.lift = view3.lift == null ? need : view3.lift + (need - view3.lift) * (1 - Math.exp(-3 * dt));
     // За кораблём камера держится жёстко (на скорости света отставание — тысячи единиц); при возврате к нему сдвиг гаснет плавно.
     // НОВЫЙ РЕЙС — СНОВА ПО КУРСУ (слово пользователя 2026-12-23: «камера смотрит не по курсу»): поворот игрока, сделанный раньше, переходит в курс камеры
@@ -91,7 +91,7 @@
     if (cam.follow) {
       if (!view3.was) { view3.dx = cam.x - ship.x; view3.dy = cam.y - ship.y; }
       const k = Math.exp(-5 * dt); view3.dx *= k; view3.dy *= k; cam.x = ship.x + view3.dx; cam.y = ship.y + view3.dy;
-      const go = course3(), d = go == null ? 0 : Math.atan2(Math.sin(go - view3.base), Math.cos(go - view3.base));
+      const go = view3.hold ? ship.heading : course3(), d = go == null ? 0 : Math.atan2(Math.sin(go - view3.base), Math.cos(go - view3.base));
       // В бою камера идёт за тягой мягче: W и D вместе или порознь меняют направление тяги сразу на 45…90°, и прежний доворот был рывком.
       const war = ship.state === 'manual', want = war ? Math.max(-CAM_WAR.turn, Math.min(CAM_WAR.turn, d * CAM_WAR.gain)) : 0;
       view3.wr = war ? (view3.wr || 0) + (want - (view3.wr || 0)) * (1 - Math.exp(-CAM_KEY.soft * dt)) : 0;
@@ -99,8 +99,12 @@
     }
     view3.was = cam.follow;
   }
-  // ПРОБЕЛ — КАМЕРА ЗА НОС: снять поворот игрока, слежение за кораблём включить
-  function camBack() { view3.off = 0; if (!cam.follow) setFollow(true); }
+  // ПРОБЕЛ — ОБЫЧНЫЙ ВИД (слово пользователя 2026-12-30: «пробел должен возвращать к нормальному масштабу и привязке камеры как в режиме боя, так и в режиме
+  // полёта; так же, как в режиме боя, ручной поворот камеры фиксирует её относительно корабля до нажатия пробела»): поворот и наклон игрока снять, камера —
+  // за нос корабля со слежением, масштаб — обычный: в бою боевой (combatView), в полёте — вид «Корабль» (homeView3). Ручной поворот (view3.hold) до Пробела
+  // держит камеру относительно носа корабля и на орбите, и на стоянке (без него там камера стоит, курса нет — course3).
+  function camBack() { view3.hold = false; view3.off = 0; if (!cam.follow) setFollow(true);
+    if (v3) { view3.pitch = VIEW3.pitch; if (combatOn()) combatView(); else cam.zoomGoal = zoom3(); saveView3(); } }
   const placeCam3 = () => S3.setView(cam.x, cam.y, shipH(), view3.base + view3.off, view3.pitch, cam.zoom);
   const shipH = () => shipPose().h;
   // Севший на планету, луну, астероид или пристыкованный к станции корабль на карте не рисуется (слово пользователя 2026-12-22). В секторе поля — виден.
@@ -108,7 +112,21 @@
   // СТОЯНКА У ТЕЛА: высота, с которой корабль длиной len (как он виден на экране) стоит НАД диском планеты, а не поперёк него
   // (вид по умолчанию: наклон VIEW3.pitch), d — расстояние от центра тела.
   const parkH = (p, d, len) => ((p.station ? stationR3(p) : p.r) + len / 2 + 1 + Math.sin(VIEW3.pitch) * d) / Math.cos(VIEW3.pitch);
-  const lenAt = (design, minPx, k) => Math.max(S3.shipLen(design), minPx / k);
+  // ВИД КОРАБЛЯ ПО МАСШТАБУ (слово пользователя 2026-12-30: «нужно приводить размеры к одному значению, не меняющемуся от масштаба карты, просто при высоком
+  // отдалении камеры обозначение корабля становится условным (символ и ещё мельче точка с подписью); это касается и чужих кораблей»): корпус — всегда в
+  // настоящий размер (прежде корабль мельче ME_PX / SHIP_MIN_PX раздувался до них — размер на карте зависел от масштаба); корпус на экране короче
+  // SHIP_HULL_PX — условный символ (стрелка по курсу), короче SHIP_DOT_PX — точка с подписью. Свой корабль, корабли NPC, других игроков, боя, остовы — одно правило.
+  const SHIP_HULL_PX = 14, SHIP_DOT_PX = 4;
+  const shipPx = (d, x, y, h) => d ? (v3 ? S3.shipLen(d) : Scene3D.hullLen(d)) * kAt(x, y, h) : 0;   // длина корпуса на экране, px
+  const shipLod = px => px >= SHIP_HULL_PX ? 'hull' : px >= SHIP_DOT_PX ? 'sym' : 'dot';
+  function shipSign(sx, sy, ang, lod, color, label) {
+    ctx.save();
+    if (lod === 'sym') { ctx.translate(sx, sy); ctx.rotate(ang); ctx.fillStyle = color; ctx.strokeStyle = 'rgba(0,0,0,0.65)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(7, 0); ctx.lineTo(-5, -4.5); ctx.lineTo(-2.5, 0); ctx.lineTo(-5, 4.5); ctx.closePath(); ctx.fill(); ctx.stroke(); }
+    else { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(sx, sy, 2.3, 0, Math.PI * 2); ctx.fill();
+      if (label) { ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = 'rgba(220,230,255,0.85)'; ctx.fillText(label, sx + 5, sy); } }
+    ctx.restore();
+  }
   // Где рисовать корабль у тела p: стоянка — на своём слое; посадка — спуск на верх планеты, стыковка — к станции (слой тел).
   function poseAt(x, y, h, p, k) {
     if (!p || !(k > 0)) return { x, y, h };
@@ -714,7 +732,7 @@
   function prioToggle(T) { if (!T || T.key === 'pt') { prioList = []; pick = null; return; } const i = prioList.findIndex(x => x.key === T.key);
     if (i >= 0) prioList.splice(i, 1); else prioList.push(T); pick = prioList[0] || null; }
   // корабль ядра боя по цели игры: корабль комнаты (rm) — по номеру ядра, корабль NPC в стычке (sh) — по номеру NPC
-  const simIdOf = T => !fight || !T ? null : T.key.slice(0, 2) === 'rm' ? +T.key.slice(2) : T.key.slice(0, 2) === 'sh' ? ((fightShip(+T.key.slice(2)) || {}).id ?? null) : null;
+  const simIdOf = T => !fight || !T ? null : T.live ? ((plShip(T.live) || {}).id ?? null) : T.key.slice(0, 2) === 'rm' ? +T.key.slice(2) : T.key.slice(0, 2) === 'sh' ? ((fightShip(+T.key.slice(2)) || {}).id ?? null) : null;
   const inSector = (g, x, y) => g.full || Math.abs((d => Math.atan2(Math.sin(d), Math.cos(d)))(Math.atan2(y - ship.y, x - ship.x) - (ship.heading || 0) - g.dir)) <= g.half;
   // opts.only(g) — какими орудиями (автоогонь — одним), opts.quiet — без сообщения.
   // Скорость цели — для упреждения (leadPoint, data.js): корабль NPC — по его пути (npcTrack), камень поля — по обращению пояса, планета и
@@ -732,7 +750,7 @@
   function fireAt(T, opts = {}) {
     const W = World.active(), P = gunPrefs(), guns = shipGuns().filter(g => !P.off[g.id] && (!opts.only || opts.only(g)) && (!T.rk || g.key === 'gun_kinetic'));
     if (!shipGuns().length) { say('Орудий нет — на корабле нет оружия (конструктор: кинетическое, энергетическое, ракеты)'); return; }
-    if (T.key && ['sh', 'rm'].includes(T.key.slice(0, 2)) && typeof BattleSim !== 'undefined') return fightFire(T, guns, opts);   // корабль NPC — настоящий бой (стычка)
+    if (T.key && ['sh', 'rm', 'pl'].includes(T.key.slice(0, 2)) && typeof BattleSim !== 'undefined') return fightFire(T, guns, opts);   // pl — корабль другого игрока (бой у сервера)   // корабль NPC — настоящий бой (стычка)
     if (T.rk && !shipGuns().some(g => g.key === 'gun_kinetic')) { if (!opts.quiet) say('Астероид разбивает только кинетическое орудие — его на корабле нет'); return 0; }
     const p0 = T.at(); if (!p0) return;
     const aim = { x: p0.x, y: p0.y, at: T.at, h: targetH(T) }, Tk = shipTank(W), C = W.cargo = W.cargo || {};
@@ -823,10 +841,10 @@
   function fightFire(T, guns, opts) {
     const id = +T.key.slice(2); let S;
     if (window.OURO_NET && !(fight && fight.room)) {   // сетевая игра: огонь — серверу; нет боя или меня в нём нет — запрос боя с этой целью
-      const ids = guns.map(g => g.id), S0 = fightShip(id);
-      if (fight && fight.me && S0) { if (!BattleSim.alive(S0)) { if (!opts.quiet) say('Цель уже уничтожена'); return 0; }
+      const ids = guns.map(g => g.id), S0 = T.live ? plShip(T.live) : fightShip(id);
+      if (fight && fight.me && S0 && (!T.live || S0.side !== fight.me.side)) { if (!BattleSim.alive(S0)) { if (!opts.quiet) say('Цель уже уничтожена'); return 0; }
         fight.me.target = S0.id; Online.send({ t: 'bfire', star: sys.gstar.id, fire: { target: S0.id, ids } }); }
-      else if (!netStart(id, { npc: id, ids })) return 0;
+      else if (T.live ? !netPvp(T.live, { ids }) : !netStart(id, { npc: id, ids })) return 0;
       takeHit(); World.save();
       if (!opts.quiet) say('Огонь по «' + T.name + '»: орудия ' + guns.length + ' — стреляют, как только цель в секторе и на дальности');
       return guns.length; }
@@ -909,8 +927,19 @@
     liveStep(0, true);   // свежее движение — серверу раньше запроса
     Online.send({ t: 'bstart', star: sys.gstar.id, list, fire });
     if (World.setHostile) World.setHostile(hostKey(v));
-    if (!fight) fight = netFight();
+    if (!fight) fight = netFight(); fight.asked = true;
     hzFeed('Бой: «' + (v.ship.design || 'корабль') + ' #' + v.ship.id + '»' + (list.length > 1 ? ' и ещё ' + (list.length - 1) + ' корабля того же хозяина' : '') + ' — отвечают огнём', true);
+    return fight;
+  }
+  // ИГРОК ПРОТИВ ИГРОКА (ТЗ §11.7): цель — корабль другого игрока на связи в этой системе (live {me, id}); сервер ставит меня на сторону против него
+  const plShip = L => fight && fight.net ? fight.B.ships.find(x => x && x.ext && x.owner === L.me && x.sid === L.id) || null : null;
+  const liveNow = (me, id) => (window.Online && Online.liveShips ? Online.liveShips(sys.gstar.id, simT) : []).find(r => r.m.me === me && r.m.id === id) || null;
+  function netPvp(L, fire) {
+    if (!Online.live) { say('Нет связи с сервером — бой недоступен'); return null; }
+    liveStep(0, true);
+    Online.send({ t: 'bstart', star: sys.gstar.id, pvp: L, fire });
+    if (!fight) fight = netFight(); fight.asked = true;
+    const r = liveNow(L.me, L.id); hzFeed('Нападение на игрока «' + ((r && r.m.name) || L.me) + '» — бой', true);
     return fight;
   }
   function netBattle(m) {
@@ -926,14 +955,15 @@
     for (const r of m.rows) { const x = B.ships[r[0] - 1]; if (!x) continue;
       Object.assign(x, { x: r[1], y: r[2], vx: r[3], vy: r[4], heading: r[5], h: r[6], dodge: r[7], dead: !!(r[8] & 1), fled: !!(r[8] & 2), docked: !!(r[8] & 4) });
       r[9].forEach((v, i) => { const d = x.decks[i]; if (d) { d.dead = v < 0; d.dmg = v < 0 ? d.dur : v; } });
-      r[10].forEach((v, i) => { const h = x.shields[i]; if (h) { h.dead = v < 0; h.charge = Math.max(0, v); } }); }
+      r[10].forEach((v, i) => { const h = x.shields[i]; if (h) { h.dead = v < 0; h.charge = Math.max(0, v); } });
+      if (r[11] != null) x.side = r[11]; }
     for (const e of m.ext || []) { const x = B.ships[e.id - 1]; if (!x) continue; Object.assign(x, { ammo: e.ammo || {}, hitT: e.hitT, shotT: e.shotT, target: e.target, fledWhy: e.why });
       for (const g of e.guns) { const G = x.guns.find(y => y.id === g[0]); if (G) Object.assign(G, { ready: g[1], q: g[2], beam: g[3] ? {} : null, aim: g[4], dead: !!g[5] }); } }
     B.shots = m.shots.map(q => ({ kind: q[0], tier: q[1], x: q[2], y: q[3], h: q[4], vx: q[5], vy: q[6], vh: q[7], x0: q[8], y0: q[9] }));
     B.fx = B.fx.filter(f => m.bt - f.t < 2).concat(m.fx || []); B.debris = (m.debris || []).map(d => ({ x: d[0], y: d[1], h: d[2] })); B.t = m.bt;
     F.byNpc = new Map(); for (const x of B.ships) if (x && x.key && x.key[0] === 'n') F.byNpc.set(+x.key.slice(1), x);
     const a = World.active(), mine = a && B.ships.find(x => x && x.ext && x.owner === Online.net.me && x.sid === a.id);
-    if (mine && F.meId == null && !mine.dead && !mine.fled) F.meId = mine.id;
+    if (mine && F.meId == null && !mine.dead && !mine.fled) { F.meId = mine.id; if (!F.asked) hzFeed('На вас напали — бой', true); }
     F.me = mine && F.meId === mine.id && !mine.dead && !mine.fled ? mine : null;
     F.acc = 0; F.fresh = true;
     netStep(0);   // гибель и выход — сразу, даже если это последнее сообщение боя
@@ -984,8 +1014,10 @@
       if (w.sh.towedBy) { const back = (Scene3D.hullLen(d) + Scene3D.hullLen(shipDesign(World.active()))) * 0.8; w.sh.sx = ship.x - Math.cos(ship.heading) * back; w.sh.sy = ship.y - Math.sin(ship.heading) * back; w.sh.sh = ship.heading; }   // на тросе — за кормой
       const hh = v3 ? Scene3D.shipHeight(d) : 0, p = toScreen(w.sh.sx, w.sh.sy, hh); if (p.behind || p.x < -30 || p.y < -30 || p.x > cam.W + 30 || p.y > cam.H + 30) continue;
       wreckDrawn.push({ x: p.x, y: p.y, w });
-      if (v3) { npcMesh.push({ id: 'w' + w.sh.id, design: d, style, x: w.sh.sx, y: w.sh.sy, h: hh, heading: w.sh.sh || 0 }); continue; }
-      const L = Math.max(7, Scene3D.hullLen(d) * kAt(w.sh.sx, w.sh.sy, 0));
+      const wl = shipLod(shipPx(d, w.sh.sx, w.sh.sy, hh));
+      if (wl !== 'hull') { shipSign(p.x, p.y, scrAng(w.sh.sx, w.sh.sy, w.sh.sh || 0, hh), wl, '#8a909c', wl === 'dot' ? 'остов' : null); continue; }
+      if (v3) { npcMesh.push({ id: 'w' + w.sh.id, design: d, style, minPx: 0, x: w.sh.sx, y: w.sh.sy, h: hh, heading: w.sh.sh || 0 }); continue; }
+      const L = Scene3D.hullLen(d) * kAt(w.sh.sx, w.sh.sy, 0);
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(w.sh.sh || 0); drawShipBody(ctx, d, L, style); ctx.restore(); }
   }
   const wreckAt = (sx, sy) => { let best = null; for (const n of wreckDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < 12 && (!best || d < best.d)) best = { d, w: n.w }; } return best; };
@@ -1004,9 +1036,10 @@
       BattleDraw.shots(ctx, B, toScreen, lag); BattleDraw.fx(ctx, B, toScreen, kAt);
       for (const x of B.ships) { if (!BattleSim.alive(x)) continue; const hh = BattleDraw.hOf(x), p = toScreen(x.x, x.y, hh); if (p.behind) continue;
         // корпус корабля комнаты — как корабль NPC на карте (3D — сеткой по палубам, 2D — силуэтом палуб), в цвете стороны; корабль игрока рисует игра
-        if (fight.room && !x.craft && !x.ext && x.D) { const st = BattleDraw.SIDE[x.side];
-          if (v3) npcMesh.push({ id: 'rm' + x.id, design: x.D, style: st, x: x.x, y: x.y, h: hh, heading: x.heading });
-          else { const Lb = Math.max(9, Scene3D.hullLen(x.D) * kAt(x.x, x.y, hh)); ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(x.heading); drawShipBody(ctx, x.D, Lb, st); ctx.restore(); }
+        if (fight.room && !x.craft && !x.ext && x.D) { const st = BattleDraw.SIDE[x.side], rl = shipLod(shipPx(x.D, x.x, x.y, hh));
+          if (rl !== 'hull') shipSign(p.x, p.y, scrAng(x.x, x.y, x.heading, hh), rl, st.stroke, rl === 'dot' ? x.design : null);
+          else if (v3) npcMesh.push({ id: 'rm' + x.id, design: x.D, style: st, minPx: 0, x: x.x, y: x.y, h: hh, heading: x.heading });
+          else { const Lb = Scene3D.hullLen(x.D) * kAt(x.x, x.y, hh); ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(x.heading); drawShipBody(ctx, x.D, Lb, st); ctx.restore(); }
           roomDrawn.push({ x: p.x, y: p.y, s: x }); }
         const L = Math.max(x.craft ? 5 : 9, x.len * kAt(x.x, x.y, hh) * 0.6);
         if (x.craft) BattleDraw.craft(ctx, x, p, L); else BattleDraw.bars(ctx, x, p, L); }
@@ -1217,7 +1250,7 @@
     const now = performance.now(); if (!force && now - cpT < 100) return; cpT = now;
     if (cpEl.hidden) cpEl.hidden = false;
     const { B, me } = fight, dpr = window.devicePixelRatio || 1, W = 264;
-    const tgt = B.ships.find(x => x.id === me.target && BattleSim.alive(x)) || (fight.room ? fight.B.ships.filter(x => !x.craft && x.side !== me.side) : [...fight.byNpc.values()]).filter(x => BattleSim.alive(x)).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
+    const tgt = B.ships.find(x => x.id === me.target && BattleSim.alive(x)) || (fight.room || fight.net ? fight.B.ships.filter(x => x && !x.craft && x.side !== me.side) : [...fight.byNpc.values()]).filter(x => BattleSim.alive(x)).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
     const perRow = 13, gunRows = Math.ceil(me.guns.length / perRow) || 0, H = cpMin ? 20 : 150 + gunRows * 20;
     if (cpCv.width !== Math.round(W * dpr) || cpCv.height !== Math.round(H * dpr)) { cpCv.width = Math.round(W * dpr); cpCv.height = Math.round(H * dpr); cpCv.style.height = H + 'px'; document.body.style.setProperty('--cpanel', cpEl.getBoundingClientRect().height + 'px'); }
     const g = cpCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
@@ -1915,7 +1948,9 @@
     const P = shipPose(), hid = ship.hidden > 0 || shipVeiled() || onGround(ship.state === 'landed', ship.planet), list = npcMesh.slice(), beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
     const st = beta > 0.2 && ['flying', 'warpout', 'coast', 'adrift'].includes(ship.state) ? Math.min(1, ((beta - 0.2) / 0.78) ** 2) : 0;   // вытягивание от скорости — как на карте
     const pitch = Math.max(-1, Math.min(1, (ship.dodgeV || 0) / dodgeVmax(Math.hypot(ship.vx, ship.vy)))) * DODGE.PITCH, roll = Math.max(-1, Math.min(1, (ship.wTurn || 0) / Math.max(0.05, ship.turnW || TURN_RATE))) * DODGE.ROLL;
-    if (!hid) list.push({ id: 'me', minPx: ME_PX, scale: landScale(), design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, pitch, roll, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust, rev: !!ship.thrustRev });
+    const meD = shipDesign(World.active()), meLod = shipLod(shipPx(meD, P.x, P.y, P.h));
+    if (!hid && meLod !== 'hull') { const q = toScreen(P.x, P.y, P.h); if (!q.behind) shipSign(q.x, q.y, scrAng(P.x, P.y, ship.heading, P.h), meLod, '#9cc6ff', 'вы'); }
+    if (!hid && meLod === 'hull') list.push({ id: 'me', minPx: 0, scale: landScale(), design: meD, style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, pitch, roll, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust, rev: !!ship.thrustRev });
     S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, stations: stMesh, dust: dust3, broken: brokenKeys });
     jumpFx.forEach(drawFx); drawNear(); drawHazFx();
   }
@@ -2517,8 +2552,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   }
   function drawShip() {
     if (onGround(ship.state === 'landed', ship.planet)) return;
-    const s = toScreen(ship.x, ship.y);
-    const L = 13 * landScale();
+    const s = toScreen(ship.x, ship.y), meD = shipDesign(World.active()), px = shipPx(meD, ship.x, ship.y, 0), lod = shipLod(px);
+    if (lod !== 'hull') { shipSign(s.x, s.y, ship.heading, lod, '#9cc6ff', 'вы'); return; }
+    const L = px * landScale();
     ctx.save();
     ctx.translate(s.x, s.y);
     // ВЫТЯГИВАНИЕ ОТ СКОРОСТИ: с 20 % c корпус тянется вдоль скорости и сужается, у 0,98 c — втрое длиннее.
@@ -2795,7 +2831,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const d = shipDesign(v.ship), h = Scene3D.shipHeight(d), b = !v.at.fly && !v.at.landed && v.at.planet != null ? sysBody(sys, v.at.planet) : null;
     if (!b || b.sector) return h;
     const c = planetPos(b, simT);
-    return Math.max(h, parkH(b, Math.hypot(w.x - c.x, w.y - c.y), lenAt(d, Scene3D.SHIP_MIN_PX, kAt(w.x, w.y, h))));
+    return Math.max(h, parkH(b, Math.hypot(w.x - c.x, w.y - c.y), S3.shipLen(d)));
   }
   function drawNpcShips() {
     if (typeof Npc === 'undefined' || !Npc.shipsView || ROOM) return;   // боевая комната: только корабли боя
@@ -2812,17 +2848,19 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       if (v3) {                                       // на слое по размеру, в секторе поля — у камней
         const b = !v.at.fly && v.at.planet != null ? sysBody(sys, v.at.planet) : null;
         const q = F ? { x: F.x, y: F.y, h: BattleDraw.hOf(F) } : poseAt(w.x, w.y, npcH(v, w), v.at.landed ? b : null, v.at.landed ? 1 : 0);   // в стычке — высота из ядра
-        w = q; hh = q.h; L = Math.max(Scene3D.SHIP_MIN_PX, S3.shipLen(d) * kAt(q.x, q.y, hh)) / 1.7;
-      }
+        w = q; hh = q.h; L = S3.shipLen(d) * kAt(q.x, q.y, hh) / 1.7;
+      } else if (d) L = Scene3D.hullLen(d) * kAt(w.x, w.y, 0);
+      const lod = shipLod(shipPx(d, w.x, w.y, hh));
       const s = toScreen(w.x, w.y, hh);
       if (s.x < -20 || s.y < -20 || s.x > cam.W + 20 || s.y > cam.H + 20) continue;
       const trader = v.kind === 'trader';
       // МЕТКА ХОЗЯИНА ПОД КОРАБЛЁМ (слово пользователя 2026-12-18): цвет колонии; колония — круг, торговец — ромб; контур без
       // заливки, корабль рисуется поверх.
       const oc = Npc.shipColor ? Npc.shipColor(v) : null;
-      if (oc) markShape(s.x, s.y, L + 5, oc, trader);
+      if (oc && lod !== 'dot') markShape(s.x, s.y, (lod === 'hull' ? L : 6) + 5, oc, trader);
       const style = trader ? { fill: '#fff0b8', stroke: '#e0a92a', line: 1 } : { fill: '#ffd0c8', stroke: '#e0584a', line: 1 };
-      if (v3) { npcMesh.push({ id: v.ship.id, design: d, style, x: w.x, y: w.y, h: hh, heading: h }); npcDrawn.push({ x: s.x, y: s.y, v }); continue; }
+      if (lod !== 'hull') { shipSign(s.x, s.y, scrAng(w.x, w.y, h, hh), lod, oc || style.stroke, lod === 'dot' ? (v.ship.design || 'корабль') : null); npcDrawn.push({ x: s.x, y: s.y, v }); continue; }
+      if (v3) { npcMesh.push({ id: v.ship.id, design: d, style, minPx: 0, x: w.x, y: w.y, h: hh, heading: h }); npcDrawn.push({ x: s.x, y: s.y, v }); continue; }
       ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(h);
       if (d && typeof drawShipBody === 'function') drawShipBody(ctx, d, L, style);
       else { ctx.fillStyle = style.fill; ctx.beginPath(); ctx.moveTo(L, 0); ctx.lineTo(-L * 0.7, -L * 0.6); ctx.lineTo(-L * 0.7, L * 0.6); ctx.fill(); }
@@ -2854,9 +2892,12 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     for (const r of Online.liveShips(sys.gstar.id, simT)) { const m = r.m; if (m.st === 'landed' || m.st === 'landing') continue;
       const d = r.D || findDesign(m.design), hh = v3 ? m.h || 0 : 0, s = toScreen(r.x, r.y, hh);
       if (s.behind || s.x < -40 || s.y < -40 || s.x > cam.W + 40 || s.y > cam.H + 40) continue;
-      const L = v3 ? Math.max(Scene3D.SHIP_MIN_PX, S3.shipLen(d) * kAt(r.x, r.y, hh)) / 1.7 : Math.max(7, Scene3D.hullLen(d) * kAt(r.x, r.y, 0));
+      const L = v3 ? S3.shipLen(d) * kAt(r.x, r.y, hh) / 1.7 : Scene3D.hullLen(d) * kAt(r.x, r.y, 0), lod = shipLod(shipPx(d, r.x, r.y, hh));
+      if (lod !== 'hull') { if (lod === 'sym') markShape(s.x, s.y, 11, style.stroke, false); shipSign(s.x, s.y, scrAng(r.x, r.y, m.hd, hh), lod, style.stroke, lod === 'dot' ? m.name || 'игрок' : null);
+        if (lod === 'sym') { ctx.save(); ctx.fillStyle = '#9fe6ff'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(m.name || 'игрок', s.x, s.y - 16); ctx.restore(); }
+        liveDrawn.push({ x: s.x, y: s.y, r }); continue; }
       markShape(s.x, s.y, L + 5, style.stroke, false);
-      if (v3) npcMesh.push({ id: 'p' + m.me + ':' + m.id, design: d, style, x: r.x, y: r.y, h: hh, heading: m.hd });
+      if (v3) npcMesh.push({ id: 'p' + m.me + ':' + m.id, design: d, style, minPx: 0, x: r.x, y: r.y, h: hh, heading: m.hd });
       else { ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(m.hd); drawShipBody(ctx, d, L, style); ctx.restore(); }
       ctx.save(); ctx.fillStyle = '#9fe6ff'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(m.name || 'игрок', s.x, s.y - L - 9); ctx.restore();
       liveDrawn.push({ x: s.x, y: s.y, r }); }
@@ -3155,6 +3196,10 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     // Станция и корабль NPC стоят у планет и при мелком масштабе сливаются с ними: берут щелчок, только если к ним заметно ближе,
     // чем к центру планеты.
     if (ROOM) { const rs = roomShipAt(sx, sy); if (rs) return roomTarget(rs); }   // боевая комната: корабль боя — цель
+    { let lv = null, ld = 14; for (const n of liveDrawn) { const d = Math.hypot(n.x - sx, n.y - sy); if (d < ld) { ld = d; lv = n.r.m; } }   // корабль другого игрока — цель
+      if (lv) { const L = { me: lv.me, id: lv.id }, name = 'Игрок ' + (lv.name || '') + ' · ' + (lv.design || 'корабль'), at = () => { const r = liveNow(L.me, L.id); return r ? { x: r.x, y: r.y } : null; };
+        return { key: 'pl' + L.me + '|' + L.id, name, live: L, at, vel: () => { const r = liveNow(L.me, L.id); return r ? { x: r.m.vx, y: r.m.vy } : { x: 0, y: 0 }; },
+          open: () => { const w = at(); if (w) openPoint({ x: w.x, y: w.y }, name, 'корабль игрока'); } }; } }
     const nShip = npcShipAt(sx, sy), pHit = planetAt(sx, sy);
     const pD = pHit ? (s => Math.hypot(s.x - sx, s.y - sy))(toScreen(planetPos(pHit, simT).x, planetPos(pHit, simT).y)) : Infinity;
     // СТАНЦИЯ (своя, NPC, торговца) — цель-тело: автопилот ведёт к ней, как к планете, с поправкой на её движение по орбите.
@@ -4163,7 +4208,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   window.__dbg = () => ({ sys, ship, cam, simT, selected, belt, shots,   // shots — летящие выстрелы боевого режима
     cam3: dt => { stepView3(dt); return { base: view3.base, course: course3() }; },   // шаг камеры и её курс (проверка)
     fire: () => pick && fireAt(pick),
-    tapAt: (x, y) => { const T = tapTarget(x, y); return T && { key: T.key, name: T.name }; },   // что под курсором (отладка выбора цели)
+    tapAt: (x, y) => { const T = tapTarget(x, y); return T && { key: T.key, name: T.name }; },
+    live: () => liveDrawn.map(n => ({ x: Math.round(n.x), y: Math.round(n.y), me: n.r.m.me, id: n.r.m.id, name: n.r.m.name })),   // чужие корабли на экране
+    fireTap: (x, y) => { const T = tapTarget(x, y); return T ? fireAt(T) : null; },   // огонь по тому, что под точкой экрана   // что под курсором (отладка выбора цели)
     rockOnScreen: () => { for (const p of sys.planets) { if (p.type !== 'asteroid' || !p.sectors) continue; let out = null; const c = toWorld(cam.W / 2, cam.H / 2, lineH());
       Scene3D.rocksAround(p, c.x, c.y, simT, 6, rk => { const q = toScreen(rk.x, rk.y, rk.h); if (!out && !q.behind && q.x > 50 && q.x < cam.W - 50 && q.y > 50 && q.y < cam.H - 50 && !brokenKeys.has(rk.key)) out = { x: q.x, y: q.y, key: rk.key }; }); if (out) return out; } return null; },
     // стычка: огонь по кораблю NPC по номеру, состояние боя (проверка боя в игре)

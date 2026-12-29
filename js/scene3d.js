@@ -13,7 +13,7 @@ const Scene3D = (() => {
   // Высоты (мировые ед., ДОПУЩЕНИЕ): самая крупная планета рисуется радиусом 12, поэтому нижний корабль — на 14, над ней.
   const LAYER = { body: 0, big: 14, small: 22, maxDecks: 22 };
   const CELL = 1.0;            // сторона палубы корабля, мировые ед. (ДОПУЩЕНИЕ)
-  const SHIP_MIN_PX = 24;      // короче этого корабль на экране не бывает — иначе издалека его не найти
+  const SHIP_MIN_PX = 24;      // короче этого корабль на экране не бывает, если minPx не задан; minPx: 0 — настоящий размер (карта системы: мелкий — символ или точка, system.js shipLod)
   const TAU = Math.PI * 2;
   const NEAR = { cap: 1400, step: 20, cells: 18 };   // камни у корабля: шаг решётки, мировые ед.; клеток в каждую сторону (ДОПУЩЕНИЯ)
 
@@ -418,7 +418,7 @@ const Scene3D = (() => {
       for (const s of o.ships) {
         const key = s.id + '|' + (s.design && s.design.name) + '|' + ((s.design && s.design.decks) || []).length + s.style.fill; seen.add(key);
         let m = w.ships.get(key); if (!m) { m = makeShip(s.design, s.style); w.ships.set(key, m); w.root.add(m.outer); }
-        const k = Math.max(1, (s.minPx || SHIP_MIN_PX) / (m.len * scaleAt(s.x, s.y, s.h))) * (s.scale || 1), va = s.stretch ? s.va : 0, e = s.stretch || 0;
+        const k = Math.max(1, (s.minPx ?? SHIP_MIN_PX) / (m.len * scaleAt(s.x, s.y, s.h))) * (s.scale || 1), va = s.stretch ? s.va : 0, e = s.stretch || 0;
         m.outer.position.set(s.x, s.h, s.y); m.outer.rotation.y = -va; m.outer.scale.set(k * (1 + 2 * e), k * (1 - 0.45 * e), k * (1 - 0.45 * e)); m.inner.rotation.order = 'YZX'; m.inner.rotation.set(s.roll || 0, -(s.heading - va), s.pitch || 0);   // курс, наклон носа, крен
         m.flame.visible = !!s.thrust && !s.rev; m.flameRev.visible = !!s.thrust && !!s.rev;
         if (s.thrust) (s.rev ? m.flameRev : m.flame).scale.set(0.9 + Math.random() * 0.7, 1, 1);
