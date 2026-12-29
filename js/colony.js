@@ -9492,6 +9492,7 @@ const Ship = (() => {
   // (r.dmg: палуба → урон), погибшие палубы (r.dead — все погибшие к этому мигу), заряд щитов (r.shields), боезапас (r.ammo — остаток в трюме).
   // Состояние — целиком, а не приращение: частые вызовы в бою можно сливать. Ответ — палубы, погибшие только что.
   function battleSync(ship, r) {
+    if (ship.dead) return [];   // погибший — остов: итог боя уже лёг (сервер), поздняя команда страницы не возвращает груз в трюм остова
     if (r.dmg) { const M = ship.deckDmg = ship.deckDmg || {}; for (const k in r.dmg) M[k] = r.dmg[k]; }
     const was = ship.deckDead || [], lost = (r.dead || []).filter(k => !was.includes(k)); if (lost.length) ship.deckDead = was.concat(lost);
     if (r.shields) { ship.shieldQ = ship.shieldQ || {}; Object.assign(ship.shieldQ, r.shields); }

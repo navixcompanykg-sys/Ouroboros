@@ -602,7 +602,7 @@
   // в бою (ручной режим или стычка) масштаб — между COMBAT_VIEW.min а. е. и дальностью своего радара (12 / 16 / 20 а. е.). Числа — ДОПУЩЕНИЯ.
   const COMBAT_VIEW = { k: 1.15, min: 1 };
   let combatZ = null;
-  const combatOn = () => ship.state === 'manual' || !!fight;
+  const combatOn = () => ship.state === 'manual' || !!(fight && fight.me);
   const viewR = () => Math.min(cam.W, cam.H) / 2;   // пикселей от корабля до края экрана
   function combatRadar() { const d = shipDesign(World.active()); return radarRange(Math.max(1, ...(d ? designPlaced(d).filter(p => p.key === 'radar').map(p => p.tier) : [1]))); }
   function combatView() {
@@ -800,6 +800,7 @@
   }
   const fightShip = id => fight && !fight.room && fight.byNpc.get(id);
   function fightStart(npcId) {
+    if (window.OURO_NET) return netStart(npcId, null);   // сетевая игра — бой считает сервер
     const v = npcView.find(x => x.ship.id === npcId), P0 = v && npcPosAt(v, simT); if (!v || !P0) return null;
     const a = World.active(), d = shipDesign(a), C = a.cargo || {}, ammo = {};
     for (const k of ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3']) ammo[k] = C[k] || 0;
@@ -821,6 +822,14 @@
   }
   function fightFire(T, guns, opts) {
     const id = +T.key.slice(2); let S;
+    if (window.OURO_NET && !(fight && fight.room)) {   // сетевая игра: огонь — серверу; нет боя или меня в нём нет — запрос боя с этой целью
+      const ids = guns.map(g => g.id), S0 = fightShip(id);
+      if (fight && fight.me && S0) { if (!BattleSim.alive(S0)) { if (!opts.quiet) say('Цель уже уничтожена'); return 0; }
+        fight.me.target = S0.id; Online.send({ t: 'bfire', star: sys.gstar.id, fire: { target: S0.id, ids } }); }
+      else if (!netStart(id, { npc: id, ids })) return 0;
+      takeHit(); World.save();
+      if (!opts.quiet) say('Огонь по «' + T.name + '»: орудия ' + guns.length + ' — стреляют, как только цель в секторе и на дальности');
+      return guns.length; }
     if (fight && fight.room) S = BattleSim.ship(fight.B, id);   // боевая комната: цель — корабль ядра по номеру
     else { if (!fight && !fightStart(id)) return 0; S = fightShip(id);
       if (!S) { fightEnd('новая цель'); if (!fightStart(id)) return 0; S = fightShip(id); } }
@@ -833,6 +842,7 @@
   }
   function fightStep(dt) {
     if (!fight) return;
+    if (fight.net) return netStep(dt);
     const a = World.active(), { B, me } = fight;
     // ГИБЕЛЬ ВНЕ ОРУЖИЯ В КОМНАТЕ (слово пользователя 2026-12-28: «когда умирает игрок в бою в комнате, комната зависает», «в частности после того, как разбился
     // об астероид»): камень или поток убил корабль мира (hzHit), а в ядре боя корабль игрока жив — шаг боя выходил здесь каждый кадр, пересадка (roomCheck ждёт
@@ -871,6 +881,7 @@
   // вместимости трюма уцелевших палуб к полной (cargoCapacity). Живёт World.WRECK_MS, как прочие останки; разбирают его спасатели NPC (npc.js) и — этап 4 — игрок.
   const wreckOut = (sh, x) => Ship.wreckOut(sh, sys.gstar.id, x.x, x.y, x.heading, Date.now());   // остов и груз — ядро (colony.js Ship.wreckOut)
   function fightEnd(why) {
+    if (fight && fight.net) { fight = null; drawCPanel(); return; }
     if (!fight || fight.room) return; const f = fight; fight = null; drawCPanel();
     const a = World.active(); if (a && a.dead && !BattleSim.alive(f.me) && a.sx == null) wreckOut(a, f.me);
     let dead = 0;
@@ -882,6 +893,76 @@
     hzFeed('Бой окончен: ' + why + (dead ? ' · уничтожено кораблей: ' + dead : ''), true);
     World.save();
   }
+  // БОЙ В СЕТЕВОЙ ИГРЕ — У СЕРВЕРА (ТЗ §11.7): страница просит бой (bstart — атакованный и корабли того же хозяина в радаре, места по общему времени),
+  // сервер считает его и 10 раз в секунду шлёт состояние всем в системе; страница держит ЗЕРКАЛО боя (fight.B в форме ядра — его рисуют drawFight,
+  // drawNpcShips, панель боя) и ничего не считает. Свой корабль в зеркале (внешний, owner — я, sid — активный корабль): из него — итог в корабль
+  // (Ship.battleSync, как прежде), готовность орудий, запрет посадки; режимы орудий, отмеченные цели и ручной прицел — серверу (bctl). Погиб — гибель
+  // корабля (остов и груз кладёт сервер); вышел из боя — дальше зритель. Зритель (меня в бою нет) видит бой целиком, панели боя у него нет.
+  const netFight = () => ({ net: true, bid: null, B: { t: simT, seed: 0, over: false, ships: [], shots: [], fx: [], debris: [] }, me: null, meId: null, byNpc: new Map(), views: [], acc: 0, dt: 0.1, ctlT: 0 });
+  function netStart(npcId, fire) {
+    const v = npcView.find(x => x.ship.id === npcId), P0 = v && npcPosAt(v, simT); if (!v || !P0) return null;
+    if (!Online.live) { say('Нет связи с сервером — бой недоступен'); return null; }
+    const R = radarRange(1), list = [];
+    for (const u of npcView) { if (u.ship.dead || npcGrounded(u)) continue; const Q = npcPosAt(u, simT); if (!Q || !isFinite(Q.w.x) || !isFinite(Q.w.y)) continue;
+      if (u !== v && !(u.owner && u.owner === v.owner && Math.hypot(Q.w.x - P0.w.x, Q.w.y - P0.w.y) <= R)) continue;
+      const tr = npcTrack(u.ship.id, simT); list.push({ id: u.ship.id, x: Q.w.x, y: Q.w.y, vx: tr ? tr.vx : 0, vy: tr ? tr.vy : 0, hd: Q.h }); }
+    liveStep(0, true);   // свежее движение — серверу раньше запроса
+    Online.send({ t: 'bstart', star: sys.gstar.id, list, fire });
+    if (World.setHostile) World.setHostile(hostKey(v));
+    if (!fight) fight = netFight();
+    hzFeed('Бой: «' + (v.ship.design || 'корабль') + ' #' + v.ship.id + '»' + (list.length > 1 ? ' и ещё ' + (list.length - 1) + ' корабля того же хозяина' : '') + ' — отвечают огнём', true);
+    return fight;
+  }
+  function netBattle(m) {
+    if (!sys || m.star !== sys.gstar.id || ROOM) return;
+    if (m.t === 'bno') { if (fight && fight.net && !fight.bid) fight = null; say('Бой: ' + m.why); return; }
+    if (fight && !fight.net) return;
+    if (!fight || (fight.bid && fight.bid !== m.bid)) fight = netFight();
+    const F = fight, B = F.B; F.bid = m.bid;
+    keepPrev(B);
+    for (const d of m.add || []) B.ships[d.id - 1] = { id: d.id, key: d.key, side: d.side, ext: !!d.ext, owner: d.owner, sid: d.sid, name: d.name, design: d.design, r: d.r, len: d.len, craft: d.craft,
+      decks: d.decks.map(([key, dur, sector]) => ({ key, dur, sector, r: +key.split(':')[0], c: +key.split(':')[1], dmg: 0, dead: false })), shields: d.shields.map(([id, cap, mid, deck]) => ({ id, cap, mid, deck, charge: 0, dead: false })),
+      guns: (d.guns || []).map(([id, key, tier, range, dir, deck]) => ({ id, key, tier, range, dir, deck: deck || [0, 0], ready: 0, q: 1, aim: 0 })), stats: {}, ammo: {}, x: 0, y: 0, vx: 0, vy: 0, heading: 0, h: 0, dodge: 0 };
+    for (const r of m.rows) { const x = B.ships[r[0] - 1]; if (!x) continue;
+      Object.assign(x, { x: r[1], y: r[2], vx: r[3], vy: r[4], heading: r[5], h: r[6], dodge: r[7], dead: !!(r[8] & 1), fled: !!(r[8] & 2), docked: !!(r[8] & 4) });
+      r[9].forEach((v, i) => { const d = x.decks[i]; if (d) { d.dead = v < 0; d.dmg = v < 0 ? d.dur : v; } });
+      r[10].forEach((v, i) => { const h = x.shields[i]; if (h) { h.dead = v < 0; h.charge = Math.max(0, v); } }); }
+    for (const e of m.ext || []) { const x = B.ships[e.id - 1]; if (!x) continue; Object.assign(x, { ammo: e.ammo || {}, hitT: e.hitT, shotT: e.shotT, target: e.target, fledWhy: e.why });
+      for (const g of e.guns) { const G = x.guns.find(y => y.id === g[0]); if (G) Object.assign(G, { ready: g[1], q: g[2], beam: g[3] ? {} : null, aim: g[4], dead: !!g[5] }); } }
+    B.shots = m.shots.map(q => ({ kind: q[0], tier: q[1], x: q[2], y: q[3], h: q[4], vx: q[5], vy: q[6], vh: q[7], x0: q[8], y0: q[9] }));
+    B.fx = B.fx.filter(f => m.bt - f.t < 2).concat(m.fx || []); B.debris = (m.debris || []).map(d => ({ x: d[0], y: d[1], h: d[2] })); B.t = m.bt;
+    F.byNpc = new Map(); for (const x of B.ships) if (x && x.key && x.key[0] === 'n') F.byNpc.set(+x.key.slice(1), x);
+    const a = World.active(), mine = a && B.ships.find(x => x && x.ext && x.owner === Online.net.me && x.sid === a.id);
+    if (mine && F.meId == null && !mine.dead && !mine.fled) F.meId = mine.id;
+    F.me = mine && F.meId === mine.id && !mine.dead && !mine.fled ? mine : null;
+    F.acc = 0; F.fresh = true;
+    netStep(0);   // гибель и выход — сразу, даже если это последнее сообщение боя
+    if (m.over && fight === F) { fight = null; drawCPanel(); hzFeed('Бой окончен: ' + m.why + (m.dead && m.dead.length ? ' · уничтожено кораблей: ' + m.dead.length : ''), true); }
+  }
+  function netStep(dt) {
+    const F = fight; if (!F || !F.net) return; F.acc += dt;
+    const a = World.active(), B = F.B;
+    if (F.meId != null) { const x = B.ships[F.meId - 1];
+      if (x && x.dead) { F.meId = null; F.me = null;
+        if (a && !a.dead) { Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою' }); shipLost(a, 'бой', x.decks.some(d => d.sector === CITADEL_SECTOR && d.dead)); }
+        return; }
+      if (x && x.fled) { F.meId = null; F.me = null; hzFeed('Вы вышли из боя' + (x.fledWhy ? ': ' + x.fledWhy : ''), true); drawCPanel(); return; } }
+    const me = F.me; if (!me || !a || a.dead) return;
+    Object.assign(me, { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, h: shipH() });
+    const P = gunPrefs(), mode = {}; for (const g of me.guns) mode[g.id] = gunMode(g, P);
+    const prio = prioList.map(simIdOf).filter(x => x != null); if (prio.length) me.target = prio[0];
+    const A = me.manualAim && me.manualAim.until >= B.t ? me.manualAim : null;
+    F.ctlT += dt; if (F.ctlT >= (A ? 0.15 : 0.5)) { F.ctlT = 0; Online.send({ t: 'bctl', star: sys.gstar.id, mode, prio, aim: A ? { id: A.id, x: A.x, y: A.y, h: A.h } : null }); }
+    if (!F.fresh) return; F.fresh = false;
+    const dmg = {}, shields = {}; for (const d of me.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of me.shields) shields[h.id] = h.charge;
+    const lost = Ship.battleSync(a, { dmg, dead: me.decks.filter(d => d.dead).map(d => d.key), shields, ammo: me.ammo });
+    for (const k of lost) { const [rr, cc] = k.split(':').map(Number); hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); }
+    for (const g of me.guns) { gunReady[g.id] = simT + Math.max(0, (g.ready || 0) - B.t); if (g.key === 'gun_energy') { gunQ[g.id] = g.q ?? 1; beamEnd[g.id] = g.beam ? simT + 1 : 0; } }
+    const hull = me.decks.reduce((x, d) => x + (d.dmg || 0), 0);
+    if (F.hull0 != null && me.hitT !== F.hit0 && (hull > F.hull0 + 1e-6 || me.shotT !== F.shot0)) takeHit();
+    F.hit0 = me.hitT; F.shot0 = me.shotT; F.hull0 = hull;
+  }
+  if (window.Online && Online.onBattle) Online.onBattle(m => netBattle(m));
   // ОСТОВЫ В ЭТОЙ СИСТЕМЕ: погибшие корабли игрока, колоний NPC, торговцев и их станций с местом в космосе (sx, sy), не разобранные, не на тросе, моложе
   // World.WRECK_MS. Рисунок — серый корпус из уцелевших палуб; наведение — что это и сколько палуб уцелело.
   let wreckDrawn = [];
@@ -918,7 +999,7 @@
     return () => { for (const [s, x, y, h] of out) { s.x = x; s.y = y; s.heading = h; } }; }
   let roomDrawn = [];
   function drawFight() {
-    if (!fight) return; const B = fight.B, lag = Math.max(0, FIGHT_DT - fight.acc), back = lerpIn(B, 1 - lag / FIGHT_DT); roomDrawn = [];
+    if (!fight) return; const B = fight.B, dF = fight.dt || FIGHT_DT, lag = Math.max(0, dF - fight.acc), back = lerpIn(B, 1 - lag / dF); roomDrawn = [];
     try {
       BattleDraw.shots(ctx, B, toScreen, lag); BattleDraw.fx(ctx, B, toScreen, kAt);
       for (const x of B.ships) { if (!BattleSim.alive(x)) continue; const hh = BattleDraw.hOf(x), p = toScreen(x.x, x.y, hh); if (p.behind) continue;
@@ -1132,7 +1213,7 @@
   }
   function drawCPanel(force) {
     if (!cpEl) return;
-    if (!fight) { if (!cpEl.hidden) cpEl.hidden = true; return; }
+    if (!fight || !fight.me) { if (!cpEl.hidden) cpEl.hidden = true; return; }
     const now = performance.now(); if (!force && now - cpT < 100) return; cpT = now;
     if (cpEl.hidden) cpEl.hidden = false;
     const { B, me } = fight, dpr = window.devicePixelRatio || 1, W = 264;
@@ -1190,7 +1271,7 @@
   }
   // Автоогонь: в бою — каждое орудие с «авто», как только готово, по цели своего приоритета.
   function autoFire() {
-    if (ship.state !== 'manual' || fight) return;   // в бою режимы орудий ведёт ядро (extTarget)
+    if (ship.state !== 'manual' || (fight && fight.me)) return;   // в бою режимы орудий ведёт ядро (extTarget)
     const P = gunPrefs();
     for (const g of shipGuns()) {
       if (gunMode(g, P) !== 'auto' || gunReadyK(g) < 1) continue;
@@ -2752,19 +2833,19 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // ЖИВАЯ СИСТЕМА (План «Бой в живой системе», шаг 1): своё движение — серверу (Online.kin): при смене тяги, состояния или курса (шаг 15°) — не чаще
   // 10 раз в секунду, без перемен — раз в 0,5 с в полёте и раз в 1 с на стоянке; сборка корпуса — раз в 10 с (номер dv — по её палубам). Сервер шлёт это
   // другим игрокам в системе; их корабли рисует drawLive по досчёту (Online.liveShips).
-  let kinT = 0, kinSig = '', kinDT = 0, kinDv = null, liveDrawn = [];
+  let kinAt = -1e9, kinSig = '', kinDAt = -1e9, kinDv = null, liveDrawn = [];   // отсчёт — по настоящим часам: кадр урезан до 0,05 с, в фоновой вкладке кадры редки
   const fnv = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
-  function liveStep(dt) {
+  function liveStep(dt, force) {
     if (!window.Online || !Online.kin || !Online.live || ROOM) return;
     const a = World.active(); if (!a || a.dead) return;
-    kinT += dt; kinDT += dt;
+    const now = performance.now() / 1000, el = now - kinAt;
     const sig = (ship.thrust ? 1 : 0) + '|' + ship.state + '|' + Math.round(ship.heading * 12 / Math.PI), moving = ship.state === 'flying' || Math.hypot(ship.vx, ship.vy) > 1;
-    if (kinT < 0.1 || (sig === kinSig && kinT < (moving ? 0.5 : 1))) return;
-    kinT = 0; kinSig = sig;
+    if (!force && (el < 0.1 || (sig === kinSig && el < (fight && fight.me ? 0.1 : moving ? 0.5 : 1)))) return;   // в бою — 10 раз в секунду
+    kinAt = now; kinSig = sig;
     const d = shipDesign(a), dk = { name: d.name, decks: d.decks }, dv = fnv(JSON.stringify(dk));
     const m = { id: a.id, star: sys.gstar.id, design: a.design, dv, x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, hd: ship.heading, h: shipH(), th: !!ship.thrust, st: ship.state,
       at: ship.planet ? ship.planet.index : null, ts: simT };
-    if (kinDT >= 10 || dv !== kinDv) { kinDT = 0; kinDv = dv; m.D = dk; }
+    if (now - kinDAt >= 10 || dv !== kinDv) { kinDAt = now; kinDv = dv; m.D = dk; }
     Online.kin(m);
   }
   function drawLive() {
@@ -4091,7 +4172,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     host: () => hostLast,
     roomKill: () => { if (!fight || !fight.room) return null; const m = fight.me; for (const d of m.decks) { d.dmg = d.dur; d.dead = true; } m.dead = true; return m.design; },   // проверка пересадки в комнате
     room: () => ROOM && fight && fight.room && { t: fight.B.t, over: ROOM.over, meDead: ROOM.meDead, me: fight.me.design, alive: [0, 1].map(k => fight.B.ships.filter(s => s.side === k && !s.craft && BattleSim.alive(s)).length), ship: { x: Math.round(ship.x), y: Math.round(ship.y), state: ship.state }, shots: Object.fromEntries(Object.entries(fight.me.stats.w || {}).map(([k, w]) => [k, w.shots || 0])), modes: fight.me.gunMode, prio: fight.me.prio, near: Math.round(Math.min(...fight.B.ships.filter(x => x.side !== fight.me.side && BattleSim.alive(x) && !x.craft).map(x => Math.hypot(x.x - fight.me.x, x.y - fight.me.y)))), w: fight.me.stats.w },
-    fight: () => fight && { t: fight.B.t, me: { hp: fight.me.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0), sh: fight.me.shields.map(h => Math.round(h.charge)) }, foes: [...fight.byNpc.values()].map(x => ({ id: x.key, alive: BattleSim.alive(x), hp: Math.round(x.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0)), x: Math.round(x.x), y: Math.round(x.y) })) },   // огонь по выделенной цели (проверка выстрелов)
+    fight: () => fight && { t: fight.B.t, net: !!fight.net, bid: fight.bid, me: fight.me && { hp: fight.me.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0), sh: fight.me.shields.map(h => Math.round(h.charge)) }, foes: [...fight.byNpc.values()].map(x => ({ id: x.key, alive: BattleSim.alive(x), hp: Math.round(x.decks.reduce((a, d) => a + Math.max(0, d.dur - d.dmg), 0)), x: Math.round(x.x), y: Math.round(x.y) })) },   // огонь по выделенной цели (проверка выстрелов)
     est: (x, y, cap) => estimateFast({ x, y }, cap),   // прикидка полёта в точку (проверка облёта звезды)
     screenOf: i => { const p = planetPos(sysBody(sys, i), simT); return toScreen(p.x, p.y); },
     v3: () => ({ on: v3, view: view3, S3, h: shipH(), me: meOnScreen() }),   // 3D-вид: камера, сцена, место корабля

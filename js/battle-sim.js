@@ -63,24 +63,35 @@ const BattleSim = (() => {
   // (s.ammo — трюм игрока). Прочность — из сохранения (deckDmg), разрушенные палубы — сразу без модулей. Корабли NPC — звеньями по wing (до 3), под ИИ боя.
   function skirmish(opt) {
     const seed = opt.seed || 1;
-    const B = { seed, star: opt.star, sys: opt.sys, t: 0, activeT0: null, ships: [], wings: [], shots: [], fx: [], pend: [], debris: [], broken: opt.broken || new Map(),
-      over: false, ai: true, log: [], rng: rnd(0xD4A6, seed), skirmish: true, center: { x: 0, y: 0 }, axis: { x: 1, y: 0 }, sep: 0 };
-    const wingOf = {};
-    for (const e of opt.ships) {
+    // t0 — время боя от общего времени системы (бой в живой системе на сервере: потоки и камни — там же, где на карте; ТЗ §11.6)
+    const B = { seed, star: opt.star, sys: opt.sys, t: opt.t0 || 0, activeT0: null, ships: [], wings: [], shots: [], fx: [], pend: [], debris: [], broken: opt.broken || new Map(),
+      over: false, ai: true, log: [], rng: rnd(0xD4A6, seed), skirmish: true, center: { x: 0, y: 0 }, axis: { x: 1, y: 0 }, sep: 0, wingOf: {} };
+    for (const e of opt.ships) addEntry(B, e, opt.tbl);
+    spawnCraft(B);
+    // граница «ушёл из системы» — не ближе самого дальнего участника с запасом: станции торговцев стоят у края, их корабли иначе «уходили» сразу
+    B.edgeR = Math.max(opt.sys.radius, ...B.ships.map(x => Math.hypot(x.x, x.y))) * 1.15;
+    return B;
+  }
+  // ВСТУПИТЬ В ИДУЩИЙ БОЙ (бой в живой системе: другой игрок открыл огонь, к бою добавились корабли NPC): те же записи, что у skirmish; аппараты — только
+  // у новых носителей; ответ — новые корабли.
+  function join(B, list, tbl) {
+    const n0 = B.ships.length; for (const e of list) addEntry(B, e, tbl); spawnCraft(B, n0);
+    B.edgeR = Math.max(B.edgeR || 0, ...B.ships.slice(n0).map(x => Math.hypot(x.x, x.y) * 1.15)); B.over = false;
+    return B.ships.slice(n0);
+  }
+  function addEntry(B, e, tbl) {
+    const wingOf = B.wingOf || (B.wingOf = {}); {
       let W = null;
       if (!e.ext) { const k = e.side + ':' + (e.wing || e.key); W = wingOf[k]; if (!W || W.ships.length >= 3) { W = wingOf[k] = { id: B.wings.length + 1, side: e.side, ships: [] }; B.wings.push(W); } }
-      const s = makeShip(B, e.design, e.side, W ? W.id : 0, W ? W.ships.length : 0, opt.tbl);
+      const s = makeShip(B, e.design, e.side, W ? W.id : 0, W ? W.ships.length : 0, tbl);
       Object.assign(s, { key: e.key, ext: !!e.ext, x: e.x, y: e.y, vx: e.vx || 0, vy: e.vy || 0, heading: e.heading || 0 });
       if (e.h != null) s.h = e.h;
       if (e.ammo) s.ammo = Object.assign({}, e.ammo);
       if (e.deckDmg) { for (const d of s.decks) { d.dmg = Math.min(d.dur, e.deckDmg[d.key] || 0); if (d.dur > 0 && d.dmg >= d.dur - 1e-6) d.dead = true; } refit(s); }
       s.waveR = waveROf(s.D);
       B.ships.push(s); if (W) W.ships.push(s.id);
+      return s;
     }
-    spawnCraft(B);
-    // граница «ушёл из системы» — не ближе самого дальнего участника с запасом: станции торговцев стоят у края, их корабли иначе «уходили» сразу
-    B.edgeR = Math.max(opt.sys.radius, ...B.ships.map(x => Math.hypot(x.x, x.y))) * 1.15;
-    return B;
   }
   function create(opt = {}) {
     const seed = opt.seed != null ? opt.seed : Math.floor(Math.random() * 1e9), r = rnd(0xB471, seed);
@@ -1104,8 +1115,8 @@ const BattleSim = (() => {
     };
   }
   // Носители: аппараты по ангарам (CRAFT_KIND[уровень].n на модуль) и запас боепитания в трюме носителя — пять вылетов каждого (ДОПУЩЕНИЕ).
-  function spawnCraft(B) {
-    for (const P of B.ships.slice()) { if (P.craft || !P.D) continue;
+  function spawnCraft(B, from = 0) {
+    for (const P of B.ships.slice(from)) { if (P.craft || !P.D) continue;
       const hg = designPlaced(P.D).filter(p => p.key === 'hangar'); if (!hg.length) continue;
       P.hangar = [];
       hg.forEach((p, hi) => { const C = CRAFT_KIND[p.tier];
@@ -1289,5 +1300,5 @@ const BattleSim = (() => {
     const spread = B.wings.map(W => { const L = W.ships.map(id => ship(B, id)).filter(alive), m = c(L); return m ? Math.max(...L.map(s => Math.hypot(s.x - m.x, s.y - m.y))) : 0; });
     return { t: B.t, alive: [side(0).length, side(1).length], gap: A && Z ? Math.hypot(A.x - Z.x, A.y - Z.y) : 0, spread };
   }
-  return { WINGS_TYPED, create, skirmish, step, order, ship, alive, summary, AI, hpFrac, dpsAt, pShell, damage, sectorFrom, missileMin, kCollide, explode, WAVE_HULLS, WINGS, PLACE, SHIELD_CAP, AMMO_PRESSES };
+  return { WINGS_TYPED, create, skirmish, join, step, order, ship, alive, summary, AI, hpFrac, dpsAt, pShell, damage, sectorFrom, missileMin, kCollide, explode, WAVE_HULLS, WINGS, PLACE, SHIELD_CAP, AMMO_PRESSES };
 })();

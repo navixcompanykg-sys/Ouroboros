@@ -185,6 +185,7 @@
       if (m.t === 'shared' && m.shared) onShared(m.shared);
       else if (m.t === 'own') applyOwn(m);
       else if (m.t === 'kin') onKin(m);
+      else if (m.t === 'bat' || m.t === 'bno') { if (batHook) try { batHook(m); } catch (e) { console.error('бой', e); } }
       else if (m.t === 'tr') onTime(m);
       else if (m.t === 'credit' && m.credit) { World.crypto = (World.crypto || 0) + m.credit; World.save(); }   // продан лот другому игроку
       else if (m.t === 'err') console.warn('сервер: ' + m.err); };
@@ -222,7 +223,7 @@
   // Часы: запрос tq {c} — ответ сервера tr {c, s}; сдвиг = s + половина пути туда-обратно − свои часы (сглаживается). Движение в системе: страница шлёт kin
   // (положение, скорость, курс, высота, тяга, состояние; ts — общее время системы, sysClock), сервер пересылает его тем, кто в той же системе. Чужие корабли
   // страница досчитывает по скорости от ts; новое сообщение — расхождение с досчётом сводится за LIVE_EASE мс. Сборка корпуса (D) — по номеру dv.
-  let off = 0, offN = 0; const liveM = new Map(), liveD = new Map(), LIVE_EASE = 300, LIVE_TTL = 3000;
+  let off = 0, offN = 0, batHook = null; const liveM = new Map(), liveD = new Map(), LIVE_EASE = 300, LIVE_TTL = 3000;
   const timeQ = () => { if (wsUp) ws.send(JSON.stringify({ t: 'tq', c: Date.now() })); };
   function onTime(m) { const T = Date.now(), o = m.s + (T - m.c) / 2 - T; off = offN++ ? off + (o - off) * 0.3 : o; }
   function onKin(m) { const k = m.me + '|' + m.id, r = liveM.get(k), T = (Date.now() + off - SYS_EPOCH) / 1000;
@@ -236,7 +237,8 @@
       out.push({ m, x: m.x + m.vx * d + r.ex * q, y: m.y + m.vy * d + r.ey * q, D: liveD.get(m.me + '|' + m.dv) || null }); }
     return out; }
   window.Online = { net, pull, call, others: () => (World.raw().others || []), get views() { return views; }, get live() { return wsUp; },
-    now: () => Date.now() + off, kin: m => { if (wsUp) ws.send(JSON.stringify(Object.assign({ t: 'kin' }, m))); }, liveShips };
+    now: () => Date.now() + off, kin: m => { if (wsUp) ws.send(JSON.stringify(Object.assign({ t: 'kin' }, m))); }, liveShips,
+    send: o => { if (wsUp) ws.send(JSON.stringify(o)); return wsUp; }, onBattle: f => { batHook = f; } };   // бой в системе — у сервера (system.js netBattle)
   // сервер отклонил приказ или переставил корабль — страница перешла к серверному месту; причина — плашкой на 6 с
   function netNote() { let why = null; try { why = sessionStorage.getItem('ouro.v3.netWhy'); sessionStorage.removeItem('ouro.v3.netWhy'); } catch (_) { return; }
     if (!why) return; const d = document.createElement('div');

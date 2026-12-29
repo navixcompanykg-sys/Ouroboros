@@ -356,6 +356,9 @@ function wsSession(ws) {
     if (m.t === 'tq') { ws.send({ t: 'tr', c: m.c, s: Date.now() }); return; }   // общие часы (js/online.js)
     const p = ws.p; if (!p) return;
     if (m.t === 'kin') { liveKin(ws, p, m); return; }
+    if (m.t === 'bstart') { let why; try { why = batStart(p, m); } catch (e) { why = 'ошибка: ' + (e && e.message || e); console.error('бой', e); } if (why) ws.send({ t: 'bno', star: m.star, why }); return; }
+    if (m.t === 'bfire') { batFire(p, m); return; }
+    if (m.t === 'bctl') { batCtl(p, m); return; }
     if (m.t === 'cmd') { cmds(p, m.list); return; }
     if (m.t === 'designs') { p.designs = m.designs; return; }
     if (m.t === 'ping') { p.seen = Date.now(); foldCredit(p); const d = p.pending || 0; p.pending = 0; if (d) ws.send({ t: 'credit', credit: d }); }
@@ -365,18 +368,138 @@ function wsSession(ws) {
 // ЖИВАЯ СИСТЕМА (План «Бой в живой системе», шаг 1): движение корабля в системе (kin — положение, скорость, курс, высота, тяга, состояние, ts — общее время
 // системы) — сразу всем страницам других игроков в той же системе (ws.kinStar — система, откуда страница шлёт своё). Корабль — корабль игрока у этой звезды
 // по срезу сервера. Сборка корпуса (D, номер dv) — каждой странице один раз, сервер помнит последнюю (liveDesigns, в памяти).
-const liveDesigns = new Map(), liveStat = { in: 0, out: 0 };
+const liveDesigns = new Map(), liveStat = { in: 0, out: 0 }, kinOf = new Map();   // kinOf — последнее движение игрока (бой в системе)
 const r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000;
 function liveKin(ws, p, m) {
   const sh = (p.slice.fleet || []).find(s => s.id === m.id);
   if (!sh || sh.dead || sh.star !== m.star || ![m.x, m.y, m.vx, m.vy, m.ts].every(v => typeof v === 'number' && isFinite(v))) return;
   ws.kinStar = m.star; p.seen = Date.now(); liveStat.in++;
+  kinOf.set(p.id, { x: m.x, y: m.y, vx: m.vx, vy: m.vy, hd: m.hd || 0, h: m.h || 0, th: !!m.th, ts: m.ts, star: m.star, id: m.id, at: Date.now() });
   const dk = p.id + '|' + m.dv; if (m.D && m.D.decks) liveDesigns.set(dk, m.D);
   const out = { t: 'kin', me: p.slice.me, name: p.name, id: m.id, design: String(m.design || ''), dv: m.dv, star: m.star, x: r1(m.x), y: r1(m.y), vx: r1(m.vx), vy: r1(m.vy),
     hd: r3(m.hd || 0), h: r1(m.h || 0), th: m.th ? 1 : 0, st: m.st, at: m.at == null ? null : m.at, ts: r3(m.ts) }, D = liveDesigns.get(dk);
   for (const w of conns) { if (!w.open || !w.p || w.p === p || w.kinStar !== m.star) continue;
     w.liveD = w.liveD || new Set(); liveStat.out++;
     if (D && !w.liveD.has(dk)) { w.liveD.add(dk); w.send(Object.assign({ D }, out)); } else w.send(out); }
+}
+// ---------- БОЙ В ЖИВОЙ СИСТЕМЕ (План «Бой в живой системе», шаги 1 и 3; ТЗ §11.7) ----------
+// Бой считает СЕРВЕР: один бой на систему (battles: звезда → бой), то же ядро BattleSim, шаг BAT_DT по общему времени системы (B.t — секунды от SYS_EPOCH,
+// как simT страниц). Начинает страница игрока (bstart: атакованный корабль NPC и корабли того же хозяина в радаре — места по общему времени, у всех одни),
+// сервер проверяет корабли по своему миру и поднимает бой или добавляет их и игрока в идущий (BattleSim.join). Корабль игрока — внешний: место, скорость
+// и курс — из его движения (kin) с досчётом на мгновение шага; огонь — по запросу (bfire), режимы орудий, отмеченные цели и ручной прицел — bctl.
+// Всем страницам в системе (ws.kinStar) BAT_SEND раз в секунду — состояние боя (bat): новые корабли описанием один раз, дальше — место, прочность палуб,
+// заряд щитов; снаряды, вспышки, обломки; у кораблей игроков — орудия и боезапас. Конец: у NPC в бою нет живых или в бою нет живых игроков. Игрок ушёл из
+// системы или BAT_STALE мс не шлёт движения — выходит из боя; оторвался дальше BAT_FAR на BAT_LOST с — тоже. Итог — в мир сервера: игроку — Ship.battleSync
+// (погиб — остов и груз Ship.wreckOut), кораблям NPC — урон палуб, погибшим — остов и груз.
+const BAT_DT = 0.05, BAT_SEND = 10, BAT_STALE = 5000, BAT_LOST = 15, batStat = { started: 0, ended: 0, sent: 0, bytes: 0 };
+const battles = new Map(); let batN = 0;
+const sysNow = () => (Date.now() - ctx.SYS_EPOCH) / 1000;
+const BAT_FAR = () => 2 * ctx.radarRange(1);
+const activeOf = p => (p.slice.fleet || []).find(s => s.id === p.slice.active) || null;
+function npcShipAt(star, id) {   // корабль NPC (колония или торговец) у этой звезды по номеру — в мире сервера
+  return withView(beatView(), null, () => Npc.allShips().find(x => x.ship.id === id && x.ship.star === star && !String(x.owner).startsWith('player:')) || null); }
+function batStart(p, m) {
+  const star = +m.star, sh = activeOf(p), k = kinOf.get(p.id);
+  if (!sh || sh.dead || sh.star !== star || sh.landed) return 'корабль не в этой системе';
+  if (!k || k.star !== star || Date.now() - k.at > BAT_STALE) return 'нет движения корабля';
+  const g = World.galaxy().stars[star]; if (!g) return 'нет звезды';
+  let L = battles.get(star); const add = [];
+  const sys = L ? L.B.sys : ctx.generateSystem(g), Rmax = sys.radius * 2;
+  if (!L || !L.pl.has(p.id)) { const C = sh.cargo || {}, ammo = {}; for (const a of ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3']) ammo[a] = C[a] || 0;
+    const T = L ? L.B.t : sysNow(), d = Math.max(0, Math.min(1.5, T - k.ts));
+    add.push({ key: 'p' + p.id, design: withView(playerView(p), p, () => ctx.shipDesign(sh).name), side: 0, ext: true, x: k.x + k.vx * d, y: k.y + k.vy * d, vx: k.vx, vy: k.vy,
+      heading: k.hd, h: k.h, deckDmg: sh.deckDmg || {}, ammo, pid: p.id, sid: sh.id, shieldQ: sh.shieldQ || {} }); }
+  for (const e of (m.list || []).slice(0, 40)) { const id = +e.id; if (L && L.npc.has(id) || add.some(a => a.npc === id)) continue;
+    if (![e.x, e.y].every(v => typeof v === 'number' && isFinite(v)) || Math.hypot(e.x, e.y) > Rmax) continue;
+    const x = npcShipAt(star, id); if (!x || x.ship.dead || x.ship.landed) continue;
+    const D = withView(beatView(), null, () => ctx.shipDesign(x.ship)); if (!D) continue;
+    add.push({ key: 'n' + id, design: D.name, side: 1, wing: String(x.owner || id), x: e.x, y: e.y, vx: +e.vx || 0, vy: +e.vy || 0, heading: +e.hd || 0, deckDmg: x.ship.deckDmg || {}, npc: id }); }
+  if (!L && !add.some(e => e.npc)) return 'нет целей';
+  if (add.length) {
+    let made;
+    if (!L) { const B = withView(playerView(p), p, () => ctx.BattleSim.skirmish({ sys, star: g, tbl, seed: (Date.now() % 100000) + 1, ships: add, t0: sysNow() }));
+      L = { star, bid: ++batN, B, t0: B.t, pl: new Map(), npc: new Map(), far: new Map(), sendT: 0, fxT: -1e9, steps: 0, ms: 0 }; battles.set(star, L); batStat.started++;
+      made = B.ships.filter(s => !s.craft); }
+    else made = withView(playerView(p), p, () => ctx.BattleSim.join(L.B, add, tbl)).filter(s => !s.craft);
+    for (const e of add) { const s = made.find(x => x.key === e.key); if (!s) continue;
+      if (e.pid) { Object.assign(s, { pid: e.pid, sid: e.sid, owner: p.slice.me, name: p.name }); for (const h of s.shields) { const q = e.shieldQ[h.id]; if (q != null) h.charge = Math.min(h.cap, q); } L.pl.set(p.id, s); L.far.set(p.id, 0); }
+      else L.npc.set(e.npc, s); }
+  }
+  batFire(p, m);
+  return null;
+}
+const batMine = (p, star) => { const L = battles.get(+star), s = L && L.pl.get(p.id); return s && ctx.BattleSim.alive(s) ? { L, s } : null; };
+function batFire(p, m) { const q = batMine(p, m.star); if (!q || !m.fire) return; const { L, s } = q, T = m.fire.npc != null ? L.npc.get(+m.fire.npc) : ctx.BattleSim.ship(L.B, +m.fire.target);
+  if (T && T.side !== s.side) s.target = T.id;
+  s.fireReq = { until: L.B.t + 0.3, ids: new Set(m.fire.ids || []) }; }
+function batCtl(p, m) { const q = batMine(p, m.star); if (!q) return; const { L, s } = q;
+  if (m.mode && typeof m.mode === 'object') s.gunMode = m.mode;
+  if (Array.isArray(m.prio)) { s.prio = m.prio.map(Number).filter(isFinite); if (s.prio.length) s.target = s.prio[0]; }
+  s.manualAim = m.aim ? Object.assign({}, m.aim, { until: L.B.t + 0.3 }) : null; }
+// корабль игрока — из его движения на мгновение t (не дальше 1,5 с досчёта)
+function batPlace(s, k, t) { const d = Math.max(0, Math.min(1.5, t - k.ts)); Object.assign(s, { x: k.x + k.vx * d, y: k.y + k.vy * d, vx: k.vx, vy: k.vy, heading: k.hd, h: k.h, thrust: k.th }); }
+function batSync(p, s, star, dead) {
+  withView(playerView(p), p, () => { const sh = (World.raw().fleet || []).find(x => x.id === s.sid); if (!sh) return;
+    const dmg = {}, shields = {}; for (const d of s.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of s.shields) shields[h.id] = h.charge;
+    Ship.battleSync(sh, { dmg, dead: s.decks.filter(d => d.dead).map(d => d.key), shields, ammo: s.ammo });
+    if (dead && !sh.dead) { Object.assign(sh, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою', sos: null }); const r = Ship.wreckOut(sh, star, s.x, s.y, s.heading, Date.now()); const L = battles.get(star); if (L) L.loot = (L.loot || []).concat([['p' + p.id, r.goods]]); } });
+  noteFix(p, ['s' + s.sid]);
+}
+function batLeave(L, pid, why) { const s = L.pl.get(pid), p = doc.players[pid]; L.pl.delete(pid); if (!s) return;
+  const dead = !!s.dead; if (!dead) { s.fled = true; s.fledWhy = why; } if (p) batSync(p, s, L.star, dead); }
+function batEnd(L, why) {
+  for (const pid of [...L.pl.keys()]) batLeave(L, pid, why);
+  withView(beatView(), null, () => { for (const [id, s] of L.npc) { const x = Npc.allShips('any').find(y => y.ship.id === id && y.ship.star === L.star && !String(y.owner).startsWith('player:')); if (!x) continue;
+    const M = x.ship.deckDmg = x.ship.deckDmg || {}; for (const d of s.decks) if (d.dmg > 0) M[d.key] = d.dmg;
+    x.ship.deckDead = s.decks.filter(d => d.dead).map(d => d.key);
+    if (s.dead && !x.ship.dead) { Object.assign(x.ship, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою с игроком' }); const r = Ship.wreckOut(x.ship, L.star, s.x, s.y, s.heading, Date.now()); L.loot = (L.loot || []).concat([[id, r.goods]]); } } });
+  batSend(L, { over: true, why, dead: [...L.npc].filter(([, s]) => s.dead).map(([id]) => id) });
+  console.log('бой у звезды ' + L.star + ' окончен за ' + (L.B.t - L.t0).toFixed(1) + ' с: ' + why + '; гибель: ' + JSON.stringify(L.B.log.filter(e => e.ev === 'dead' || e.ev === 'fled').map(e => [e.ship, e.kind || e.why, Math.round(e.t - L.t0)])) + '; урон: ' + JSON.stringify(L.B.ships.filter(x => !x.craft).map(x => [x.key, Math.round(x.stats.dmgTaken || 0), Math.round((x.stats.dmgDecks || 0) + (x.stats.dmgShield || 0)), x.deadWhy || ''])) + '; груз в контейнер: ' + JSON.stringify(L.loot || []));
+  battles.delete(L.star); batStat.ended++; broadcastSoon();
+}
+function batTick() {
+  const T = sysNow();
+  for (const L of [...battles.values()]) { try {
+    const B = L.B, alive = ctx.BattleSim.alive;
+    for (const [pid, s] of L.pl) { const k = kinOf.get(pid);
+      if (!alive(s)) continue;
+      if (!k || k.star !== L.star || Date.now() - k.at > BAT_STALE) batLeave(L, pid, 'ушёл из системы'); }
+    if (T - B.t > 2) B.t = T - BAT_DT;   // сервер отстал (пауза) — не догонять пропущенное
+    const t0 = performance.now(); let n = 0;
+    while (!B.over && B.t + BAT_DT <= T && n < 8) { for (const [pid, s] of L.pl) if (alive(s)) batPlace(s, kinOf.get(pid), B.t);
+      ctx.BattleSim.step(B, BAT_DT); n++; }
+    L.steps += n; L.ms += performance.now() - t0;
+    // гибель и отрыв игроков
+    const foes = B.ships.filter(s => s.side === 1 && !s.craft && alive(s));
+    for (const [pid, s] of [...L.pl]) { if (!alive(s)) { batLeave(L, pid, 'погиб'); continue; }
+      const near = foes.reduce((a, o) => Math.min(a, Math.hypot(o.x - s.x, o.y - s.y)), Infinity), f = near > BAT_FAR() ? (L.far.get(pid) || 0) + n * BAT_DT : 0; L.far.set(pid, f);
+      if (f > BAT_LOST) batLeave(L, pid, 'оторвался от противника'); }
+    if (!foes.length) { batEnd(L, 'противник уничтожен или ушёл'); continue; }
+    if (!L.pl.size) { batEnd(L, 'в бою не осталось игроков'); continue; }
+    if (Date.now() - L.sendT >= 1000 / BAT_SEND) batSend(L);
+  } catch (e) { console.error('бой ' + L.star, e); battles.delete(L.star); } }
+}
+setInterval(batTick, BAT_DT * 1000);
+// Состояние боя странице: описание корабля (один раз на соединение), строка шага — [id, x, y, vx, vy, курс, высота, уклон, флаги (1 погиб, 2 ушёл,
+// 4 в ангаре), урон палуб (−1 — палуба разрушена), заряд щитов (−1 — щит разрушен)]; у кораблей игроков ещё орудия [id, готов к B.t, заряд луча, луч горит, наводка, разрушено] и боезапас.
+const rd = v => Math.round(v * 10) / 10;
+function batDesc(s) { return { id: s.id, key: s.key, side: s.side, ext: s.ext ? 1 : 0, owner: s.owner || null, sid: s.sid || null, name: s.name || null, design: s.design, r: s.r, len: s.len,
+  craft: s.craft ? { type: s.craft.type, parent: s.craft.parent } : null, decks: s.decks.map(d => [d.key, d.dur, d.sector]), shields: s.shields.map(h => [h.id, h.cap, r3(h.mid || 0), h.deck]),
+  guns: s.ext ? s.guns.map(g => [g.id, g.key, g.tier, g.range, r3(g.dir || 0), g.deck]) : null }; }
+function batSend(L, end) {
+  const B = L.B; L.sendT = Date.now();
+  const rows = B.ships.map(s => [s.id, rd(s.x), rd(s.y), rd(s.vx), rd(s.vy), r3(s.heading), rd(s.h || 0), r3(s.dodge || 0), (s.dead ? 1 : 0) | (s.fled ? 2 : 0) | (s.docked ? 4 : 0),
+    s.decks.map(d => d.dead ? -1 : rd(d.dmg)), s.shields.map(h => h.dead ? -1 : rd(h.charge))]);
+  const ext = B.ships.filter(s => s.ext).map(s => ({ id: s.id, ammo: s.ammo, why: s.fledWhy || null, hitT: s.hitT ?? null, shotT: s.shotT ?? null, target: s.target ?? null,
+    guns: s.guns.map(g => [g.id, r3(g.ready || 0), g.q == null ? 1 : r3(g.q), g.beam ? 1 : 0, r3(g.aim || 0), g.dead ? 1 : 0]) }));
+  const shots = B.shots.filter(q => !q.dead).map(q => [q.kind, q.tier, rd(q.x), rd(q.y), rd(q.h || 0), rd(q.vx || 0), rd(q.vy || 0), rd(q.vh || 0), rd(q.x0 ?? q.x), rd(q.y0 ?? q.y)]);
+  const fx = B.fx.filter(f => f.t >= L.fxT), debris = B.debris.map(d => [rd(d.x), rd(d.y), rd(d.h || 0)]); L.fxT = B.t;
+  const base = { t: 'bat', star: L.star, bid: L.bid, bt: r3(B.t), rows, ext, shots, fx, debris };
+  if (end) Object.assign(base, end);
+  for (const w of conns) { if (!w.open || !w.p || w.kinStar !== L.star) continue;
+    if (!w.bat || w.bat.bid !== L.bid) w.bat = { bid: L.bid, ids: new Set() };
+    const add = B.ships.filter(s => !w.bat.ids.has(s.id)).map(batDesc); for (const d of add) w.bat.ids.add(d.id);
+    const msg = add.length ? Object.assign({ add }, base) : base; batStat.sent++; w.send(msg); }
 }
 // Изменения видимого — странице по соединению; ничего не изменилось — ничего не шлётся
 function update(ws, force) { if (!ws.open || !ws.p) return;
@@ -438,7 +561,8 @@ async function api(req, res, url) {
   const q = Object.fromEntries(url.searchParams), P = url.pathname;
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
-      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat });
+      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat,
+      battles: [...battles.values()].map(L => ({ star: L.star, bid: L.bid, t: Math.round(L.B.t - L.t0), ships: L.B.ships.filter(s => !s.craft).length, players: L.pl.size, stepMs: +(L.ms / Math.max(1, L.steps)).toFixed(2) })), bat: batStat });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
       if (!name) return send(req, res, 400, { err: 'нужно имя' });
