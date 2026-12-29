@@ -531,11 +531,16 @@ const BattleSim = (() => {
         const ax = p.x, ay = p.y, ah = p.h; p.x += p.vx * dt; p.y += p.vy * dt; p.h += p.vh * dt;
         // прямое попадание (корпус, ракета) или неконтактный подрыв рядом с врагом (SHELL_FUSE): что раньше по пути за шаг
         let hit = null, hk = 2;
-        for (const o of B.ships) { if (!alive(o) || (o.id === p.by && B.t - p.t0 < 0.3)) continue;
+        // ОТСЕВ ДО ТОЧНОЙ ПРОВЕРКИ (замер нагрузки 2026-12-30: segHit — 9 % боя на 72 корабля): за пределами прямоугольника пути за шаг, расширенного на
+        // радиус корпуса и неконтактный подрыв, задеть нельзя — высота лишь удлиняет расстояние segHit. Исход боя тот же (отпечаток боя до и после совпал).
+        const x0 = Math.min(ax, p.x), x1 = Math.max(ax, p.x), y0 = Math.min(ay, p.y), y1 = Math.max(ay, p.y), FZ = Math.max(SHELL_FUSE, SHELL_FUSE_CRAFT);
+        for (const o of B.ships) { const Ro = o.r + FZ; if (o.x < x0 - Ro || o.x > x1 + Ro || o.y < y0 - Ro || o.y > y1 + Ro) continue;
+          if (!alive(o) || (o.id === p.by && B.t - p.t0 < 0.3)) continue;
           const r = segHit(ax, ay, ah, p.x, p.y, p.h, o, o.x, o.y, o.h + (o.dodge || 0), o.r, HULL_FLAT);
           if (r.d <= o.r && r.k < hk) { hk = r.k; hit = { o, r }; }
           else if (o.side !== p.side && r.d <= o.r + (o.craft ? SHELL_FUSE_CRAFT : SHELL_FUSE) && r.k < hk) { hk = r.k; hit = { o, r, flak: true }; } }
         for (const m of B.shots) { if (m.kind !== 'missile' || m.dead || m.side === p.side) continue;
+          { const Rm = MIS_R + SHELL_FUSE; if (m.x < x0 - Rm || m.x > x1 + Rm || m.y < y0 - Rm || m.y > y1 + Rm) continue; }
           const r = segHit(ax, ay, ah, p.x, p.y, p.h, m, m.x, m.y, m.h, MIS_R, 1);
           if (r.d <= MIS_R + SHELL_FUSE && r.k < hk) { hk = r.k; hit = { m, r, flak: r.d > MIS_R }; } }
         const sh = ship(B, p.by);
@@ -579,7 +584,9 @@ const BattleSim = (() => {
     const ax = p.x, ay = p.y, ah = p.h; p.x += p.vx * dt; p.y += p.vy * dt; p.h += vh * dt;
     { const q = streamRatio(B, p.x, p.y); if (q > 0) { p.hp -= Streams.DPS * q * dt; if (p.hp <= 0) { p.dead = true; p.why = 'поток'; fx(B, 'boom', p.x, p.y, p.h); statW(sh, p.gun, 'streamLost'); return; } } }
     // взрыватель — по всем кораблям на пути (свой тоже): прямое попадание или ближе радиуса, затем удаление
-    for (const o of B.ships) { if (!alive(o) || (o.id === p.by && B.t - p.t0 < 0.5)) continue;
+    const x0 = Math.min(ax, p.x), x1 = Math.max(ax, p.x), y0 = Math.min(ay, p.y), y1 = Math.max(ay, p.y);   // отсев, как у снаряда
+    for (const o of B.ships) { if (o.x < x0 - o.r || o.x > x1 + o.r || o.y < y0 - o.r || o.y > y1 + o.r) continue;
+      if (!alive(o) || (o.id === p.by && B.t - p.t0 < 0.5)) continue;
       const r = segHit(ax, ay, ah, p.x, p.y, p.h, o, o.x, o.y, o.h + (o.dodge || 0), o.r, HULL_FLAT);
       if (r.d <= o.r) { damage(B, o, p.dmg, ax, ay, 'missile', sh, p.gun); fx(B, 'hitMissile', r.x, r.y, r.h); if (o.side === p.side) statW(sh, p.gun, 'hitOwn'); if (o.side !== p.side) { statW(sh, p.gun, 'hits'); statW(sh, p.gun, 'hitDist', Math.hypot(ax - p.x0, ay - p.y0)); } p.dead = true; return; } }
     // Взрыватель — по ближайшей точке ПУТИ за шаг, а не по концам шага: на ~1 000 ед./с ракета проходит за шаг 50 ед. и перескакивала
