@@ -595,6 +595,8 @@ const Colony = (() => {
   // ИГРОК — 'player' в одиночной игре, 'player:<номер>' в сетевой (World.me); isHuman — любой игрок-человек
   const ME = () => (typeof World !== 'undefined' && World.me) ? World.me() : 'player';
   const isHuman = o => o === 'player' || /^player:/.test(String(o));
+  // КОЛОНИЯ ИГРОКА (не колония NPC, не станция, хозяин — человек): автостройки нет, склад и торговлю ведёт автоуправление игрока (col.mgmt)
+  const isPlayerCol = col => !!col && !col.npc && !col.station && isHuman(colOwner(col));
   const colOwner = col => !col ? null : col.owner ? col.owner : col.station && col.trader != null ? 'trader:' + col.trader : col.npc ? 'npc:' + (col.npcHome != null ? col.npcHome : col.star) : ME();
   function shipOwner(ship) {
     if (!ship) return ME();
@@ -1602,7 +1604,7 @@ const Colony = (() => {
     // СНОС НЕНУЖНОГО ЗАГОДЯ (слово пользователя 2026-12-14: «у нас есть управляемый снос с возвратом 50 % стоимости, и лучше
     // загодя снести что-то ненужное, откатив назад»): своего сырья важным зданиям меньше чем на сутки содержания (запас + своя
     // добыча за сутки) — сносится неважное здание, которое ест это сырьё или вернёт его сносом (demolish, 50 %), до трёх за счёт.
-    if (col.t % COL.UPKEEP_EVERY === 0 && !col.station) upkeepRescue(col, live(col), false, surf);   // одно действие в час (2026-12-14)
+    if (col.t % COL.UPKEEP_EVERY === 0 && !col.station && !isPlayerCol(col)) upkeepRescue(col, live(col), false, surf);   // у игрока — своё правило ниже   // одно действие в час (2026-12-14)
     if (col.t % COL.UPKEEP_EVERY === 0) for (const b of L.filter(x => !x.dead).sort((x, y) => upkeepRank(x.kind) - upkeepRank(y.kind))) {
       // ХАК СТАНЦИЙ (слово пользователя 2026-12-13: «как хак на станциях: если здания не эксплуатируются, то содержание за
       // них не списывается; тогда можно строить на станциях производство и привозить туда вахту для работы и снабжать её»):
@@ -1617,6 +1619,17 @@ const Colony = (() => {
         for (const k in U.raw) col.stock[k] -= U.raw[k];
         if (nComp.length) { col.comp = col.comp || {}; for (const k in U.comp) col.comp[k] -= U.comp[k]; }
         b.missed = 0;
+      } else if (isPlayerCol(col)) {
+        // КОЛОНИЯ ИГРОКА: НЕЧЕМ ПЛАТИТЬ — СНОС ОТ ПОСЛЕДНИХ ПОСТРОЕК (слово пользователя 2026-12-30: «сносит, если не хватает ресурсов содержания, от
+        // последних построек»; «к чему приведёт его управление — на совести игрока»): здание без платы стоит до следующего счёта; после COL.GRACE
+        // неоплаченных счетов сносится ПОСЛЕДНЕЕ построенное живое здание колонии (половина вложенного назад, как всякий снос).
+        b.unpaid = col.t + COL.UPKEEP_EVERY;
+        if (++b.missed >= COL.GRACE) {
+          b.missed = 0;
+          const last = (col.buildings || []).slice().reverse().find(x => !x.dead);
+          if (last) { last.dead = true; const back = razeRefund(col, last);
+            note(col, 'Нечем платить содержание (' + B.name + '): снесено последнее построенное — ' + COL_BUILDING[last.kind].name + (back.length ? ', вернули ' + back.join(', ') : '')); }
+        }
       } else if (col.station && b.kind !== 'station' && (!((col.pop || 0) > 0) || COL_BUILDING[b.kind].always || upkeepRank(b.kind) >= 2)) {
         // НЕВАЖНЫЙ МОДУЛЬ СТАНЦИИ (майнинг-ферма, трюм, космодром…) БЕЗ ОПЛАТЫ ПРОСТО СТОИТ — вахту за него не распускаем (разбор SOS
         // и автономии 2026-12-15: станция #6 распустила вахтёра за майнинг-ферму, встала ферма — вахта и баржа гибли от голода).
@@ -1756,6 +1769,7 @@ const Colony = (() => {
     // встаёт за минуты, и следующее ставилось тут же. Мощность сменилась — прошлый выпуск пересчитан на новую.
     { const P = prs.reduce((a, b) => a + (COL.PROD_RATE[b.lvl] || COL.PROD_RATE[1]), 0); if (P > 0) { if (col.prodCap > 0 && col.prodCap !== P) col.prodLoad = Math.min(1, (col.prodLoad || 0) * col.prodCap / P); col.prodCap = P; } }
     const pr = prs[0];
+    if (pr && isPlayerCol(col) && col.mgmt) mgmtOrder(col, Math.max(...prs.map(b => b.lvl || 1)));
     if (pr) {
       const order = col.order || { kind: 'idle' };   // заказа нет — производство стоит, сырьё не ест
       if (order.kind !== 'comp') {                   // своего заказа нет — вся мощность свободна под заказы со стороны
@@ -4227,7 +4241,8 @@ const Colony = (() => {
   //   side 'sell' — игрок продаёт колонии из трюма; 'buy' — покупает у неё в трюм (room — свободный объём трюма).
   // Сырьё 8 видов и компоненты (батареи, пища, буры…) — цены в Colony.prices.
   function tradeQuote(col, surf) {
-    if (!col || !col.npc) return null;
+    if (!col) return null;
+    if (!col.npc) return mgmtQuote(col);   // колония игрока — по его автоуправлению (или ничего)
     const P = prices(col, null, surf), out = [], room = roomLeft(col);
     // ЦЕНЫ СДЕЛКИ С ТОРГОВЦЕМ — СВОИ У КОЛОНИИ (слово пользователя 2026-12-13: «у колоний своя цена продажи и покупки»):
     // торговец ПРОДАЁТ колонии по её цене покупки (bid), ПОКУПАЕТ по её цене продажи (ask). Средняя между заявками — только
@@ -4308,6 +4323,79 @@ const Colony = (() => {
     if (f1 >= 0) out[f1] = Object.assign({}, out[f1], { key: 'food', colKey: 'food1' });
     return out;
   }
+  // ===== АВТОУПРАВЛЕНИЕ КОЛОНИЕЙ ИГРОКА (слова пользователя 2026-12-30: «игрок может задать, какие ресурсы и в каких количествах держать на складе,
+  // сколько минимальный лимит. То, что между сколько держать и минимальным лимитом, — это продажа, и игрок устанавливает цену продажи и цену покупки.
+  // То же касается и производства компонентов, если есть ресурсы на это выше содержания»; «к чему приведёт его управление — на совести игрока»).
+  // col.mgmt[товар] = { keep — держать, min — минимум, sell — цена продажи, buy — цена покупки } (товар — сырьё или компонент 'equip1' и т. п.):
+  //   продажа: всё сверх минимума — по цене продажи (sell > 0); покупка: недостача до «держать» — по цене покупки (buy > 0), не больше места и денег;
+  //   производство: заказ — компонент с наибольшей недостачей до «держать» (доля от «держать»), не выше уровня производства; сырьё — из пулов
+  //   склада сверх брони содержания (тот же такт производства). С колонией торгуют торговцы NPC (npc.js marketAt/marketAll) и игроки (Colony.trade).
+  const MGMT_F = ['keep', 'min', 'sell', 'buy'];
+  function setMgmt(col, key, field, v) {
+    if (!isPlayerCol(col) || !MGMT_F.includes(field)) return null;
+    const M = col.mgmt = col.mgmt || {}, m = M[key] = M[key] || { keep: 0, min: 0, sell: 0, buy: 0 };
+    m[field] = Math.max(0, +v || 0);
+    if (MGMT_F.every(f => !(m[f] > 0))) delete M[key];
+    if (!Object.keys(M).length) delete col.mgmt;
+    return m;
+  }
+  const mgmtHave = (col, k) => isRawKey(k) ? (col.stock || {})[k] || 0 : (col.comp || {})[k] || 0;
+  function colPurse(col) {
+    if (isPlayerCol(col)) { const o = colOwner(col);
+      if (o === ME()) return { owner: o, get: () => World.crypto || 0, set: v => { if (World.setCrypto) World.setCrypto(v); else World.crypto = v; } };
+      const P = World.purseOf && World.purseOf(o); if (P) return P; }
+    return { owner: colOwner(col), get: () => col.crypto || 0, set: v => { col.crypto = v; } };
+  }
+  // ЗАДАНИЯ ИГРОКА С НАГРАДОЙ (слова пользователя 2026-12-30: «другие NPC могут выполнять его задания, которые он может размещать с назначением
+  // награды, как и другие игроки, из типовых задач, доступных в игре»; «создаются в том же разделе, где игрок берёт задания, но на своей колонии
+  // может их сам давать»): col.ptasks = [{ id, k, qty, left, price }] — привезти k, награда price за штуку из кошелька игрока при сдаче (частями).
+  // Сдают торговцы NPC (котировка колонии — строка задания, npc.js) и игроки (раздел «Задания», Colony.trade).
+  function taskPost(col, k, qty, price) {
+    if (!isPlayerCol(col)) return { err: 'задания даёт только своя колония' };
+    qty = Math.floor(+qty || 0); price = +price || 0;
+    if (!(qty >= 1) || !(price > 0)) return { err: 'нужны количество и награда' };
+    if (!(isRawKey(k) || /^[a-z]+[123]$/.test(k))) return { err: 'нет такого товара' };
+    const T = { id: (col.ptaskN = (col.ptaskN || 0) + 1), k, qty, left: qty, price, t: Date.now() };
+    (col.ptasks = col.ptasks || []).push(T);
+    note(col, 'Задание: привезти ' + qty + ' ' + k + ', награда ' + Math.round(price) + ' за штуку');
+    return T;
+  }
+  function taskCancel(col, id) {
+    const L = col.ptasks || [], i = L.findIndex(T => T.id === +id); if (i < 0) return false;
+    note(col, 'Задание снято: ' + L[i].k + ', осталось ' + L[i].left); L.splice(i, 1); if (!L.length) delete col.ptasks;
+    return true;
+  }
+  function mgmtQuote(col) {
+    if (!isPlayerCol(col) || !(col.mgmt || col.ptasks)) return null;
+    const out = [], free = roomLeft(col), w = colPurse(col).get();
+    for (const k in col.mgmt || {}) {
+      const m = col.mgmt[k], have = mgmtHave(col, k), keep = +m.keep || 0, min = +m.min || 0, sell = +m.sell || 0, buy = +m.buy || 0;
+      const sellQty = sell > 0 ? Math.floor(Math.max(0, have - min)) : 0;
+      const buyQty = buy > 0 ? Math.floor(Math.max(0, Math.min(keep - have, free / Math.max(1e-9, volOf(k)), w / buy))) : 0;
+      if (!(sellQty >= 1) && !(buyQty >= 1)) continue;
+      const row = { key: k, V: sell || buy, bid: buy, ask: sell, buyQty, sellQty, act: sellQty >= 1 ? 'sell' : 'buy', days: 0, lot: false, reward: 0, player: true };
+      if (k === 'food1') Object.assign(row, { key: 'food', colKey: 'food1' });   // паёк корабля и пища 1 ур. — одна строка (как у колоний NPC)
+      out.push(row);
+    }
+    // задание игрока — покупка по своей награде (дороже покупки автоуправления — вместо неё): не больше остатка задания, места и денег
+    for (const T of col.ptasks || []) {
+      const key = T.k === 'food1' ? 'food' : T.k, qty = Math.floor(Math.max(0, Math.min(T.left, free / Math.max(1e-9, volOf(T.k)), w / T.price)));
+      if (!(qty >= 1)) continue;
+      const x = out.find(r => r.key === key);
+      const row = { key, colKey: T.k === 'food1' ? 'food1' : undefined, V: T.price, bid: T.price, ask: x ? x.ask : 0, buyQty: qty, sellQty: x ? x.sellQty : 0, act: 'buy', days: 0, lot: false, reward: 0, player: true, ptask: T.id };
+      if (x && x.bid >= T.price) continue; if (x) Object.assign(x, row); else out.push(row);
+    }
+    return out;
+  }
+  function mgmtOrder(col, maxTier) {
+    let best = null;
+    for (const k in col.mgmt) {
+      if (isRawKey(k)) continue; const keep = +col.mgmt[k].keep || 0; if (!(keep > 0)) continue;
+      const mat = k.slice(0, -1), tier = +k.slice(-1); if (!(tier >= 1 && tier <= maxTier) || !COMPONENTS.some(c => c.key === mat)) continue;
+      const lack = (keep - mgmtHave(col, k)) / keep; if (lack > 0 && (!best || lack > best.lack)) best = { mat, tier, lack };
+    }
+    if (best) col.order = { kind: 'comp', mat: best.mat, tier: best.tier };
+  }
   //   purse — чей кошелёк ({get, set}); по умолчанию общий кошелёк игрока (World.crypto). Торговцы NPC платят своим.
   const playerPurse = { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
   // Купленное колонией на свои деньги: сколько и по средней цене (tradeQuote)
@@ -4318,7 +4406,8 @@ const Colony = (() => {
     D[k] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n), t: o.t != null ? o.t : col.t || 0 }; }
   function trade(col, surf, ship, key, qty, side, room, purse) {
     purse = purse || playerPurse;
-    if (!col || !col.npc) return { err: 'торговать можно только с чужой колонией' };
+    if (!col || !(col.npc || isPlayerCol(col) && (col.mgmt || col.ptasks))) return { err: 'торговать можно только с чужой колонией' };
+    const cw = colPurse(col);   // деньги колонии: у NPC — её крипта, у колонии игрока — кошелёк игрока
     const q = (tradeQuote(col, surf) || []).find(x => x.key === key);
     const lim = q ? (side === 'sell' ? q.buyQty : q.sellQty) : 0;
     if (!(lim > 0)) return { err: side === 'sell' ? 'колонии это сейчас не нужно' : 'колония это не продаёт' };
@@ -4344,15 +4433,17 @@ const Colony = (() => {
       // купленного осмирид, биомассу и воду — «вытеснено» 3,6 млн): берём не больше свободного места
       // и держит запас свободного места TRADE.ROOM_KEEP склада (слово пользователя 2026-12-14: «нужно держать ещё запас свободного места»)
       n = Math.floor(q.bank ? Math.min(qty, lim, C[key] || 0, roomLeft(col) / Math.max(1e-9, volOf(ck)))
-        : Math.min(qty, lim, C[key] || 0, (col.crypto || 0) / price, Math.max(0, roomLeft(col) - capacity(col) * TRADE.ROOM_KEEP) / Math.max(1e-9, volOf(ck))));
-      if (!(n > 0)) return { err: !q.bank && (col.crypto || 0) < price ? 'у колонии нет денег' : 'нечего продать' };
+        : Math.min(qty, lim, C[key] || 0, cw.get() / price, Math.max(0, roomLeft(col) - capacity(col) * TRADE.ROOM_KEEP) / Math.max(1e-9, volOf(ck))));
+      if (!(n > 0)) return { err: !q.bank && cw.get() < price ? 'у колонии нет денег' : 'нечего продать' };
       n = raw ? Math.floor(store(col, ck, n)) : Math.floor(Math.min(n, roomLeft(col) / volOf(ck)));
       if (!(n > 0)) return { err: 'склад колонии полон' };
       if (!raw) CC[ck] = (CC[ck] || 0) + n;
       C[key] -= n; if (C[key] <= 1e-9) delete C[key];
-      if (!q.bank) col.crypto -= n * price;   // задание банка оплачивает банк игры
+      if (!q.bank) cw.set(cw.get() - n * price);   // задание банка оплачивает банк игры
       purse.set(wallet + n * price);
       if (!q.bank) notePaid(col, ck, n, price);   // цена покупки (tradeQuote); оплаченное банком колонии ничего не стоило
+      if (q.ptask) { const T = (col.ptasks || []).find(x => x.id === q.ptask);   // задание игрока: остаток меньше, выполнено — снимается
+        if (T) { T.left -= n; if (!(T.left >= 1)) { taskCancel(col, T.id); note(col, 'Задание выполнено: ' + T.k + ' ' + T.qty); } } }
       // счётчик покупок колонии у торговцев (2026-12-14, проверка «заказ с запасом привлекает торговцев»): всё и по заявкам-лотам
       if (q.bank) { Core.service('bank').slotTake(who, obj, tid); bankDone(col, n, n * price); }
       else {
@@ -4375,7 +4466,7 @@ const Colony = (() => {
       if (!(n > 0)) return { err: wallet < price ? 'не хватает денег' : (room || 0) < volOf(key) ? 'трюм полон' : 'нечего купить' };
       if (raw) col.stock[ck] -= n; else CC[ck] -= n;
       add(C, key, n);
-      col.crypto = (col.crypto || 0) + n * price; purse.set(wallet - n * price);
+      cw.set(cw.get() + n * price); purse.set(wallet - n * price);
       noteSold(col, ck, n, price);   // проданное не выкупать дороже (tradeQuote)
       { const PD = ship.paid = ship.paid || {}, o = PD[key] || { n: 0, v: 0 }; PD[key] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n) }; }   // цена покупки — у корабля (продажа торговца NPC, npc.js)
     }
@@ -5387,6 +5478,9 @@ const Colony = (() => {
     return e === Infinity && d === Infinity ? room() : e <= d ? 'eco' : 'dome';
   }
   function autoStep(col, surf, ship) {
+    // КОЛОНИЯ ИГРОКА САМА НИЧЕГО НЕ СТРОИТ (слово пользователя 2026-12-30: «колония игрока сама ничего не строит без его приказа»; «продвинутого
+    // управления колониями, как у NPC, игроку не даём»): ни лестницы стройки, ни параллельной стройки, ни автосноса лишнего, ни улучшения флота.
+    if (isPlayerCol(col)) return null;
     const was = IN_AUTO; IN_AUTO = true;
     try { return autoStep0(col, surf, ship) || parStep(col, surf, ship); } finally { IN_AUTO = was; devLines(col); }
   }
@@ -8429,7 +8523,7 @@ const Colony = (() => {
     note(col, 'Космодром начал сборку: ' + d.name);
     return null;
   }
-  return { setOrder, setAuto, yardStart, reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
+  return { setOrder, setAuto, yardStart, setMgmt, mgmtQuote, taskPost, taskCancel, isPlayerCol, colPurse, reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
     me: ME, isHuman, shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind,
     blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeG, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
@@ -9404,8 +9498,16 @@ const Ship = (() => {
     if (r.ammo) { const C = ship.cargo = ship.cargo || {}; for (const k in r.ammo) { if (r.ammo[k] > 1e-9) C[k] = r.ammo[k]; else delete C[k]; } }
     return lost;
   }
-  const setCharge = (ship, v) => { ship.charge = Math.max(0, +v || 0); };   // заряд аккумуляторов (щиты берут из накопленного)
-  return { park, putOne, boardPax, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
+  const setCharge = (ship, v) => { ship.charge = Math.max(0, +v || 0); };
+  // АВТОЗАДАЧА КОРАБЛЯ ИГРОКА (js/autotask.js): поставить, сменить (task) или снять (null). Корабль в старом авторейсе колонии — сперва снять его.
+  const TASK_KINDS = ['route', 'mine', 'guard', 'convoy', 'patrol'];
+  function setTask(ship, task) {
+    if (!task || !TASK_KINDS.includes(task.kind)) { delete ship.task; return null; }
+    if (ship.route) return null;
+    ship.task = Object.assign(JSON.parse(JSON.stringify(task)), { status: 'новая задача', i: 0, phase: null, at: null, since: null });
+    return ship.task;
+  }   // заряд аккумуляторов (щиты берут из накопленного)
+  return { setTask, park, putOne, boardPax, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, drillPick, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, foundBare, ensureStartColony,
@@ -9413,7 +9515,7 @@ const Ship = (() => {
 })();
 // КОМАНДЫ ЯДРА: колония игрока (План «Ядро игры», шаг 2) — стройка, снос, улучшение, заказ, автостройка, верфь, высадка, перестройка и ремонт
 // корабля, такт колонии. Сделки с колониями NPC — шаг 4.
-Core.wrap(Colony, 'Colony', ['setOrder', 'setAuto', 'yardStart', 'build', 'cancelSite', 'demolish', 'upgrade', 'landPax', 'foundSub', 'refitStart',
+Core.wrap(Colony, 'Colony', ['setOrder', 'setAuto', 'yardStart', 'setMgmt', 'taskPost', 'taskCancel', 'build', 'cancelSite', 'demolish', 'upgrade', 'landPax', 'foundSub', 'refitStart',
   'refitStep', 'repairDo', 'refitDo', 'shipOrder', 'advance',
   // сделки с колониями NPC, люди, склад внаём, заказ производству (шаг 4)
   'trade', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake']);
@@ -9428,7 +9530,7 @@ Core.stage('ship', (t, env) => {
 }, 30);
 Core.stage('colonies', (t, env) => { for (const { star, planet, col } of World.colonyList()) { const s = env.surfaceOf(star, planet); if (s) Colony.advance(col, s, t); } }, 40);
 // КОМАНДЫ ЯДРА: всё, что меняет корабль (План «Ядро игры», шаг 1). Вызов снаружи — Core.do('Ship.…'), правила те же.
-Core.wrap(Ship, 'Ship', ['park', 'putOne', 'boardPax', 'setName', 'setFleet', 'setKeepFuel', 'setDraft', 'battleSync', 'setCharge', 'pickUp', 'jumpEat', 'flightEat',
+Core.wrap(Ship, 'Ship', ['setTask', 'park', 'putOne', 'boardPax', 'setName', 'setFleet', 'setKeepFuel', 'setDraft', 'battleSync', 'setCharge', 'pickUp', 'jumpEat', 'flightEat',
   'teleportSpend', 'tpFill', 'takeColFood', 'holdToLife', 'lifeGive', 'towAttach', 'towDetach', 'recrew', 'setFuelKey', 'topUp', 'rememberHull',
   'advance', 'harvest', 'unload', 'unloadOne', 'refuel', 'load', 'recharge', 'loadFood', 'rechargeFromHold', 'makeFuel', 'ensureStart', 'found',
   'foundBare', 'ensureStartColony']);

@@ -162,6 +162,9 @@ const Routes = (() => {
   const FLY_PH = { out: 'dest', hop: 'dest', 'sup-out': 'dest', 'l-go': 'dest', back: 'home', 'sup-back': 'home', 'l-home': 'home' };
   // where(ship, now): { star, planet, landed } — стоит; { fly, from, to, k } — летит (k — доля пути по времени).
   function where(ship, now) {
+    // нога автозадачи (js/autotask.js ship.leg): от, куда, доля пути
+    if (ship.leg && !ship.route) { const L = ship.leg; return now < L.t1 ? { fly: true, from: L.from, to: L.to, k: Math.max(0, Math.min(1, (now - L.t0) / Math.max(1, L.t1 - L.t0))), t0: L.t0, t1: L.t1 }
+      : { star: L.to.star, planet: L.to.planet, landed: true }; }
     const r = ship.route, ph = r && FLY_PH[r.phase];
     if (ph && r.leg && r.until > now) {
       const to = ph === 'home' ? r.home : r.dest;
@@ -743,6 +746,22 @@ const Routes = (() => {
   }
 
   const shipLabel = s => (s.design || 'корабль') + ' #' + s.id;
+  // ПЕРЕЛЁТ АВТОЗАДАЧИ ИГРОКА (js/autotask.js): время (с) и доля бака той же дорогой, что авторейс (legSec / legFuel, груз — по массе трюма);
+  // hopGo — вылет: бак (burnFuel), пища за скачок или телепорт (eatJump), корабль снят с тела; ответ — секунды пути.
+  function hop(ship, to) {
+    const G = galNow(); if (!G) return null; const a = G.stars[ship.star], b = G.stars[to.star]; if (!a || !b) return null;
+    const sa = generateSystem(a), sb = to.star === ship.star ? sa : generateSystem(b);
+    const fromP = sysBody(sa, ship.planet != null ? ship.planet : 0) || sa.planets[0], toP = sysBody(sb, to.planet); if (!fromP || !toP) return null;
+    const fs = Ship.loaded(fly(ship), kOf(ship.hullT || 0, Ship.cargoMass(ship)));
+    return { sec: legSec(fs, ship.star, fromP, to.star, toP), fuel: legFuel(fs, ship.star, fromP, to.star, toP) };
+  }
+  function hopGo(ship, to, now) {
+    const h = hop(ship, to); if (!h) return Infinity;
+    burnFuel(ship, h.fuel);
+    if (to.star !== ship.star) eatJump(ship, ship.star, to.star);
+    legFrom(ship, now); ship.mine = null; ship.landed = false; ship.planet = null;
+    return h.sec;
+  }
   // Обратная дорога считается по НАСТОЯЩЕЙ массе трюма в момент отлёта, а не по плану
   // (r.geo — орбиты и звёзды рейса, r.hull — масса корпуса; хранятся в рейсе, он сохраняется).
   function leave(ship, T) {
@@ -2764,7 +2783,7 @@ const Routes = (() => {
   });
   const tickWorld = (tbl, now) => tick(tbl, World.fleet(), now, browserEnv());
 
-  return { exchNet, bringHome, planReach, ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, nextStep, legSec, tpSec, legFuel, setChargeProbe, hexYield, nextAt, where,
+  return { hop, hopGo, exchNet, bringHome, planReach, ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, nextStep, legSec, tpSec, legFuel, setChargeProbe, hexYield, nextAt, where,
     startSupply, supRound, lineStart, linePay, lineMakePay, shipRenew, LINE };
 })();
 // АВТОРЕЙСЫ ФЛОТА ИГРОКА — ШАГ ТАКТА ЯДРА (План «Ядро игры», шаг 3): события по порядку времени, колонии доводятся до минуты прилёта

@@ -1693,6 +1693,10 @@ const Npc = (() => {
       if (m.n === 2) m.why = 'снабжение станций'; }
     if (S.length) for (const [id, B] of Object.entries(carryAll())) if (B.n >= 1 && taskCol(B.star, B.planet)) out.push({ leg2: id, dep: stageDep(id), star: B.star, planet: B.planet, at: S.map(t => ({ star: t.station.star, planet: t.station.planet })), key: B.k, left: B.n, qty: B.n, price: B.pay, why: 'второй этап: груз уже на торговой станции, покупать не нужно' });
     for (const H of Object.values(haulAll())) if (H.n >= 1) out.push({ leg2: H.id, haul: H.dir, dep: keyVal(H.k), star: H.to.star, planet: H.to.planet, at: [H.from], key: H.k, left: H.n, qty: H.n, price: H.pay, why: H.why });
+    // задания игроков (Colony.taskPost): привезти в их колонию, награда — из кошелька игрока
+    for (const x of World.playerColonies ? World.playerColonies() : []) for (const T of (x.col && x.col.ptasks) || []) if (T.left >= 1)
+      out.push({ ptask: T.id, id: 'p' + T.id, star: x.star, planet: x.planet, key: T.k, left: T.left, qty: T.qty, price: T.price, way: 0,
+        owner: Colony.colOwner(x.col), why: 'задание ' + (World.playerName && World.playerName(Colony.colOwner(x.col)) || 'игрока') });
     if (S.length) for (const T of exTasks()) if (T.left >= 1) out.push({ ex: true, t0: T.t0, at: S.map(t => ({ star: t.station.star, planet: t.station.planet })), key: T.k, left: T.left, qty: T.qty, price: Colony.bankExPrice(S[0].station, T.k), why: T.why });
     return out;
   }
@@ -2223,8 +2227,13 @@ const Npc = (() => {
     }
     for (const x of World.traderList()) { const S = x.station;
       if (S && S.star === star && S.planet === planet && !(me && me === x)) { stationPurse(x); return { star, planet, col: S, main: false, station: x.id }; } }
+    for (const x of playerMarkets()) if (x.star === star && x.planet === planet) return x;
     return null;
   }
+  // КОЛОНИИ ИГРОКОВ С АВТОУПРАВЛЕНИЕМ — РЫНОК ТОРГОВЦЕВ (слово пользователя 2026-12-30): цены и количества — col.mgmt (Colony.tradeQuote); товар
+  // торговец на биржу у них не забирает и свой склад там не держит — это порядок колоний NPC
+  const playerMarkets = () => (World.playerColonies ? World.playerColonies() : World.colonyList ? World.colonyList() : []).filter(x => x.col && (x.col.mgmt || x.col.ptasks) && Colony.isPlayerCol(x.col))
+    .map(x => ({ star: x.star, planet: x.planet, col: x.col, main: false, player: true }));
   const npcAt = (star, planet) => (marketAt(star, planet) || {}).col || null;
   // ВСЕ РЫНКИ ДЛЯ РАЗВЕДКИ — КОЛОНИИ И ИХ СУБКОЛОНИИ (2026-12-15): разведка ходила только по World.npcList(), субколоний
   // в памяти торговцев не было ни одной, и их заявки (вода и водород тысячами, бюджет базы ~1 млн) за 20 суток никто не видел.
@@ -2257,6 +2266,7 @@ const Npc = (() => {
       Object.keys(subsOf(e) || {}).filter(key => subsOf(e)[key] && !dead(subsOf(e)[key])).map(key => { const [s2, p2] = key.split(':').map(Number); return { star: s2, planet: p2, col: subsOf(e)[key], main: false }; })));
     // станции торговцев — тоже рынок (ТЗ §8.38 «Биржа станции»); свою торговец пропускает в marketView
     groups.push(World.traderList().filter(x => x.station).map(x => { stationPurse(x); return { star: x.station.star, planet: x.station.planet, col: x.station, main: false, station: x.id }; }));
+    groups.push(playerMarkets());   // колонии игроков с автоуправлением
     for (const places of groups) {
       for (const m of places) {
         const sf = surfaceOf(m.star, m.planet); if (!sf) continue;
@@ -2274,9 +2284,9 @@ const Npc = (() => {
     const seen = {};
     for (const m of marketAll(now, surfaceOf)) {
       if (m.station === t.id) continue;   // своя станция — не рынок
-      if (!m.main && !canReach(tbl, t, m.star)) continue;
+      if (!m.main && !m.player && !canReach(tbl, t, m.star)) continue;   // колония игрока — рынок наравне с основными колониями NPC
       const k = m.star + ':' + m.planet; seen[k] = 1;
-      t.mem[k] = { t: now, q: m.q.map(q => exMine(t, q, m)), pax: m.pax, sub: !m.main };
+      t.mem[k] = { t: now, q: m.q.map(q => exMine(t, q, m)), pax: m.pax, sub: !m.main && !m.player };
     }
     for (const k in t.mem) if (!seen[k] && !marketAt(...k.split(':').map(Number), t)) delete t.mem[k];
   }
@@ -2350,9 +2360,9 @@ const Npc = (() => {
         if (!(ship.cargo[k] >= 1)) delete t.arb[k];
       }
     }
-    if (t.station) holdAtColony(t, e, surf, room, P);
+    if (t.station && !e.player) holdAtColony(t, e, surf, room, P);
     if (e.station != null) { exDeliver(t, ship, e.station, now); shipExArb(tbl, t, ship, e.station, now); }   // чужая торговая станция — та же биржа
-    else exConsign(tbl, t, e, surf, ship, room);   // колония: забрать её товар на биржу (заказ «продать»)
+    else if (!e.player) exConsign(tbl, t, e, surf, ship, room);   // колония NPC: забрать её товар на биржу (заказ «продать»)
     // ПАЁК — СВОЕЙ ВЫРАБОТКОЙ (слово пользователя 2026-12-13): есть ферма на станции — у колонии берём только на дорогу домой
     // (PRODK.LOW суток), полный паёк даёт станция (stationSupply). Покупка на месяц у колоний съедала все деньги торговца:
     // штука пищи 400–1 600 крипты, член экипажа ест 144 в сутки (≈ 100 тыс. за 10 суток у большинства торговцев).

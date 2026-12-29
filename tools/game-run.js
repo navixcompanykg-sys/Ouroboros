@@ -25,7 +25,7 @@ const ctx = { Math: GMath, console, Date: GDate, JSON, Object, Array, Number, St
 ctx.globalThis = ctx; ctx.window = ctx;
 vm.createContext(ctx);
 for (const f of ['js/core.js', 'js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js', 'js/ships.js', 'js/components.js', 'js/parts-preset.js',
-  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js'])
+  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js', 'js/combat.js', 'js/autotask.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
 const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/parts.json'), 'utf8')));
 ctx.Colony.setHoldUnit(ctx.partParam(tbl, 'cargo', 'capSolid', 1) + ctx.partParam(tbl, 'cargo', 'capGas', 1));

@@ -69,7 +69,7 @@
     // торговцы; бюджет 60 мс — такт NPC дорогой, отставание догоняется за несколько пульсов; в сетевой игре — сервер) → hull (масса
     // корпуса для ручного полёта) → fleet (авторейсы) → ship (активный корабль) → colonies (колонии игрока). Здесь — только показ.
     const now = Date.now();
-    const res = Core.tick(now, { tbl, surfaceOf, budget: 60, only: ['start', 'hull', 'fleet', 'ship', 'colonies'].concat(typeof Npc !== 'undefined' && !NET ? ['npc'] : []) });
+    const res = Core.tick(now, { tbl, surfaceOf, budget: 60, only: ['start', 'hull', 'fleet', 'tasks', 'ship', 'colonies'].concat(typeof Npc !== 'undefined' && !NET ? ['npc'] : []) });
     // Масса корпуса — для ручного полёта с грузом (Ship.flightK): у экранов системы и галактики
     // таблицы нет при открытии, они берут её отсюда.
     // Первый такт с таблицей — тоже повод пересчитать: до неё экраны считали корабль запасным
@@ -119,7 +119,7 @@
   function routeGuard() {
     const ship = World.active();
     let el = document.getElementById('route-guard');
-    if (!ship.route) { if (el) location.reload(); return; }
+    if (!ship.route && !ship.task) { if (el) location.reload(); return; }
     if (!el) {
       el = document.createElement('div');
       el.id = 'route-guard';
@@ -130,17 +130,17 @@
         const b = e.target.closest('button'); if (!b) return;
         const s = World.active();
         if (b.dataset.g === 'colony') location.href = World.planetUrl(s.route ? s.route.home.star : s.star, s.route ? s.route.home.planet : s.planet);
-        if (b.dataset.g === 'stop') { Routes.stop(s, Date.now()); World.save(); routeGuard(); }
+        if (b.dataset.g === 'stop') { if (s.task) Ship.setTask(s, null); else Routes.stop(s, Date.now()); World.save(); routeGuard(); }
         if (b.dataset.g === 'pick') { const o = World.fleet().find(x => x.id === +b.dataset.id); if (o) { World.setActive(o.id); location.href = Notify.shipUrl(o); } }
       });
     }
-    const others = World.fleet().filter(x => x.id !== ship.id && !x.route);
+    const others = World.fleet().filter(x => x.id !== ship.id && !x.route && !x.task);
     const btn = 'style="margin:4px;padding:8px 14px;border-radius:8px;border:1px solid #3a4a66;background:#16203a;color:#dfe6f2;cursor:pointer"';
     el.innerHTML = '<div style="max-width:440px;padding:18px 20px;border-radius:12px;background:#0d1424;border:1px solid #2a3858">'
-      + '<div style="font-weight:600;margin-bottom:6px">' + shipLabel(ship) + ' в авторейсе</div>'
-      + '<div style="opacity:.85;margin-bottom:12px">' + Routes.status(ship, Date.now()) + '. Корабль ведёт колония — вручную им сейчас не управлять.</div>'
+      + '<div style="font-weight:600;margin-bottom:6px">' + shipLabel(ship) + (ship.task ? ' на автозадаче' : ' в авторейсе') + '</div>'
+      + '<div style="opacity:.85;margin-bottom:12px">' + (ship.task ? AutoTask.status(ship) : Routes.status(ship, Date.now())) + '. Корабль ведёт автомат — вручную им сейчас не управлять.</div>'
       + '<button data-g="colony" ' + btn + '>К колонии</button>'
-      + (ship.route.stop ? '' : '<button data-g="stop" ' + btn + '>Снять с рейса</button>')
+      + (ship.route && ship.route.stop ? '' : '<button data-g="stop" ' + btn + '>' + (ship.task ? 'Снять задачу' : 'Снять с рейса') + '</button>')
       + others.map(o => '<button data-g="pick" data-id="' + o.id + '" ' + btn + '>Взять ' + shipLabel(o) + '</button>').join('')
       + '</div>';
   }

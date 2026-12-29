@@ -26,6 +26,10 @@ https://github.com/navixcompanykg-sys/Ouroboros, ветка `main` (v2). Отт�
   до сервера и откатится поправкой). Кошелёк для сделок — `World.purse()`. Такт мира — шаги `Core.stage` (npc, start, hull, fleet, ship, colonies),
   хозяева такта (heartbeat.js, game-server.js, game-run.js) зовут только `Core.tick`; связь colony.js ↔ npc.js — `Core.provide`/`Core.service`.
   Полёт — `js/flight.js` (`Flight.step/estimate/travelStep`), экран даёт мир полёта (`flightW`); проверка переноса полёта — совпадение прикидки.
+- **КОЛОНИЯ ИГРОКА НЕ СТРОИТ САМА** (ТЗ §8.41, слово пользователя 2026-12-30): `Colony.isPlayerCol` → `autoStep` null; склад и торговля — `col.mgmt`
+  (`Colony.setMgmt`), задания — `col.ptasks` (`Colony.taskPost`); снос при долгах — от последних построек. Колония NPC — прежние правила, их не трогать.
+  **Корабли игрока — автозадачи** (`js/autotask.js`, шаг такта `tasks`, `Ship.setTask`, раздел «Рейсы» — `js/autotask-ui.js`), прежние `Routes` у
+  игрока только снимаются; новая страница с тактом — подключать `combat.js` и `autotask.js` (после npc.js).
 - Числа ресурсов — только из таблицы пользователя (через `tools/balance.js`), не подгонять вручную. Всё, чего в таблице нет (частоты звёзд, жизни, эффекты ЧД, размеры), — допущения в коде, помечены комментариями.
 
 ## Уроки прошлых проектов

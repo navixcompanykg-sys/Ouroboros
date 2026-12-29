@@ -10,7 +10,7 @@ const TasksUI = (() => {
   const purse = { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
   const bodyName = (s, p) => { const st = World.galaxy().stars[s], b = st && sysBody(generateSystem(st), p); return b ? b.name : st ? st.name : '—'; };
   const kpc = (a, b) => { const g = World.galaxy().stars; return Math.hypot(g[a].x - g[b].x, g[a].y - g[b].y).toFixed(2).replace('.', ',') + ' кпк'; };
-  const npcCol = (s, p) => (World.npcList().find(e => e.star === s && e.planet === p) || {}).col || null;
+  const npcCol = (s, p) => (World.npcList().find(e => e.star === s && e.planet === p) || {}).col || (typeof Core !== 'undefined' ? Core.colonyAt(s, p) : null);
   const station = (s, p) => { const T = World.traderList().find(t => t.station && t.station.star === s && t.station.planet === p); return T ? (Npc.stationPurse ? Npc.stationPurse(T) : T.station) : null; };   // кошелёк станции — торговца
   const row = (head, sub, btn) => `<div class="task-row"><div><b>${head}</b><span>${sub}</span></div>${btn || ''}</div>`;
   function html(ship, star, planet) {
@@ -28,11 +28,22 @@ const TasksUI = (() => {
         out.push(row(`${esc(resName(T.key))}: довезти ${n0(T.left)} в ${esc(bodyName(T.star, T.planet))}`, `${kpc(star, T.star)}. Оплата ${n0(T.left * T.price)}, залог ${n0(T.left * T.dep)} — вернётся при сдаче${T.haul ? '. ' + esc(T.why) : ''}`,
           btn('pick', T.leg2, w ? W(w) : 'Взять под залог', can >= 1 && !b && !w))); } }
       else if (T.ex) { if (S) give(T.left, T.price, 'Задание биржи: ' + T.why, wait('ex', 'e' + T.t0)); }
+      else if (T.ptask) { if (T.star === star && T.planet === planet && T.owner !== Colony.me()) give(T.left, T.price, 'Задание игрока: награда из его кошелька', 0); }
       else if (T.star === star && T.planet === planet) give(T.left - T.way, T.price, 'Зачем: ' + T.why + (T.way >= 1 ? '. Ещё ' + n0(T.way) + ' уже в пути' : ''), wait(star + ':' + planet, 'd' + T.id));
     }
     // первый этап: по товару, как принимает станция (одна строка на товар)
     if (S) for (const G of Npc.stageKeys(null, Colony.me())) { const have = haveOf(ship, G.k), mine = S.bankTask && S.bankTask.k === G.k ? S.bankTask.left : 0, left = G.left - mine; if (!(left >= 1)) continue;   // свой заказ станции — строкой выше
       out.push(row(`${esc(resName(G.k))}: привезти сюда ${n0(left)}`, `Для колоний и других станций, по ${n0(G.price)} за штуку. В трюме ${n0(have)}`, btn('give', G.k, have >= 1 ? 'Сдать ' + n0(Math.min(have, left)) : 'Сдать', have >= 1))); }
+    // СВОЯ КОЛОНИЯ — СВОИ ЗАДАНИЯ (Colony.taskPost / taskCancel): что привезти, сколько, награда за штуку из вашего кошелька при сдаче
+    const own = World.colony && World.colony(star, planet);
+    if (own && Colony.isPlayerCol(own)) {
+      for (const T of own.ptasks || []) out.push(row(`Ваше задание: ${esc(resName(T.k))} — привезти ${n0(T.left)} из ${n0(T.qty)}`, `Награда ${n0(T.price)} за штуку, всего ${n0(T.left * T.price)}`,
+        `<button data-task="tcancel" data-id="${T.id}" data-star="${star}" data-planet="${planet}">Снять</button>`));
+      const opts = RAW_ALL.map(r => r.key).concat(COMPONENTS.flatMap(c => [1, 2, 3].map(t => c.key + t))).map(k => `<option value="${k}">${esc(resName(k))}</option>`).join('');
+      out.push(`<div class="task-row task-post"><div><b>Новое задание вашей колонии</b><span>Привезут торговцы NPC и другие игроки; награда — из вашего кошелька при сдаче</span>` +
+        `<div class="task-form"><select id="pt-k">${opts}</select><input id="pt-n" type="number" min="1" step="1" placeholder="сколько"><input id="pt-p" type="number" min="1" step="1" placeholder="награда за шт."></div></div>` +
+        `<button data-task="tpost" data-id="new" data-star="${star}" data-planet="${planet}">Разместить</button></div>`);
+    }
     const place = S || npcCol(star, planet);
     return `<div class="task-box">${out.join('') || '<div class="note">' + (place ? 'Здесь сейчас заданий нет.' : 'Задания выдают колонии NPC и торговые станции.') + '</div>'}` +
       (!here && out.length ? '<div class="note">Чтобы сдать или взять груз, посадите сюда активный корабль.</div>' : '') +
@@ -60,7 +71,14 @@ const TasksUI = (() => {
     return msg;
   }
   function click0(b, tbl, ship, surf) {
-    const act = b.dataset.task, id = b.dataset.id; if (!ship.landed) return 'Корабль не на планете';
+    const act = b.dataset.task, id = b.dataset.id;
+    if (act === 'tpost' || act === 'tcancel') {   // свои задания — с экрана своей колонии, корабль не нужен
+      const col = World.colony(+b.dataset.star, +b.dataset.planet); if (!col) return 'Колонии нет';
+      if (act === 'tcancel') return Colony.taskCancel(col, +id) ? 'Задание снято' : 'Задание уже закрыто';
+      const v = s => (document.getElementById(s) || {}).value, r = Colony.taskPost(col, v('pt-k'), v('pt-n'), v('pt-p'));
+      return r.err ? 'Не вышло: ' + r.err : 'Задание размещено: ' + resName(r.k) + ', ' + n0(r.qty) + ' по ' + n0(r.price);
+    }
+    if (!ship.landed) return 'Корабль не на планете';
     const free = Ship.cargoFree(tbl, ship, Ship.stats(tbl, ship));
     if (act === 'pick') { const w = purse.get(), n = station(ship.star, ship.planet) || id.startsWith('h|') ? Npc.stagePick(ship, id, free, purse, 0, Colony.me()) : 0; return n ? 'Взято ' + n0(n) + ' шт., залог ' + n0(w - purse.get()) : 'Не вышло: нет места, денег на залог или колония сейчас не примет'; }
     if (act === 'back') { const d = (ship.bankBox || {}).n * ((ship.bankBox || {}).dep || 0); const H = (ship.bankBox || {}).haul; if (H ? !(H.from.star === ship.star && H.from.planet === ship.planet) : !station(ship.star, ship.planet)) return H ? 'Вернуть можно там, где взяли' : 'Вернуть можно на торговой станции'; Npc.stageBack(ship, purse); return 'Груз возвращён, залог ' + n0(d || 0) + ' на счёте'; }

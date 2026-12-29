@@ -42,6 +42,7 @@ const Core = (() => {
     for (const e of W.colonyList ? W.colonyList() : []) if (e.star === s0 && e.planet === p0) return e.col;
     for (const e of W.npcList ? W.npcList() : []) { if (e.star === s0 && e.planet === p0) return e.col; const s = (e.col.npcSubs || {})[k]; if (s) return s; }
     for (const t of W.traderList ? W.traderList() : []) { const S = t.station; if (!S) continue; if (S.star === s0 && S.planet === p0) return S; const s = (S.npcSubs || {})[k]; if (s) return s; }
+    const O = W.raw && W.raw().ocol; if (O && O[k]) return O[k];   // колония другого игрока (сетевая игра: видимая, с автоуправлением или заданиями)
     return null;
   }
   function get(a) {

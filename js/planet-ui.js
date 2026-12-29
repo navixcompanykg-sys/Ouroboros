@@ -50,6 +50,7 @@ const PlanetUI = (() => {
     const now = Date.now();
     // Авторейсы всего флота — первыми: прилёт к колонии доводит её до своей минуты и выгружается.
     Routes.tickWorld(tbl, now);
+    Core.tick(now, { tbl, only: ['tasks'] });   // автозадачи кораблей игрока (js/autotask.js)
     const ship = World.active();
     Ship.rememberHull(tbl, ship);   // масса корпуса для ручного полёта с грузом (Ship.flightK)
     const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
@@ -106,14 +107,14 @@ const PlanetUI = (() => {
     $('p-lb').innerHTML = panelShips();
     $('p-rt').innerHTML = panelColony();
     $('p-rm').innerHTML = panelBuildings();   // здания — свой блок, не часть сводки колонии
-    $('p-rb').innerHTML = panelStock();
+    if (!$('p-rb').contains(document.activeElement) || document.activeElement === $('p-rb')) $('p-rb').innerHTML = panelStock();   // поле автоуправления в работе — не сбивать ввод
     $('vtabs').innerHTML = SECTIONS.map(v => '<button class="vt' + (view === v[0] && sectOpen ? ' on' : '') +
       '" data-view="' + v[0] + '">' + v[1] + '</button>').join('');
     if (PlanetUI.renderLayersHook) PlanetUI.renderLayersHook();   // кнопки слоёв живут в панели планеты
     stackPanels();                                                // нижние панели — сразу под верхними
     // Раздел — поверх карты, открывается кнопкой снизу.
     $('sect-wrap').hidden = !sectOpen;
-    const typing = document.activeElement && document.activeElement.tagName === 'INPUT' && $('sect-body').contains(document.activeElement);
+    const typing = document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName) && $('sect-body').contains(document.activeElement);
     if (sectOpen && !typing) {             // игрок печатает число — раздел не перерисовываем, иначе поле теряет фокус
       $('sect-body').innerHTML = (view === 'ship' ? shipView(ship, st, here, sel)
         : view === 'wh' ? whView(ship, st, here)
@@ -359,7 +360,23 @@ const PlanetUI = (() => {
   }
 
   // Склад: сперва сырьё, потом компоненты по уровням A/B/C; рядом — сколько не хватает на содержание.
-  const WH_TABS = [['have', 'На складе'], ['mine', 'Добыча'], ['prod', 'Производство']];
+  const WH_TABS = [['have', 'На складе'], ['mine', 'Добыча'], ['prod', 'Производство'], ['auto', 'Автоуправление']];
+  // АВТОУПРАВЛЕНИЕ КОЛОНИЕЙ ИГРОКА (Colony.setMgmt; слово пользователя 2026-12-30): по товару — держать, минимум, цена продажи, цена покупки.
+  // Продаётся всё сверх минимума, покупается недостача до «держать», производство делает компонент с наибольшей недостачей. Ноль — не задано.
+  function whAuto(col) {
+    if (!Colony.isPlayerCol(col)) return '<div class="note">Автоуправление — только у своей колонии.</div>';
+    const M = col.mgmt || {}, have = k => RAW_ALL.some(r => r.key === k) ? (col.stock || {})[k] || 0 : (col.comp || {})[k] || 0;
+    const raw = RAW_ALL.map(r => r.key), comp = [];
+    for (const c of COMPONENTS) for (const t of [1, 2, 3]) comp.push(c.key + t);
+    const keys = raw.concat(comp).filter((k, i) => i < raw.length || M[k] || have(k) >= 1);
+    const inp = (k, f) => '<input type="number" min="0" step="1" data-mg="' + k + '|' + f + '" value="' + ((M[k] || {})[f] || '') + '" placeholder="0">';
+    const val = k => RESOURCE_VALUE[k] != null ? RESOURCE_VALUE[k] : typeof valueOfComp === 'function' ? valueOfComp(k.slice(0, -1), +k.slice(-1)) : 0;
+    const row = k => '<span title="ценность ' + n0(val(k)) + '">' + resName(k) + '</span><span class="v">' + n0(have(k)) + '</span>' +
+      inp(k, 'keep') + inp(k, 'min') + inp(k, 'sell') + inp(k, 'buy');
+    return '<div class="note">Сверх минимума — продажа по вашей цене, до «держать» — покупка по вашей цене, недостачу компонентов делает производство. ' +
+      'Содержание и добыча — сами, стройка — только по вашему приказу. 0 — не задано.</div>' +
+      '<div class="mgmt"><b>Товар</b><b>Есть</b><b>Держать</b><b>Минимум</b><b>Продажа</b><b>Покупка</b>' + keys.map(row).join('') + '</div>';
+  }
   // ДОБЫЧА ПРОТИВ СОДЕРЖАНИЯ (решение пользователя 2026-12-10: «сколько добывается, сколько нужно на
   // содержание и разница — зелёным чего больше, красным чего меньше»). Добыча — Colony.summary.rate
   // (за такт), содержание — Colony.upkeepGap.needRaw (за сутки), приводим к такту. Своих расчётов
@@ -410,6 +427,7 @@ const PlanetUI = (() => {
       '<button class="vt' + (whTab === t[0] ? ' on' : '') + '" data-wh="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>';
     if (whTab === 'mine') return '<div class="ph">Склад</div>' + tabs + whMine(col);
     if (whTab === 'prod') return '<div class="ph">Склад</div>' + tabs + whProd(col);
+    if (whTab === 'auto') return '<div class="ph">Склад</div>' + tabs + whAuto(col);
     const G = Colony.upkeepGap(col);
     let out = '<div class="ph">Склад</div>' + tabs + '<div class="wh">';
     // ВЕСЬ ПЕРЕЧЕНЬ СЫРЬЯ, ДАЖЕ НУЛЕВОЙ (решение пользователя 2026-12-09: «склад должен показывать
@@ -804,7 +822,11 @@ const PlanetUI = (() => {
       '<div class="note">Задание при вылете: ' + (need || 'нужды закрыты — берёт сверх, что ценнее') + '.' +
       (stops ? ' Стоянки: ' + stops + '.' : '') + ' В пути корабль задание не меняет; новый лист — дома.</div>';
   }
+  // РАЗДЕЛ «РЕЙСЫ» — АВТОЗАДАЧИ (js/autotask-ui.js); прежний авторейс колонии у активного корабля — ниже, только чтобы его снять
   function routeView(ship, here) {
+    return AutoTaskUI.html({ star: ctxRef.gstar.id, planet: ctxRef.planet.index }) + (ship.route ? oldRouteView(ship, here) : '');
+  }
+  function oldRouteView(ship, here) {
     const T = ROUTE_TARGETS;
     let head = '<h4>Авторейсы</h4><div class="sub">Колония сама гоняет корабль: долетел → копает гекс, пока не забит трюм → ' +
       'везёт домой → выгружает и выбирает следующую цель. Сканер смотрит свою систему и ' + Routes.ROUTE.STARS +
@@ -964,10 +986,8 @@ const PlanetUI = (() => {
       return '<button class="bl" data-open="' + B.key + '"><span>' + B.name + (n ? ' ×' + n : '') + ' · ' + B.cells + '/' + HEX_CELLS +
         '<i>' + (err || B.desc) + '</i></span><b>' + (err ? '—' : 'можно') + '</b></button>';
     }).join('');
-    const auto = '<div class="actions"><button data-act="auto" class="' + (col.auto ? 'primary' : '') + '">' +
-      (col.auto ? 'Автостройка включена — выключить' : 'Включить автостройку') + '</button></div>' +
-      '<div class="note">Автостройка сама ставит шахты, производство, фермы, купола для роста населения, ' +
-      'майнинг-фермы под жалованье и очистные при высокой токсичности. Строить вручную можно всегда.</div>';
+    const auto = '<div class="note">Колония сама не строит — только по вашему приказу. Содержание и добыча идут сами; не хватает на содержание — ' +
+      'сносится последнее построенное. Склад, цены и производство — «Склад → Автоуправление».</div>';
     // Улучшения стоящих зданий (пока — очистные: компоненты 3 уровня, −10 радиации за ступень).
     const ups = Colony.live(col).filter(b => COL_BUILDING[b.kind].upgrade || COL_BUILDING[b.kind].upgrades).map(b => {
       const U = Colony.upgradeSpec(COL_BUILDING[b.kind], b.lvl + 1), err = Colony.canUpgrade(col, b);
@@ -1083,6 +1103,10 @@ const PlanetUI = (() => {
   // ---------- действия ----------
   function bind() {
     ExchangeUI.bind(() => ({ tbl, ship: World.active() }));
+    AutoTaskUI.bind(() => ({ star: ctxRef.gstar.id, planet: ctxRef.planet.index }), () => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); render(); });
+    // поле автоуправления: держать / минимум / цены — командой ядра (Colony.setMgmt)
+    document.addEventListener('change', e => { const i = e.target.closest && e.target.closest('#p-rb [data-mg]'); if (!i) return;
+      const col = shownCol(); if (!col) return; const [k, f] = i.dataset.mg.split('|'); Colony.setMgmt(col, k, f, i.value); World.save(); i.blur(); render(); });
     document.addEventListener('click', e => {
       // Вкладки живут в НИЖНЕЙ ЛЕНТЕ (#vtabs), а не в панели: после переноса их перестало
       // ловить, и разделы не переключались.
@@ -1299,6 +1323,7 @@ const PlanetUI = (() => {
     const o = Npc.ownedAt(st).find(x => x.planet === pl);
     const gs = World.galaxy().stars;
     if (o) return { col: o.col, color: o.color, who: (o.sub ? 'вахта колонии ' : 'колония ') + ((gs[o.home.star] || {}).name || '') };
+    { const oc = (World.raw().ocol || {})[st + ':' + pl]; if (oc) return { col: oc, color: '#7fb6ff', who: 'колония игрока ' + (World.playerName(oc.owner) || '') }; }   // сетевая игра
     for (const t of (typeof World.traderList === 'function' ? World.traderList() : []))
       if (t.station && t.station.star === st && t.station.planet === pl)
         return { col: Npc.stationPurse ? Npc.stationPurse(t) : t.station, color: Npc.traderColor(t), who: 'станция торговца #' + (t.id - Npc.TRADER_ID) };   // кошелёк станции — торговца

@@ -694,3 +694,20 @@ body.map #gun-menu { align-self: flex-end; }
   body.map #tools.menu #tools-list > * { padding: 8px 12px; font-size: 13px; }
   body.map #g-guns { max-height: 34vh; }
 }
+
+/* Склад → Автоуправление (planet-ui.js whAuto): товар, есть, держать, минимум, продажа, покупка */
+.mgmt { display: grid; grid-template-columns: minmax(52px, 1fr) minmax(34px, auto) repeat(4, minmax(36px, 52px)); gap: 3px 4px; align-items: center; font-size: 12px; }
+.mgmt b { font-weight: 600; opacity: .7; font-size: 10px; line-height: 1.1; overflow-wrap: anywhere; }
+.mgmt > span:nth-child(6n+1) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mgmt input { width: 100%; min-width: 0; box-sizing: border-box; padding: 2px 4px; font: inherit; background: #0c1426; color: inherit; border: 1px solid #2a3858; border-radius: 4px; }
+.task-form { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.task-form select, .task-form input { flex: 1 1 90px; min-width: 0; padding: 3px 5px; font: inherit; background: #0c1426; color: inherit; border: 1px solid #2a3858; border-radius: 4px; }
+
+/* Раздел «Рейсы» — автозадачи (js/autotask-ui.js) */
+.at-ship { border: 1px solid #2a3858; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+.at-h { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; } .at-h span { opacity: .8; font-size: 12px; }
+.at-c { font-size: 12px; opacity: .8; margin: 2px 0 4px; }
+.at-row, .at-stop { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 3px 0; font-size: 12px; }
+.at-row input, .at-stop input, .at-ship select { min-width: 0; max-width: 100%; padding: 2px 4px; font: inherit; background: #0c1426; color: inherit; border: 1px solid #2a3858; border-radius: 4px; }
+.at-row input { flex: 1 1 140px; } .at-stop input { width: 70px; }
+.at-pts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }

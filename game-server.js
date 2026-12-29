@@ -39,7 +39,7 @@ vm.createContext(ctx);
 let doc = loadDoc();
 store['ouro.v3'] = JSON.stringify(Object.assign({}, doc.shared, { fleet: [deadDummy()], trader: true }));
 for (const f of ['js/core.js', 'js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js', 'js/ships.js', 'js/flight.js', 'js/components.js', 'js/parts-preset.js',
-  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js'])
+  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js', 'js/combat.js', 'js/autotask.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
 const { World, Npc, Colony, Ship, Routes, Core } = ctx;
 const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(DATA, 'parts.json'), 'utf8')));
@@ -92,6 +92,8 @@ World.purseHook = o => { const p = doc.players[String(o).slice(7)]; if (!p) retu
 // Флоты игроков для NPC (World.playerFleets → Npc.allShips/boxShips): все игроки, у каждого свой хозяин; останки — живущие (как World.wrecks)
 World.fleetsHook = () => Object.values(doc.players).filter(p => p.slice.fleet).map(p => ({ owner: p.slice.me, fleet: p.slice.fleet,
   wrecks: (p.slice.wrecks || []).filter(s => !s.scrapped && now() - (s.deadAt || 0) < World.WRECK_MS) }));
+// Колонии всех игроков (World.playerColonies → задания игроков в Npc.taskList, колонии игроков как рынок торговцев NPC)
+World.colsHook = () => Object.values(doc.players).flatMap(p => Object.entries(p.slice.col || {}).map(([k, col]) => { const [s, pl] = k.split(':').map(Number); return { star: s, planet: pl, col }; }));
 function withView(st, p, fn) { World.adopt(st); try { return fn(); } finally { takeBack(World.raw(), p); } }
 
 // ---------- правки сервера в срезе игрока, который в сети ----------
@@ -223,7 +225,7 @@ function tick() {
   try { withView(beatView(), null, () => Core.tick(T, { tbl, surfaceOf, budget: BEAT_BUDGET, only: ['npc'] })); } catch (e) { console.error('такт мира', e); }
   // хозяйство КАЖДОГО игрока — у сервера (шаги такта ядра, тот же код, что пульс страницы); страница игрока в сети считает то же наперёд
   for (const p of Object.values(doc.players)) { if (!p.slice.fleet) continue;
-    try { withView(playerView(p), p, () => Core.tick(T, { tbl, surfaceOf, only: ['hull', 'fleet', 'ship', 'colonies'] })); } catch (e) { console.error('игрок ' + p.id, e); } }
+    try { withView(playerView(p), p, () => Core.tick(T, { tbl, surfaceOf, only: ['hull', 'fleet', 'tasks', 'ship', 'colonies'] })); } catch (e) { console.error('игрок ' + p.id, e); } }
   for (const [p, was] of sig) { const now_ = sliceSig(p), ids = Object.keys(now_).filter(k => was[k] !== now_[k]); if (ids.length) noteFix(p, ids); }
   beatMs = performance.now() - t0; beats++;
   broadcast();
@@ -256,6 +258,8 @@ function visible(p) { const V = visStars(p), out = {}, at = k => V.has(+String(k
   for (const t of doc.shared.traders || []) { const S = t.station, st = [S && S.star, t.ship && t.ship.star, t.ship2 && t.ship2.star, t.rescue && t.rescue.star]
       .concat(((S && S.fleet) || []).map(s => s.star), Object.keys((S && S.npcSubs) || {}).map(k => +k.split(':')[0]));
     if (st.some(x => x != null && V.has(+x))) out['t|' + t.id] = t; }
+  // колонии ДРУГИХ игроков у видимых звёзд — если с ними можно торговать или сдать задание (автоуправление, задания)
+  for (const q of Object.values(doc.players)) if (q !== p) for (const [k, col] of Object.entries(q.slice.col || {})) if ((col.mgmt || col.ptasks) && at(k)) out['oc|' + k] = col;
   out.x = exLite(); return out; }
 // Сводка всей галактики для карт — тем же кодом игры, на мире сервера: звёзды колоний NPC, станции торговцев, связи порталов, корабли точками,
 // задания банка (Npc.taskList / stageKeys — с местами заданий этого игрока)
@@ -378,6 +382,7 @@ function entity(path_, p) {
     case 'ts': { const t = tr(); return t && (b === 'r' ? t.rescue : b === '2' ? t.ship2 : t.ship); }
     case 'sf': { const t = tr(); return t && t.station && (t.station.fleet || []).find(s => String(s.id) === b); }
     case 'x': return World.exchange();
+    case 'oc': { for (const q of Object.values(doc.players)) { const c = (q.slice.col || {})[a]; if (c) return c; } return null; }
     case 'ps': return World.fleet().find(s => String(s.id) === a);
     case 'pc': return (World.raw().col || {})[a];
     case 'su': { const [s, pl] = a.split(':'); return surfaceOf(+s, +pl); }

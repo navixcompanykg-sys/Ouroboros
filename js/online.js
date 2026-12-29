@@ -36,13 +36,15 @@
     // знакомый предмет пришёл частью — только изменившиеся поля (game-server.js sharedFor)
     const put = (dst, v) => { if (v && v.$p) { if (dst) { for (const f of v.del) delete dst[f]; Object.assign(dst, v.set); } return dst; } if (dst) { patch(dst, v); return dst; } return v; };
     for (const k in sh.ents) { const v = sh.ents[k], [kind, id] = k.split('|');
-      if (v && v.$p) { const dst = kind === 'n' ? st.npc[id] : kind === 't' ? st.traders.find(t => String(t.id) === id) : k === 'x' ? st.exchange : null; if (!dst) { lost.push(k); continue; } put(dst, v); continue; }
+      if (v && v.$p) { const dst = kind === 'n' ? st.npc[id] : kind === 't' ? st.traders.find(t => String(t.id) === id) : k === 'x' ? st.exchange : kind === 'oc' ? (st.ocol || {})[id] : null; if (!dst) { lost.push(k); continue; } put(dst, v); continue; }
       if (kind === 'n') { if (st.npc[id]) patch(st.npc[id], v); else st.npc[id] = v; }
       else if (kind === 't') { const o = st.traders.find(t => String(t.id) === id); if (o) patch(o, v); else st.traders.push(v); }
-      else if (k === 'x') { if (st.exchange) patch(st.exchange, v); else st.exchange = v; } }
+      else if (k === 'x') { if (st.exchange) patch(st.exchange, v); else st.exchange = v; }
+      else if (kind === 'oc') { const O = st.ocol = st.ocol || {}; if (O[id]) patch(O[id], v); else O[id] = v; } }   // колония другого игрока
     const keep = new Set(sh.keep);
     for (const k in st.npc) if (!keep.has('n|' + k)) delete st.npc[k];
     st.traders = st.traders.filter(t => keep.has('t|' + t.id));
+    for (const k in st.ocol || {}) if (!keep.has('oc|' + k)) delete st.ocol[k];
     if (sh.misc) for (const k in sh.misc) st[k] = sh.misc[k];
     vers = sh.vers || {}; for (const k of lost) delete vers[k];   // части не к чему приложить — в следующий раз предмет придёт целиком
     if (sh.views) views = sh.views;
@@ -86,6 +88,7 @@
     for (const t of World.traderList()) { m.set(t, 't|' + t.id); if (t.ship) m.set(t.ship, 'ts|' + t.id + '|1'); if (t.ship2) m.set(t.ship2, 'ts|' + t.id + '|2'); if (t.rescue) m.set(t.rescue, 'ts|' + t.id + '|r');
       const S = t.station; if (S) { m.set(S, 'st|' + t.id); for (const k in S.npcSubs || {}) m.set(S.npcSubs[k], 'sts|' + t.id + '|' + k); for (const s of S.fleet || []) m.set(s, 'sf|' + t.id + '|' + s.id); } }
     m.set(World.exchange(), 'x');
+    for (const k in World.raw().ocol || {}) m.set(World.raw().ocol[k], 'oc|' + k);
     where = m;
   }
   function find(path) {   // адрес → свой предмет (обратная сторона index)
@@ -125,7 +128,7 @@
   }
   // Действия, которые всегда меняют общий мир (биржа, задания банка, груз в космосе), и действия над чужим предметом (колония NPC, станция)
   const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy'], World: ['lootTake', 'lootAdd', 'amTake'] };
-  const WHEN_SHARED = { Colony: ['trade', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder'],
+  const WHEN_SHARED = { Colony: ['trade', 'taskPost', 'taskCancel', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder'],
     Ship: ['refuel', 'recharge', 'load', 'unload', 'unloadOne', 'tpFill'] };
   function wrap() {
     // Colony, Ship, Npc, World — объявлены const в своих файлах: на window их нет, берём по имени
