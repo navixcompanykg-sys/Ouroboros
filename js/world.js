@@ -415,3 +415,5 @@ const World = (() => {
     planetUrl: (id, p) => `planet.html?g=${seed}&star=${id}&p=${p}`,
   };
 })();
+// Сетевая игра (js/online.js): смена места корабля уходит серверу приказом — обёртки ставятся до того, как экраны начнут звать World
+if (typeof OURO_WORLD_HOOK === 'function') OURO_WORLD_HOOK(World);

@@ -11,6 +11,8 @@
 //     Нет соединения — прежний опрос /api/push + /api/shared.
 //   • NPC видят флоты всех игроков (World.fleetsHook): спасают корабли в SOS, берут на трос, угоняют, разбирают останки. Такая правка в срезе
 //     игрока, который в сети, — поправка с номером (p.rev): странице уходят изменённые корабли и колонии, присылка со старым номером их не затирает.
+//   • МЕСТО КОРАБЛЕЙ ИГРОКА — У СЕРВЕРА: звезду, планету, посадку и межзвёздный перелёт меняют только приказы страницы (order), сервер их проверяет
+//     и исполняет тем же World.setShip / setCurrent / setTravel; в присланном срезе эти поля берутся серверные.
 // Хозяин-игрок — 'player:<номер>' (World.me), чтобы лоты, заказы и склады разных игроков не смешивались. Мир — data/world-online.json
 // (раз в минуту и при выходе); первый раз собирается из data/save-auto.json, его игрок — номер 1, его забирает первый вошедший.
 // Расчётов игры здесь нет — только загрузка того же кода, что у страницы, хранение и обмен (docs/ТЗ/Сеть.md).
@@ -101,10 +103,13 @@ function sliceSig(p) { const m = {};
 function fixIds(p, rev) { const L = fixLog.get(p.id) || []; if (!L.length || L[0].rev > rev + 1) return null;
   const ids = new Set(); for (const f of L) if (f.rev > rev) for (const i of f.ids) ids.add(i); return ids; }
 function ownMsg(p, rev) { const ids = fixIds(p, rev), has = k => !ids || ids.has(k);
-  return { t: 'own', rev: p.rev || 0, ships: sliceShips(p.slice).filter(s => has('s' + s.id)),
-    col: Object.fromEntries(Object.entries(p.slice.col || {}).filter(([k]) => has('c' + k))) }; }
-function noteFix(p, ids) { p.rev = (p.rev || 0) + 1; const L = fixLog.get(p.id) || []; L.push({ rev: p.rev, ids }); fixLog.set(p.id, L.slice(-100));
-  fixStat.n++; const m = ownMsg(p, p.rev - 1); for (const ws of conns) if (ws.p === p) ws.send(m); }
+  const sl = p.slice;
+  return { t: 'own', rev: p.rev || 0, ack: p.ordAck || 0, ships: sliceShips(sl).filter(s => has('s' + s.id)),
+    col: Object.fromEntries(Object.entries(sl.col || {}).filter(([k]) => has('c' + k))),
+    place: { star: sl.star, ship: sl.ship || null, travel: sl.travel || null, active: sl.active } }; }
+function noteFix(p, ids, extra) { p.rev = (p.rev || 0) + 1; const L = fixLog.get(p.id) || []; L.push({ rev: p.rev, ids }); fixLog.set(p.id, L.slice(-100));
+  fixStat.n++; const m = Object.assign(ownMsg(p, p.rev - 1), extra || {}); for (const ws of conns) if (ws.p === p) ws.send(m); lastFix.set(p.id, m); }
+const lastFix = new Map();   // последняя поправка игрока — для ответа опросу (в памяти)
 const fixStat = { n: 0, stale: 0 };
 // присланный срез; устарел (rev < p.rev — поправки сервера страница ещё не приложила) — поправленное остаётся серверным
 function takeSlice(p, slice, rev) {
@@ -113,8 +118,80 @@ function takeSlice(p, slice, rev) {
   if (stale) { fixStat.stale++; const ids = fixIds(p, rev || 0), old = p.slice, has = k => !ids || ids.has(k);
     for (const L of ['fleet', 'wrecks']) if (Array.isArray(slice[L])) slice[L] = slice[L].map(s => has('s' + s.id) && sliceShips(old).find(o => o.id === s.id) || s);
     if (slice.col) for (const k in slice.col) if (has('c' + k) && old.col && old.col[k]) slice.col[k] = old.col[k]; }
+  // место кораблей — серверное (приказы); корабль в авторейсе и новый, которого сервер ещё не знает, — как прислала страница
+  { const old = p.slice, byId = new Map(sliceShips(old).map(s => [s.id, s]));
+    for (const L of ['fleet', 'wrecks']) for (const s of slice[L] || []) { const o = byId.get(s.id); if (!o || o.route || s.route) continue; s.star = o.star; s.planet = o.planet; s.landed = o.landed; }
+    if (!(p.trip && slice.travel && slice.travel.to === p.trip.to)) slice.travel = p.trip ? old.travel || null : null;   // ход перелёта — страницы, куда — сервера
+    const a = (slice.fleet || []).find(s => s.id === slice.active) || (slice.fleet || [])[0];
+    if (a && !a.route) { slice.star = a.star; slice.ship = a.planet == null ? null : { planet: a.planet, landed: !!a.landed }; } }
   p.slice = Object.assign(slice, { me: p.slice.me });
   return stale; }
+
+// ---------- МЕСТО КОРАБЛЯ — У СЕРВЕРА (План «Сетевая игра» п. 1, первый кусок) ----------
+// Приказ страницы { n, k, id, … }: n — номер (растёт, повтор пропускается), k — land (сесть на o.planet), orbit (на орбиту o.planet: взлёт или прилёт),
+// depart (в полёт по системе), travel (межзвёздный перелёт к o.to начат), arrive (прибыл к звезде o.to; o.tp — телепортом). Сервер проверяет
+// переход по своему срезу и исполняет его тем же кодом World. Путь по системе сервер не ведёт (План п. 3а) — проверяются переходы, не путь.
+// Корабль в авторейсе (ship.route) ведёт страница — авторейсы приказами пока не идут.
+const WARP_MIN = 0.7;   // межзвёздный переход не короче 0,7 × PLAYER_WARP_S от приказа «перелёт начат» (запас на задержку и кадры) — допущение
+const ordStat = { ok: 0, no: 0, last: null };
+function bodyAt(star, i) { const g = World.galaxy().stars[star]; if (!g) return null; try { return ctx.sysBody(ctx.generateSystem(g), i); } catch (_) { return null; } }
+function placeCheck(p, o, sh) {
+  if (sh.towedBy) return 'корабль на тросе — летит с ремонтником';
+  const sos = Ship.sosOf(sh), hit = () => World.hitLeft() > 0;
+  switch (o.k) {
+    case 'land': {
+      if (sh.planet === o.planet && sh.landed) return null;
+      if (sh.planet !== o.planet || o.planet == null) return 'посадка не с орбиты этой планеты';
+      const b = bodyAt(sh.star, o.planet), T = b && ctx.PLANET_TYPES[b.type];
+      if (b && !b.station && T && !T.landable) return 'на это тело не сесть';
+      return hit() ? 'под обстрелом — посадка запрещена' : null; }
+    case 'orbit':
+      if (sh.planet === o.planet && !sh.landed) return null;
+      if (sh.landed && sh.planet !== o.planet) return 'взлёт не с той планеты';
+      return sh.landed && sos ? 'SOS — взлёт невозможен' : null;
+    case 'depart':
+      if (sh.planet == null) return null;
+      if (sh.landed) return 'сначала взлёт';
+      return sos ? 'SOS — корабль стоит' : null;
+    case 'travel':
+      if (sh.landed) return 'сначала взлёт';
+      if (o.from !== sh.star) return 'перелёт не из той системы';
+      if (sos) return 'SOS — корабль стоит';
+      return hit() ? 'под обстрелом — уход из системы запрещён' : null;
+    case 'arrive': {
+      if (o.to === sh.star) return null;
+      const G = World.galaxy().stars, a = G[sh.star], b = G[o.to]; if (!a || !b) return 'нет такой звезды';
+      if (o.tp) { const c = Ship.teleportCheck(tbl, sh, Math.hypot(b.x - a.x, b.y - a.y), now()); return c.ok ? null : 'телепорт: ' + c.why; }
+      if (!p.trip || p.trip.to !== o.to || p.trip.from !== sh.star) return 'перелёта к этой звезде не было';
+      return Date.now() - p.trip.t0 < ctx.PLAYER_WARP_S * 1000 * WARP_MIN ? 'перелёт быстрее возможного' : null; }
+  }
+  return 'неизвестный приказ';
+}
+function placeApply(p, o) {
+  return withView(playerView(p), p, () => {
+    const sl = World.raw(), sh = (sl.fleet || []).find(s => s.id === o.id);
+    if (!sh || sh.dead) return 'нет такого корабля';
+    sl.active = o.id;   // приказ — активному кораблю страницы (World.setShip/setCurrent действуют на активный)
+    if (!sh.route) { const why = placeCheck(p, o, sh); if (why) return why; }
+    switch (o.k) {
+      case 'land': World.setShip(o.planet, true); break;
+      case 'orbit': World.setShip(o.planet, false); break;
+      case 'depart': World.setShip(null); break;
+      case 'travel': p.trip = { from: sh.star, to: o.to, t0: Date.now() }; break;
+      case 'arrive': if (o.to !== sh.star) { World.setCurrent(o.to); World.setTravel(null); p.trip = null; } break;
+    }
+    return null;
+  });
+}
+// Приказы по порядку номеров; уже исполненные (n ≤ p.ordAck) пропускаются — страница может прислать их ещё раз другим путём (rpc, опрос)
+function orders(p, list) {
+  for (const o of (list || []).filter(o => o && typeof o.n === 'number').sort((a, b) => a.n - b.n)) {
+    if (o.n <= (p.ordAck || 0)) continue;
+    p.ordAck = o.n;
+    let why; try { why = placeApply(p, o); } catch (e) { why = 'ошибка: ' + (e && e.message || e); console.error('приказ', e); }
+    if (why) { ordStat.no++; ordStat.last = o.k + ': ' + why; noteFix(p, ['s' + o.id], { rejected: { n: o.n, k: o.k, why } }); } else ordStat.ok++;
+  }
+}
 
 // ---------- такт мира ----------
 let beatMs = 0, beats = 0;
@@ -247,7 +324,8 @@ setInterval(() => { const T = Date.now(); for (const ws of conns) if (T - ws.las
   for (const [k, S] of sessions) if (T - S.at > 600000 && ![...conns].some(w => w.sess === S)) sessions.delete(k); }, 20000);
 // Обмен по соединению: hello {id, token, sid, have, rev} — вход и версии того, что у страницы уже есть; push {slice, designs} — свой срез (как /api/push);
 // lost {keys} — части предмета не к чему приложить (следующий раз — целиком). Сервер шлёт shared — изменения видимого (как /api/shared), credit — деньги,
-// own {rev, ships, col} — поправки сервера в своём срезе (push, rev — номер последней приложенной поправки).
+// own {rev, ack, ships, col, place, rejected?} — поправки сервера в своём срезе (push, rev — номер последней приложенной поправки);
+// order {o} — приказ места корабля (orders), отказ приходит поправкой с rejected.
 function wsSession(ws) {
   ws.onmsg = m => {
     if (m.t === 'hello') { const p = auth(m); if (!p) { ws.send({ t: 'err', err: 'не вошли' }); return ws.close(4003); }
@@ -255,6 +333,7 @@ function wsSession(ws) {
       if ((m.rev || 0) < (p.rev || 0)) ws.send(ownMsg(p, m.rev || 0));   // поправки, пропущенные за обрыв
       return update(ws, true); }
     const p = ws.p; if (!p) return;
+    if (m.t === 'order') { orders(p, [m.o]); return; }
     if (m.t === 'push') { if (takeSlice(p, m.slice, m.rev)) ws.send(ownMsg(p, m.rev || 0)); if (m.designs !== undefined) p.designs = m.designs; p.seen = Date.now();
       foldCredit(p); const d = p.pending || 0; p.pending = 0; if (d) ws.send({ t: 'credit', credit: d }); }
     else if (m.t === 'lost') { const h = ws.sess.have || {}; for (const k of m.keys || []) delete h[k]; }
@@ -294,6 +373,7 @@ const decode = (v, p) => v && typeof v === 'object' ? (v.$e != null ? entity(v.$
 const ALLOWED = /^(Colony|Ship|Npc|World)\.[A-Za-z]+$/;
 function rpc(p, q) {
   if (!ALLOWED.test(q.fn)) return { err: 'нельзя: ' + q.fn };
+  orders(p, q.orders);
   if (q.slice) { takeSlice(p, q.slice, q.rev); p.seen = Date.now(); }
   if (q.designs !== undefined) p.designs = q.designs;
   const [obj, name] = q.fn.split('.'), O = ctx[obj], f = O && O[name]; if (typeof f !== 'function') return { err: 'нет функции ' + q.fn };
@@ -304,7 +384,7 @@ function rpc(p, q) {
     return { ents: JSON.parse(JSON.stringify(ents)), x: JSON.parse(JSON.stringify(exLite())) };
   });
   const pend = p.pending || 0; p.pending = 0;
-  return { ret: safe(ret), err, slice: p.slice, rev: p.rev || 0, ents: out.ents, x: out.x, credit: pend };
+  return { ret: safe(ret), err, slice: p.slice, rev: p.rev || 0, ack: p.ordAck || 0, ents: out.ents, x: out.x, credit: pend };
 }
 function safe(v) { try { return JSON.parse(JSON.stringify(v === undefined ? null : v)); } catch (_) { return null; } }
 function newPlayer(name) {
@@ -318,7 +398,7 @@ async function api(req, res, url) {
   const q = Object.fromEntries(url.searchParams), P = url.pathname;
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
-      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat });
+      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, orders: ordStat });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
       if (!name) return send(req, res, 400, { err: 'нужно имя' });
@@ -335,10 +415,12 @@ async function api(req, res, url) {
     const body = req.method === 'POST' ? await readBody(req) : {};
     const sid = req.headers['x-ouro-sid'];
     if (P === '/api/state') { p.seen = Date.now(); foldCredit(p); p.pending = 0; const S = sessOf(p, sid), sh = sharedFor(p, S, null); S.have = sh.vers; S.keep = sh.keep.join(',');
-      return send(req, res, 200, { shared: sh, slice: p.slice, designs: p.designs, rev: p.rev || 0, at: now() }); }
+      return send(req, res, 200, { shared: sh, slice: p.slice, designs: p.designs, rev: p.rev || 0, ack: p.ordAck || 0, at: now() }); }
     if (P === '/api/shared') { p.seen = Date.now(); const S = sessOf(p, sid), sh = sharedFor(p, S, body.have || null); S.have = sh.vers; return send(req, res, 200, { shared: sh, at: now() }); }
-    if (P === '/api/push') { const stale = takeSlice(p, body.slice, body.rev); if (body.designs !== undefined) p.designs = body.designs; p.seen = Date.now();
-      foldCredit(p); const d = p.pending || 0; p.pending = 0; return send(req, res, 200, { credit: d, own: stale ? ownMsg(p, body.rev || 0) : null }); }
+    if (P === '/api/push') { orders(p, body.orders); const stale = takeSlice(p, body.slice, body.rev); if (body.designs !== undefined) p.designs = body.designs; p.seen = Date.now();
+      foldCredit(p); const d = p.pending || 0; p.pending = 0;
+      const own = stale ? Object.assign(ownMsg(p, body.rev || 0), (L => L && L.rejected && L.rev > (body.rev || 0) ? { rejected: L.rejected } : {})(lastFix.get(p.id))) : null;
+      return send(req, res, 200, { credit: d, own, ack: p.ordAck || 0 }); }
     if (P === '/api/rpc') { const r = rpc(p, body); broadcastSoon(); return send(req, res, 200, r); }   // последствия действия — всем, кто их видит
     return send(req, res, 404, { err: 'нет такого' });
   } catch (e) { console.error(e); return send(req, res, 500, { err: String(e && e.message || e) }); }
