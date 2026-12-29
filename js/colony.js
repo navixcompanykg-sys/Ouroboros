@@ -4659,6 +4659,13 @@ const Colony = (() => {
   // Палубы сборки — черновик перестройки под неё (смена задачи: корабль встаёт на сборку другой роли того же корпуса)
   function draftOf(design) { const D = {}; for (const dk of (design && design.decks) || []) D[dk[0] + ',' + dk[1]] = (dk[2] || []).slice(); return D; }
   const shapeOf = d => ((d && d.decks) || []).map(x => x[0] + ':' + x[1]).sort().join(' ');
+  // ЧЕГО НЕ ХВАТАЕТ ВЕРФИ — С ЧИСЛАМИ (слово пользователя 2026-12-29: «что не хватает для перестройки, лучше сразу писать и указывать количество»): по каждому
+  // компоненту — нужно, может отдать колония, и сколько держит её бронь (своя верфь берёт сверх брони, чужая — сверх запаса compKeep).
+  const shipyardFree = (col, k, own) => own ? compFree(col, k) : ((col.comp || {})[k] || 0) - compKeep(col, k);
+  function shipyardShort(col, cost, short, own) {
+    return 'на складе колонии не хватает: ' + short.map(k => { const have = (col.comp || {})[k] || 0, free = Math.max(0, Math.floor(shipyardFree(col, k, own)));
+      return (compName(k.slice(0, -1), +k.slice(-1)) || k) + ' — нужно ' + Math.ceil(cost[k]) + ', можно взять ' + free + (have - free >= 1 ? ' (на складе ' + Math.floor(have) + ', остальное — бронь колонии)' : ''); }).join('; ');
+  }
   function refitQuote(ship, col, draft, room) {
     const A = modBag(shipOwnMods(ship)), B = modBag(draft), addL = [], delL = [];
     for (const x in B) for (let i = A[x] || 0; i < B[x]; i++) addL.push(x);
@@ -4672,8 +4679,8 @@ const Colony = (() => {
     if (!live(col).some(b => b.kind === 'port')) return Object.assign(out, { err: 'у этой колонии нет космодрома' });
     // своя верфь — колония того же хозяина, что корабль (игрок у своей колонии, NPC у своей): компоненты сверх брони, работа даром
     const own = shipOwner(ship) === colOwner(col); out.own = own; out.price = own ? 0 : Math.ceil(out.value * (1 + YARD_K));
-    const short = Object.keys(cost).filter(k => (own ? compFree(col, k) : ((col.comp || {})[k] || 0) - compKeep(col, k)) < cost[k]);
-    if (short.length) return Object.assign(out, { err: 'на складе колонии не хватает: ' + short.map(k => compName(k.slice(0, -1), +k.slice(-1)) || k).join(', '), short });
+    const short = Object.keys(cost).filter(k => shipyardFree(col, k, own) < cost[k]);
+    if (short.length) return Object.assign(out, { err: shipyardShort(col, cost, short, own), short });
     if (room != null && backVol > room) return Object.assign(out, { err: 'разобранное не влезет в трюм: нужно ' + Math.ceil(backVol) + ', свободно ' + Math.floor(room) });
     return Object.assign(out, { ok: true });
   }
@@ -4751,8 +4758,8 @@ const Colony = (() => {
     if (!col) return Object.assign(out, { err: 'нужно сесть у колонии с космодромом' });
     if (!live(col).some(b => b.kind === 'port')) return Object.assign(out, { err: 'у этой колонии нет космодрома' });
     const own = shipOwner(ship) === colOwner(col); out.own = own; out.price = own ? 0 : Math.ceil(out.value * (1 + YARD_K));
-    const short = Object.keys(cost).filter(k => (own ? compFree(col, k) : ((col.comp || {})[k] || 0) - compKeep(col, k)) < cost[k]);
-    if (short.length) return Object.assign(out, { err: 'на складе колонии не хватает: ' + short.map(k => compName(k.slice(0, -1), +k.slice(-1)) || k).join(', '), short });
+    const short = Object.keys(cost).filter(k => shipyardFree(col, k, own) < cost[k]);
+    if (short.length) return Object.assign(out, { err: shipyardShort(col, cost, short, own), short });
     return Object.assign(out, { ok: true });
   }
   function repairDo(ship, col, purse, deck) {
@@ -8448,10 +8455,39 @@ const Ship = (() => {
     let r = m.get(key); if (!r) { if (m.size > 500) m.clear(); r = shipTotals(tbl, d, 1, null, 1, 1); m.set(key, r); }
     return r;
   };
-  const crew = ship => 1 + (ship.pax || 0);                 // экипаж + пассажиры
-  const lifeCap = (tbl, st) => Math.round(st.lifeSupport * foodPerUnit(tbl));
-  const lifeLeft = (tbl, ship, st) => ship.food == null ? lifeCap(tbl, st) : Math.max(0, ship.food);
-  const lifeShare = (tbl, ship, st) => { const c = lifeCap(tbl, st); return c > 0 ? lifeLeft(tbl, ship, st) / c : 0; };
+  // ПАССАЖИРЫ В АНАБИОЗЕ (решение пользователя 2026-12-29: «нужно переводить пассажиров в анабиоз и брать за колониальный весь модуль как с одного пассажира… это должно
+  // упростить им освоение других звёзд»): едят экипаж и по одному на каждый ЗАНЯТЫЙ колониальный модуль, сколько бы людей в нём ни было. crew — едоки (пища в
+  // пути, скачок, запас ЖО на рейс); people — люди на борту (руки на стоянке, захват корабля). Прежде ел каждый пассажир: 10 колонистов съедали ЖО баржи за 2 ч.
+  function paxEaters(ship) {
+    const n = ship.pax || 0; if (!(n > 0)) return 0;
+    const d = typeof shipDesign === 'function' ? shipDesign(ship) : null, mods = d ? designPlaced(d).filter(p => p.key === 'colonist').length : 0;
+    if (!mods) return n;
+    return Math.min(mods, Math.ceil(n / Math.max(1, paxCap(d) / mods)));
+  }
+  const crew = ship => 1 + paxEaters(ship);                 // экипаж + занятые колониальные модули
+  const eatersFor = (ship, pax) => 1 + paxEaters({ design: ship.design, pax });   // едоков, если на борту будет pax пассажиров (планирование рейса)
+  // ЛУЧШАЯ ПИЩА ДЛЯ ДАЛЬНЕГО РЕЙСА: сытость (1 / 2,67 / 8), которой колония заправит ЖО корабля целиком сверх своей брони (recharge берёт старшую первой)
+  function bestFoodK(tbl, ship, col) {
+    let k = foodK(ship); if (!col) return k;
+    const units = lifeUnits(tbl, stats(tbl, ship)), oF = (col.needsChain !== false) ? { fleet: false, core: true } : { fleet: false };
+    for (const l of [3, 2]) if (Math.min((col.comp || {})['food' + l] || 0, Colony.compFree(col, 'food' + l, oF)) >= units) return Math.max(k, FOOD_K(l));
+    return k;
+  }
+  const people = ship => 1 + (ship.pax || 0);               // люди на борту
+  // ЁМКОСТЬ ЖО — В ШТУКАХ ПИЩИ, ДАЛЬНОСТЬ — ПО ЕЁ СЫТНОСТИ (решения пользователя 2026-12-29: «ёмкость модуля ЖО нужно определять качеством пищи… чтоб качеством
+  // пищи можно было увеличить дальность полётов»; «по сытности ×1 / ×2,67 / ×8»; «приоритет пище более высокого уровня при автозаправке ЖО»): модули держат
+  // lifeUnits штук (прежняя формула: сутки модуля по уровню × такты × паёк), штука уровня l — DOME_MEAL[1].food ÷ DOME_MEAL[l].food пайков (1 / 2,67 / 8, числа
+  // набора купола). ship.food — пайки (как прежде), ship.foodK — сытость содержимого, пайков на штуку. Ёмкость в пайках = штуки × сытость.
+  const FOOD_K = l => COL.DOME_MEAL[1].food / COL.DOME_MEAL[l].food;
+  const lifeUnits = (tbl, st) => Math.round(st.lifeSupport * foodPerUnit(tbl));
+  const foodK = ship => (ship && ship.foodK > 0 ? ship.foodK : 1);
+  const lifeCap = (tbl, st, ship) => Math.round(lifeUnits(tbl, st) * foodK(ship));
+  const lifeLeft = (tbl, ship, st) => ship.food == null ? lifeCap(tbl, st, ship) : Math.max(0, ship.food);
+  const lifeShare = (tbl, ship, st) => { const c = lifeCap(tbl, st, ship); return c > 0 ? lifeLeft(tbl, ship, st) / c : 0; };
+  // свободные штуки ЖО и положить u штук сытости k (сытость содержимого — средняя по штукам)
+  const lifeFreeUnits = (tbl, ship, st) => Math.max(0, lifeUnits(tbl, st) - lifeLeft(tbl, ship, st) / foodK(ship));
+  function lifeAdd(tbl, ship, st, u, k) { if (!(u > 0)) return 0; const left = lifeLeft(tbl, ship, st), u0 = left / foodK(ship);
+    ship.food = left + u * k; ship.foodK = ship.food / (u0 + u); return u * k; }
   // На сколько тактов хватит запаса при нынешнем экипаже (с пассажирами — меньше). ТОЛЬКО жизнеобеспечение: пища в трюме
   // экипаж не кормит — пополнить жизнеобеспечение из трюма можно только на космодроме (rechargeFromHold; слово пользователя
   // 2026-12-13: «иначе нет смысла в жизнеобеспечении — можно просто забить едой трюм»).
@@ -8459,7 +8495,7 @@ const Ship = (() => {
   // Съесть n штук из жизнеобеспечения. Возвращает, сколько не хватило.
   function eatFood(tbl, ship, st, n) {
     if (!(n > 0)) return 0;
-    if (ship.food == null) { if (!st) return 0; ship.food = lifeCap(tbl, st); }
+    if (ship.food == null) { if (!st) return 0; ship.food = lifeCap(tbl, st, ship); }
     const a = Math.min(Math.max(0, ship.food), n); ship.food -= a; n -= a;
     return n > 1e-9 ? n : 0;
   }
@@ -9136,8 +9172,12 @@ const Ship = (() => {
 
   // Зарядить жизнеобеспечение пищей колонии.
   function recharge(tbl, ship, col) {
-    const st = stats(tbl, ship), cap = lifeCap(tbl, st);
-    const need = Math.max(0, cap - lifeLeft(tbl, ship, st));
+    const st = stats(tbl, ship), free = lifeFreeUnits(tbl, ship, st);
+    // свободные штуки ЖО — старшей пищей первой (её сытость и есть дальность), только сверх брони колонии; недостачу фермы наработают к вылету
+    if (col) { const U = takeColUnits(col, free); let got = 0, n = 0; for (const l of [3, 2, 1]) if (U[l] > 0) { got += lifeAdd(tbl, ship, st, U[l], FOOD_K(l)); n += U[l]; }
+      if (ship.food == null) ship.food = lifeLeft(tbl, ship, st);
+      col.shipFood = Math.max(0, free - n); return got; }
+    const cap = lifeCap(tbl, st, ship), need = Math.max(0, cap - lifeLeft(tbl, ship, st));
     // Пищу колонии корабль берёт только сверх её запаса (FOOD_KEEP тактов на жителя): ноль пищи на
     // складе — мгновенная гибель колонии (ТЗ §8.21), шаттл не должен её устраивать.
     // ПЕРЕХОДНОЕ (План §0): экипаж ещё ест «пищу» 1 штука за такт на человека. Колония отдаёт старую
@@ -9149,6 +9189,15 @@ const Ship = (() => {
     return got;
   }
   // Взять у колонии n штук пищи 1 ур. (старшая пища сытнее — в пересчёте) — только сверх запаса куполов. Возвращает, сколько взято.
+  // Взять у колонии до u ШТУК пищи — старшую первой — только сверх брони (та же мерка compFree, что у takeColFood). { 1: штук, 2: …, 3: … }
+  function takeColUnits(col, u) {
+    const out = { 1: 0, 2: 0, 3: 0 }; if (!(u > 0) || !col) return out;
+    const oF = (col.needsChain !== false) ? { fleet: false, core: true } : { fleet: false };
+    for (const l of [3, 2, 1]) { const k = 'food' + l, have = Math.max(0, Math.floor(Math.min((col.comp || {})[k] || 0, Colony.compFree(col, k, oF))));
+      const take = Math.min(have, Math.ceil(u - 1e-9)); if (take > 0) { col.comp[k] -= take; out[l] = take; u -= take; } if (!(u > 0)) break; }
+    if (u > 0 && (col.food || 0) > 0) { const t = Math.min(u, col.food); col.food -= t; out[1] += t; }   // прежняя «пища» колонии — как 1 ур.
+    return out;
+  }
   function takeColFood(col, need) {
     if (!(need > 0) || !col) return 0;
     let got = Math.min(need, col.food || 0);
@@ -9168,7 +9217,7 @@ const Ship = (() => {
     // криолёд содержания, который он возил, кончился — купол, генератор и производство разобрали за долги.
     const oF = (col.needsChain !== false) ? { fleet: false, core: true } : { fleet: false };
     const free0 = { 1: Colony.compFree(col, 'food1', oF), 2: Colony.compFree(col, 'food2', oF), 3: Colony.compFree(col, 'food3', oF) };
-    for (const l of [1, 2, 3]) {
+    for (const l of [3, 2, 1]) {   // старшая первой (2026-12-29)
       const v = COL.DOME_MEAL[1].food / COL.DOME_MEAL[l].food;
       const take = Math.min(Math.ceil((need - got) / v - 1e-9), Math.max(0, Math.floor(Math.min(M[l] || 0, free0[l]))));
       if (take > 0) { M[l] -= take; got = Math.min(need, got + take * v); }
@@ -9195,12 +9244,12 @@ const Ship = (() => {
   const atPort = ship => !!(ship && ship.landed);
   // Переложить пищу из трюма `src` в жизнеобеспечение `dst` (свой корабль или чужой — у ремонтника).
   function holdToLife(tbl, src, dst) {
-    const st = stats(tbl, dst), cap = lifeCap(tbl, st);
-    const need = Math.max(0, cap - lifeLeft(tbl, dst, st));
-    const got = Math.min(need, (src.cargo && src.cargo.food) || 0);
+    const st = stats(tbl, dst); let free = lifeFreeUnits(tbl, dst, st), got = 0;
+    const C = src.cargo || {};
+    // из трюма — старшая пища первой (компоненты food3, food2, food1), потом паёк трюма (cargo.food — штуки 1 ур.)
+    for (const [k, l] of [['food3', 3], ['food2', 2], ['food1', 1], ['food', 1]]) { if (!(free > 0)) break; const u = Math.min(free, C[k] || 0); if (!(u > 0)) continue;
+      C[k] -= u; if (C[k] <= 1e-9) delete C[k]; got += lifeAdd(tbl, dst, st, u, FOOD_K(l)); free -= u; }
     if (got <= 0) return 0;
-    src.cargo.food -= got; if (src.cargo.food <= 0) delete src.cargo.food;
-    dst.food = lifeLeft(tbl, dst, st) + got;
     if (dst.food > 1e-9) dst.sos = null;
     return got;
   }
@@ -9242,7 +9291,7 @@ const Ship = (() => {
     return out;
   }
   // Длина одного скачка по полному ЖО (кпк) и план пути: скачки, пища всего, хватает ли ЖО + трюма.
-  const lifeKpc = (tbl, ship) => { const per = crew(ship) * COL.FOOD_PER_POP * jumpTicks(1); return per > 0 ? lifeCap(tbl, stats(tbl, ship)) / per : Infinity; };
+  const lifeKpc = (tbl, ship) => { const per = crew(ship) * COL.FOOD_PER_POP * jumpTicks(1); return per > 0 ? lifeCap(tbl, stats(tbl, ship), ship) / per : Infinity; };
   function hopPlan(tbl, ship, stars, a, b, reserve = 0) {
     const R = lifeKpc(tbl, ship) * 0.98, hops = hopPath(stars, a, b, R);
     if (!hops) return { ok: false, why: 'нет цепочки звёзд с шагом до ' + R.toFixed(2) + ' кпк' };
@@ -9305,7 +9354,7 @@ const Ship = (() => {
     return { moved, left: n - moved, got };
   }
 
-  return { setDockProbe, anchorOf, pickUp, stats, crew, lifeCap, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
+  return { setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, drillPick, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
     found: foundColony, foundBare, ensureStartColony,

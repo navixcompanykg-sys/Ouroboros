@@ -1026,7 +1026,9 @@ const SHIP_LIBRARY = [
   // боеприпасов на старте»; «щит носовой»): щит — в цитадели (щит цитадели прикрывает нос и носовые борта), третий ЖО — на грузовой палубе
   // вместо трюма (корма целиком под реактором 3 ур.): ЖО прежние 3 суток, трюм 16 000. Двигатели, шахтёры и трюмы — поровну на оба борта
   // («шахтное и грузовое лучше разместить симметрично, а то я одну палубу потерял и с ней всех шахтёров»).
-  { name: "Баржа Вольная", kind: 'transport', task: 'стартовый корабль игрока: торговля, добыча и колония без топлива (реактор 3), носовой щит и кинетика', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,4,CG],[1,4,['cargo','cargo','cargo','life_support']],[2,3,['life_support','radar','life_support','shield','colonist','gun_kinetic']]] },
+  // МЕНЬШЕ ТРЮМОВ, БОЛЬШЕ ЖИЗНЕОБЕСПЕЧЕНИЯ (слова пользователя 2026-12-29: «у стартового корабля не надо иметь много трюмов, лучше больше жизнеобеспечения»;
+  // «сократи до 4 трюмов, 3 уйдёт в жизнеобеспечение, а то я колонистов не могу увезти даже»): палуба из 4 трюмов (10 000), палуба из 4 ЖО; ЖО 6 вместо 3.
+  { name: "Баржа Вольная", kind: 'transport', task: 'стартовый корабль игрока: торговля, добыча и колония без топлива (реактор 3), носовой щит и кинетика; трюм 10 000, ЖО 6', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,4,CG],[1,4,['life_support','life_support','life_support','life_support']],[2,3,['life_support','radar','life_support','shield','colonist','gun_kinetic']]] },
   // ТОРГОВЕЦ NPC С 2026-12-13 (слово пользователя: «торговцам нужен корабль помощнее стартового — баржа», «подбери оптимальный
   // из готовых для полётов к другим колониям»). Готовые баржи держат ЖО 3 суток = скачок 0,33 кпк, а прыжками такой длины
   // связаны лишь 22 из 60 пар звёзд на 2–12 кпк (у 1 кпк — все 60): между рукавами пустоты. Поэтому — «Вольная», где
@@ -1293,6 +1295,7 @@ for (const [name, list] of Object.entries(SHIELD_SWAP)) {
 // Прежние заводские раскладки сборок, у которых раскладка менялась (JSON палуб) — см. loadDesigns.
 const PRESET_UPDATES = [
   ...Object.entries(SHIELD_SWAP_FROM).map(([name, from]) => ({ name, from: [from] })),
+  { name: 'Баржа Вольная', from: [JSON.stringify([[2,2,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,4,CG],[1,4,['cargo','cargo','cargo','life_support']],[2,3,['life_support','radar','life_support','shield','colonist','gun_kinetic']]])] },   // до 2026-12-29: 7 трюмов, ЖО 3
   { name: 'Баржа Вольная', from: [JSON.stringify([[2,2,['reactor_atomic@3']],[3,3,EN],[3,4,CG],[1,3,CG],[1,4,['miner','miner','miner','miner']],[2,3,['life_support','radar','life_support','life_support','colonist','gun_kinetic']]])] },   // до 2026-12-26: без щита
 ];
 const SHIPS_KEY = 'ouro.v3.ships';

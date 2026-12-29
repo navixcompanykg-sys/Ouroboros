@@ -578,7 +578,7 @@ const Npc = (() => {
   const stIn = (S, k, n) => { if (RESOURCE_VALUE[k] == null || !n) return; const I = S.subIn = S.subIn || {}; I[k] = Math.max(0, (I[k] || 0) + n); };
   function stationKeep(t) {
     const ships = slotsOf(t).map(s => s.ship).concat(((t.station || {}).fleet || []).filter(x => !x.dead));
-    return { food1: shiftFood(t.station) + ships.reduce((a, sh) => a + foodLoad(sh, (Ship.crew(sh) + (sh.pax || 0)) * TRADER_FOOD_DAYS * COL.DAY_TICKS), 0),
+    return { food1: shiftFood(t.station) + ships.reduce((a, sh) => a + foodLoad(sh, (Ship.crew(sh)) * TRADER_FOOD_DAYS * COL.DAY_TICKS), 0),
       equip1: ships.filter(sh => !tradeShip(t, sh)).reduce((a, sh) => a + drillsFor(sh), 0) };   // буры — только добывающим
   }
   // Сырьё, которое станция копит (торговец копает его первым): постройка цели и рецепты буров, батарей и пищи 1 ур.
@@ -1388,7 +1388,7 @@ const Npc = (() => {
   function foodLack(t, noRoom) {   // noRoom — сколько не хватает, не глядя на место
     const S = t.station; if (!S) return 0;
     const ships = [t.ship, t.ship2, t.rescue].concat(S.fleet || []).filter(s => s && !s.dead);
-    const hungry = ships.reduce((a, s) => { const day = (Ship.crew(s) + (s.pax || 0)) * COL.FOOD_PER_POP * COL.DAY_TICKS; return a + (Ship.sosOf(s) || (s.food || 0) + ((s.cargo || {}).food || 0) < day ? day : 0); }, 0);
+    const hungry = ships.reduce((a, s) => { const day = (Ship.crew(s)) * COL.FOOD_PER_POP * COL.DAY_TICKS; return a + (Ship.sosOf(s) || (s.food || 0) + ((s.cargo || {}).food || 0) < day ? day : 0); }, 0);
     const have = [1, 2, 3].reduce((a, l) => a + ((S.comp || {})['food' + l] || 0) * COL.DOME_MEAL[1].food / COL.DOME_MEAL[l].food, 0);
     if (!(hungry > 0) && have >= (S.pop || 0) * COL.FOOD_PER_POP * COL.DAY_TICKS) return 0;   // сутки вахте есть, голодных нет — не нужда
     return Math.max(0, Math.floor(Math.min(shiftFood(S) + hungry - have, noRoom ? Infinity : Colony.roomLeft(S) / Colony.volOf('food1'))));
@@ -2297,7 +2297,7 @@ const Npc = (() => {
   // СКОЛЬКО ПАЙКА КОРАБЛЬ КУПИТ У КОЛОНИИ ЗВЕЗДЫ star — ОДНА МЕРКА НА СДЕЛКУ И НА «ЗА ПИЩЕЙ К КОЛОНИИ» (2026-12-24, #9: летел за пищей, а при посадке в системе своей
   // станции с фермой её не брал — 50 вылетов за 12 часов). Без фермы главному — месяц: пища в трюме = дальность прыжков.
   function rationWant(t, ship, star) {
-    const crew = Ship.crew(ship) + (ship.pax || 0), ownFarm = t.station && liveB(t.station, 'farm');
+    const crew = Ship.crew(ship), ownFarm = t.station && liveB(t.station, 'farm');
     if (ownFarm && star === t.station.star && (ship.food || 0) >= crew * COL.DAY_TICKS) return 0;
     return foodLoad(ship, Math.max(homeFood(t, ship, star), crew * (ownFarm ? PRODK.LOW : t.near ? TR.FOOD_DAYS : TRADER_FOOD_DAYS) * COL.DAY_TICKS)) - ((ship.cargo || {}).food || 0);
   }
@@ -2335,7 +2335,7 @@ const Npc = (() => {
     // ПАЁК — СВОЕЙ ВЫРАБОТКОЙ (слово пользователя 2026-12-13): есть ферма на станции — у колонии берём только на дорогу домой
     // (PRODK.LOW суток), полный паёк даёт станция (stationSupply). Покупка на месяц у колоний съедала все деньги торговца:
     // штука пищи 400–1 600 крипты, член экипажа ест 144 в сутки (≈ 100 тыс. за 10 суток у большинства торговцев).
-    const crew = Ship.crew(ship) + (ship.pax || 0), ownFarm = t.station && liveB(t.station, 'farm');   // НЕ требовать живой вахты: 2026-12-14 пробовал — торговцы с деньгами спустили на паёк 96–167 тыс. за двое суток
+    const crew = Ship.crew(ship), ownFarm = t.station && liveB(t.station, 'farm');   // НЕ требовать живой вахты: 2026-12-14 пробовал — торговцы с деньгами спустили на паёк 96–167 тыс. за двое суток
     // В СИСТЕМЕ СВОЕЙ СТАНЦИИ С ФЕРМОЙ — НЕ ПОКУПАЕМ (разбор SOS 2026-12-15): дорога домой — часы, ЖО корабля их покрывает, а паёк на
     // PRODK.LOW суток по цене колонии (до 1 600 за штуку) за раз съедал 26 тыс.; торговцы #2, #7, #9 так разорились и встали в SOS
     const foodWant = rationWant(t, ship, e.star);
@@ -2639,7 +2639,7 @@ const Npc = (() => {
     (t.arb = t.arb || {})[P.key] = r.sum / r.qty; P.got = r.qty; P.unit = r.sum / r.qty; t.stats = t.stats || {}; t.stats.arbCost = (t.stats.arbCost || 0) + r.sum;
     if (ownToo(P.key)) { const xk = ship.id + ':' + P.key; (t.extra = t.extra || {})[xk] = ((t.extra || {})[xk] || 0) + r.qty; }
   }
-  const dayFood = sh => (Ship.crew(sh) + (sh.pax || 0)) * COL.FOOD_PER_POP * COL.DAY_TICKS;   // сутки экипажу — с товаром не отдаём
+  const dayFood = sh => (Ship.crew(sh)) * COL.FOOD_PER_POP * COL.DAY_TICKS;   // сутки экипажу — с товаром не отдаём
   const arbPlan = (tbl, t, now) => arbPlans(tbl, t, now)[0] || null;
   function arbPlans(tbl, t, now) {
     const ship = t.ship, st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st), cash = Math.max(0, t.crypto - keepOf(t)) * TR.ARB_SHARE;
@@ -2750,7 +2750,7 @@ const Npc = (() => {
     // паёк у колоний берётся только на дорогу домой, а поиск уводил дальше): пищи (трюм + ЖО) осталось на скачок до станции и
     // сутки — домой; станция недосягаема — к ближайшей колонии, которая пищу ПРОДАЁТ (память цен), а не к любой: у колонии без
     // продажи пищи корабль в SOS купить не может.
-    if (!t.near) { const foodNow = ((ship.cargo || {}).food || 0) + Ship.lifeLeft(tbl, ship, st), crewN = Ship.crew(ship) + (ship.pax || 0);
+    if (!t.near) { const foodNow = ((ship.cargo || {}).food || 0) + Ship.lifeLeft(tbl, ship, st), crewN = Ship.crew(ship);
       const S0 = t.station, atS0 = S0 && ship.star === S0.star && ship.planet === S0.planet;
       // НА СВОЕЙ СТАНЦИИ ТОЖЕ (прогон соседей 2026-12-15: баржи #0 и #2 стояли на станции «копать негде» полтора суток, станция
       // не могла дать пищу — самой не хватало, ЖО кончилось, SOS и угон): ЖО со станции уже залито (шаг торговца) — если пищи
@@ -2769,7 +2769,7 @@ const Npc = (() => {
       if (S0 && !(ship.star === S0.star && ship.planet === S0.planet) && canReach(tbl, t, S0.star)) {
         // буры есть на станции — или станция их делает (живое производство): ждать там, а не стоять «нет буров» у колонии
         if (drills < 1 && ((CC.equip1 || 0) >= 1 || prodOn(S0))) return flyTo(tbl, t, { star: S0.star, planet: S0.planet }, now, 'за бурами на станцию');
-        if (((ship.cargo || {}).food || 0) < (Ship.crew(ship) + (ship.pax || 0)) * 2 * COL.DAY_TICKS && (CC.food1 || 0) - shiftFood(S0) >= 1) return flyTo(tbl, t, { star: S0.star, planet: S0.planet }, now, 'за пищей на станцию');
+        if (((ship.cargo || {}).food || 0) < (Ship.crew(ship)) * 2 * COL.DAY_TICKS && (CC.food1 || 0) - shiftFood(S0) >= 1) return flyTo(tbl, t, { star: S0.star, planet: S0.planet }, now, 'за пищей на станцию');
       } }
     // НУЖДЫ СТАНЦИИ ВПЕРЁД ПРОДАЖИ: везу то, чего станции не хватает, — на станцию, как корабль колонии везёт путевой лист
     // домой. Рейс — когда в трюме недостача целиком или четверть трюма её (не гонять корабль за десятком единиц).
@@ -2951,7 +2951,7 @@ const Npc = (() => {
           const d = Math.hypot(g.x - me3.x, g.y - me3.y) * (colStars.has(g.id) ? 2 : 1); cand.push([d, g.id]); }
         cand.sort((a, b) => a[0] - b[0]);
         // пищи (трюм + ЖО) — на скачок туда, обратно к станции и 2 суток работы, иначе дальше не ищем
-        const foodNow = ((ship.cargo || {}).food || 0) + Ship.lifeLeft(tbl, ship, Ship.stats(tbl, ship)), crewN = Ship.crew(ship) + (ship.pax || 0);
+        const foodNow = ((ship.cargo || {}).food || 0) + Ship.lifeLeft(tbl, ship, Ship.stats(tbl, ship)), crewN = Ship.crew(ship);
         const homeS = t.station ? t.station.star : ship.star;
         for (const [, sid] of cand.slice(0, TR.FAR_TRY)) {
           const needF = Ship.jumpFood(ship, starKpc(ship.star, sid)) + (sid !== homeS ? Ship.jumpFood(ship, starKpc(sid, homeS)) : 0) + crewN * 2 * COL.DAY_TICKS;
@@ -3080,7 +3080,7 @@ const Npc = (() => {
         stationPower(S0, sf0, now);
         // руки станции на этот такт — экипажи и пассажиры её кораблей, стоящих на ней (Colony.crewPlan, col.dockHands)
         S0.dockHands = [t.ship, t.ship2, t.rescue].concat(S0.fleet || []).filter(x => x && !x.dead && !x.towedBy && x.star === S0.star && x.planet === S0.planet)
-          .reduce((a, x) => a + Ship.crew(x), 0);
+          .reduce((a, x) => a + Ship.people(x), 0);   // руки — все люди на борту (пассажиры на стоянке не в анабиозе)
         catchUp(tbl, S0, sf0, now, () => World.galaxy(), surfaceOf);
         S0.dockHands = 0; }
       stationDock(tbl, t, S0, now);
@@ -3202,7 +3202,7 @@ const Npc = (() => {
         Colony.note(S, 'Станция: новый экипаж на ' + (s.design || 'корабль') + ' #' + s.id);
       }
       const st = Ship.stats(tbl, s), left = Ship.lifeLeft(tbl, s, st);
-      let need = Math.max(0, Ship.lifeCap(tbl, st) - left), got = 0;
+      let need = Math.max(0, Ship.lifeCap(tbl, st, ship) - left), got = 0;
       for (const l of [1, 2, 3]) {
         if (!(need > 1e-9)) break;
         const v = COL.DOME_MEAL[1].food / COL.DOME_MEAL[l].food, avail = Math.max(0, (CC['food' + l] || 0) - (l === 1 ? keep1 : 0));
@@ -3274,7 +3274,7 @@ const Npc = (() => {
   // Пища базы в ЖО корабля (станция: пища 1–3 ур. со склада сверх запаса вахты; Ship.takeColFood считает сытость уровней).
   function feedFromBase(tbl, ship, S, now) {
     Ship.advance(tbl, ship, null, now);
-    if (S) { const st = Ship.stats(tbl, ship), need = Math.max(0, Ship.lifeCap(tbl, st) - Ship.lifeLeft(tbl, ship, st));
+    if (S) { const st = Ship.stats(tbl, ship), need = Math.max(0, Ship.lifeCap(tbl, st, ship) - Ship.lifeLeft(tbl, ship, st));
       const got = need > 0 ? Ship.takeColFood(S, need) : 0; if (got > 0) ship.food = Ship.lifeLeft(tbl, ship, st) + got; }
     Ship.holdToLife(tbl, ship, ship);
     Ship.sosMark(ship, now);
@@ -3348,7 +3348,7 @@ const Npc = (() => {
         place(s);
         if (s.dead) wreckHome(tbl, t, s, S, now);
         else if (x.owner !== trOwner(t)) {   // чужой на тросе — угон на базе: экипаж — вахта станции (без станции — пассажиры спасателя)
-          const p = capture(t, x, now, true), n = Ship.crew(p) - 1; p.pax = 0;
+          const p = capture(t, x, now, true), n = p.pax || 0; p.pax = 0;
           if (S) S.pop = (S.pop || 0) + n; else r.pax = Math.min(paxCap(shipDesign(r)), (r.pax || 0) + n);
           t.stats.captureTow = (t.stats.captureTow || 0) + 1;
           feedFromBase(tbl, p, S, now);

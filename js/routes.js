@@ -257,7 +257,7 @@ const Routes = (() => {
     const y = hexYield(hex, target, gen, Ship.mineShare(ship));
     if (y.vol <= 0 || y.tgt <= 0) return null;
     if (!isFinite(L.tOut) || !isFinite(L.tBack)) return null;
-    const life = Math.floor(Ship.lifeCap(tbl, st) / (Ship.crew(ship) * COL.FOOD_PER_POP));
+    const life = Math.floor(Ship.lifeCap(tbl, st, ship) / (Ship.crew(ship) * COL.FOOD_PER_POP));
     // Скачок туда и обратно (такты пищи, ТЗ §7.0) — только из жизнеобеспечения: не влезает — рейса нет.
     const jT = (L.jOut || 0) + (L.jBack || 0), perPop = Ship.crew(ship) * COL.FOOD_PER_POP;
     const selfFuel = y.h2 >= H2();
@@ -551,7 +551,7 @@ const Routes = (() => {
     const backT = Math.ceil((pick.tBack || 0) / (TICK / 1000)) + (pick.jBack || 0), outT = Math.ceil((pick.tOut || 0) / (TICK / 1000)) + (pick.jOut || 0);
     // Скачок туда и обратно (ТЗ §7.0) — тоже из жизнеобеспечения.
     if (Ship.lifeTicks(tbl, ship, stL) < outT + backT + ROUTE.LIFE_SPARE + 6)
-      return (pick.jOut || pick.jBack) && Ship.lifeCap(tbl, stL) / (Ship.crew(ship) * COL.FOOD_PER_POP) < outT + backT + ROUTE.LIFE_SPARE + 6
+      return (pick.jOut || pick.jBack) && Ship.lifeCap(tbl, stL, ship) / (Ship.crew(ship) * COL.FOOD_PER_POP) < outT + backT + ROUTE.LIFE_SPARE + 6
         ? 'жизнеобеспечения корабля не хватит на скачок туда и обратно' : 'мало пищи на жизнеобеспечение — фермы колонии наработают';
     // Бак — со склада колонии (своему кораблю бесплатно, но склад расходуется) и из трюма.
     Ship.refuel(ship, col);
@@ -1269,7 +1269,7 @@ const Routes = (() => {
     const fly1 = L.legs.reduce((a, l) => a + l.sec, 0); if (!isFinite(fly1)) return { val: 0, cost: Infinity, net: -Infinity, C, cap, perDay: 0 };
     const path = [home].concat(stops, [home]); let jT = 0;
     for (let i = 1; i < path.length; i++) jT += path[i - 1].star === path[i].star || tpLeg(ship, path[i - 1].star, path[i].star, null) ? 0 : jumpT(path[i - 1].star, path[i].star, fly(ship).decks);
-    const st = Ship.stats(tbl, ship), room = Ship.lifeCap(tbl, st) / (Ship.crew(ship) * COL.FOOD_PER_POP) - Math.ceil(fly1 / (TICK / 1000)) - jT - ROUTE.LIFE_SPARE - 6;
+    const st = Ship.stats(tbl, ship), room = Ship.lifeCap(tbl, st, ship) / (Ship.crew(ship) * COL.FOOD_PER_POP) - Math.ceil(fly1 / (TICK / 1000)) - jT - ROUTE.LIFE_SPARE - 6;
     const n0 = stops.reduce((a, x) => a + x.n, 0), t0 = stopTicks(ship, stops), cut = t0 > 0 ? Math.max(0, Math.min(1, room / t0)) : 1;   // тактов стоянки — сколько даёт жизнеобеспечение
     const vol = stops.reduce((a, x, i) => a + C[i].vol * x.n * cut, 0), k = vol > cap ? cap / vol : 1;        // и трюм
     const val = stops.reduce((a, x, i) => a + C[i].val * x.n * cut * k, 0), n = n0 * cut * k;
@@ -1358,7 +1358,7 @@ const Routes = (() => {
     const tbl = partsTable(); if (!tbl) return true;
     if (tpLeg(ship, col.star, x.star, null) && tpLeg(ship, x.star, col.star, null)) return true;
     const J = jumpT(col.star, x.star, fly(ship).decks) + jumpT(x.star, col.star, fly(ship).decks);
-    return Ship.lifeCap(tbl, Ship.stats(tbl, ship)) / (Ship.crew(ship) * COL.FOOD_PER_POP) >= J + ROUTE.LIFE_SPARE;
+    return lifeMax(ship, col) >= J + ROUTE.LIFE_SPARE;   // по лучшей пище дома (2026-12-29)
   }
   const dutyFit = (ship, col, x) => !ship.dead && !ship.rescuer && !ship.unpaid && Ship.hasMiner(ship) && !militaryRole(shipRole(ship)) && !(x && x.star !== col.star && (sysOnlyShip(ship) || !jumpFit(ship, col, x)));
   function shipDuties(col, env) {
@@ -1854,7 +1854,7 @@ const Routes = (() => {
       const homeSurf2 = env.surface(col.star, col.planet);
       // …и столько, сколько прокормит жизнеобеспечение по пути туда (обратно летит один пилот)
       if (P.daughter && homeSurf2) { const j = P.star === col.star ? 0 : jumpT(col.star, P.star, fly(ship).decks);
-        P.pax = Math.max(P.hands, Math.min(P.pax, Colony.freePop(col, homeSurf2), j > 0 ? Math.floor((lifeMax(ship) - ROUTE.LIFE_SPARE - 6) / j) - 1 : Infinity)); }   // людей — сколько свободно, не меньше рабочих мест набора
+        P.pax = Math.max(P.hands, Math.min(P.pax, Colony.freePop(col, homeSurf2), j > 0 ? (L => { let n = paxCap(shipDesign(ship)); while (n > 0 && Ship.eatersFor(ship, n) * j + ROUTE.LIFE_SPARE + 6 > L) n--; return n; })(lifeMax(ship, col)) : Infinity)); }   // анабиоз: едят занятые модули (2026-12-29); людей — сколько свободно, не меньше рабочих мест набора
       if (!homeSurf2 || Colony.freePop(col, homeSurf2) < P.pax) { P.why = 'нет свободных жителей'; continue; }
       const parts = Colony.stationTake(P), base = parts[0], sp = k => P.daughter ? Colony.spareKit(col, k) : Colony.spareOf(col, k);
       if (!Object.keys(base).every(k => sp(k) >= base[k])) { P.why = 'излишка на основу не хватает'; continue; }
@@ -2214,12 +2214,14 @@ const Routes = (() => {
   // ресурс; заодно место вахты в col.lineTarget. Общая для нового маршрута и для расширения старого.
   // СКАЧОК ТУДА И ОБРАТНО — ИЗ ЖИЗНЕОБЕСПЕЧЕНИЯ (ТЗ §7.0): одна мерка на остановки маршрута, на место дочерней колонии (planReach) и на
   // корабль закладки (lineReplan). Без неё место выбиралось у звезды, до которой корабль не долетит, и он стоял дома (Улсуряр, 5224).
-  const lifeMax = ship => (tb => tb ? Ship.lifeCap(tb, Ship.stats(tb, ship)) / (Ship.crew(ship) * COL.FOOD_PER_POP) : Infinity)(partsTable());
-  // pax — поселенцы: едят наравне с экипажем, но только туда; паёк пилоту на обратный скачок едет в трюме (посадка пополняет ЖО из трюма).
-  const jumpReach = (ship, a, b, ks, lifeT, pax) => a === b || (tpLeg(ship, a, b, ks, ROUTE.TP_LOAD) ? 0 : (tpOk(ship, a, b) ? 1 : Math.max(2, 1 + (pax || 0)))) * jumpT(a, b, fly(ship).decks) + ROUTE.LIFE_SPARE + 6 <= (lifeT == null ? lifeMax(ship) : lifeT);
+  // ДАЛЬНИЙ РЕЙС — ПО ЛУЧШЕЙ ПИЩЕ ДОМА (2026-12-29, слово пользователя: «научить NPC это учитывать и использовать, если нужен дальний перелёт»): col задан — ЖО
+  // меряется сытостью пищи, которой колония заправит корабль целиком (Ship.bestFoodK, заправка recharge берёт старшую первой); без col — что в ЖО сейчас.
+  const lifeMax = (ship, col) => (tb => { if (!tb) return Infinity; const st = Ship.stats(tb, ship); return Ship.lifeUnits(tb, st) * Ship.bestFoodK(tb, ship, col) / (Ship.crew(ship) * COL.FOOD_PER_POP); })(partsTable());
+  // pax — поселенцы в анабиозе: туда едят экипаж и занятые колониальные модули (Ship.eatersFor), обратно — экипаж (паёк пилоту на обратный скачок едет в трюме).
+  const jumpReach = (ship, a, b, ks, lifeT, pax, col) => a === b || (tpLeg(ship, a, b, ks, ROUTE.TP_LOAD) ? 0 : (tpOk(ship, a, b) ? 1 : Math.max(2, Ship.eatersFor(ship, pax || 0)))) * jumpT(a, b, fly(ship).decks) + ROUTE.LIFE_SPARE + 6 <= (lifeT == null ? lifeMax(ship, col) : lifeT);
   // Долетит ли хоть один корабль маршрутов колонии до звезды с закладкой
   // Корабль, который довезёт закладку P: набор целиком в трюм и люди на рабочие места набора (P.hands) живыми
-  const planFits = (ship, col, P) => !ship.dead && !ship.rescuer && Ship.hasMiner(ship) && !militaryRole(shipRole(ship)) && (P.star === col.star || !sysOnlyShip(ship) && jumpReach(ship, col.star, P.star, [], null, P.hands || 0))
+  const planFits = (ship, col, P) => !ship.dead && !ship.rescuer && Ship.hasMiner(ship) && !militaryRole(shipRole(ship)) && (P.star === col.star || !sysOnlyShip(ship) && jumpReach(ship, col.star, P.star, [], null, P.hands || 0, col))
     && (!P.daughter || cargoCapacity(shipDesign(ship)) >= Colony.volSum(Colony.stationTake(P)[0]));
   const planReach = (col, P, ships) => (ships || []).some(x => planFits(x, col, P));
   function lineStops(ship, col, env, need, useShuttle) {
@@ -2264,7 +2266,7 @@ const Routes = (() => {
     // Дальний корабль (роль 'explorer') ищет дальше — там, куда остальным не долететь (ТЗ §8.34).
     const far = typeof shipRole === 'function' && (shipRole(ship) === 'explorer' || ship.design === 'Клипер Атомный');
     // Скачок туда и обратно — из жизнеобеспечения (ТЗ §7.0): звезда, до которой ЖО корабля не хватает, — не остановка.
-    const lifeT = lifeMax(ship);
+    const lifeT = lifeMax(ship, col);
     // звезда годится телепорту, если он доносит ROUTE.TP_LOAD трюма её сырья: на краю дальности пустого корабля пища, буры и топливо
     // к вылету уже не давали долететь, и круг «не влезал» навсегда (станции #8 и #9, прогон 0→20 2026-12-15)
     const reach = (s, ks) => jumpReach(ship, gs.id, s.id, ks, lifeT);   // туда телепортом — пищи только на обратный скачок
