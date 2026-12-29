@@ -1152,7 +1152,7 @@ const Routes = (() => {
   };
   let FLEET = [];   // флот текущего Routes.tick — кому из кораблей отдать маршрут (снабженцу первым)
   const lineOf = col => (col.lines = col.lines || {});
-  let CHARGE_PROBE = null; function setChargeProbe(fn) { CHARGE_PROBE = fn || null; }
+  function setChargeProbe(fn) { Core.provide('charge', fn); }   // услуга ядра (npc.js chargeOffer)
   const planetAt = (env, star, idx) => { const gs = env.galaxy().stars[star]; return { gs, p: sysBody(generateSystem(gs), idx) }; };
   // Ноги кольца: колония → остановки → колония. Туда — с грузом load0 (т), дальше — с полным трюмом
   // тяжелейшего из ресурсов маршрута (ДОПУЩЕНИЕ: худший случай, топлива с запасом).
@@ -1903,8 +1903,8 @@ const Routes = (() => {
     // при зарядке). Заход — крюк дом → станция → первая остановка вместо прямой ноги: время и топливо крюка списываются,
     // заряд берётся при вылете. Заходим, только если сбережённое (полезная энергия × (цена батареи − цена станции))
     // больше энергии крюка по цене батареи.
-    if (CHARGE_PROBE) try {
-      const off = CHARGE_PROBE(ship, col), Tk = off && Ship.tankOf(ship);
+    if (Core.service('charge')) try {
+      const off = Core.service('charge')(ship, col), Tk = off && Ship.tankOf(ship);
       if (off && Tk && Tk.store > 0) {
         const room = Math.max(0, Tk.store - (ship.charge || 0)), want = room / off.keep;
         const fs = fly(ship), h = planetAt(env, r.home.star, r.home.planet), sb = planetAt(env, off.star, off.planet), s0 = planetAt(env, L.stops[0].star, L.stops[0].planet);
@@ -2767,3 +2767,5 @@ const Routes = (() => {
   return { exchNet, bringHome, planReach, ROUTE, scan, best, estimate, start, stop, tick, tickWorld, status, nextStep, legSec, tpSec, legFuel, setChargeProbe, hexYield, nextAt, where,
     startSupply, supRound, lineStart, linePay, lineMakePay, shipRenew, LINE };
 })();
+// АВТОРЕЙСЫ ФЛОТА ИГРОКА — ШАГ ТАКТА ЯДРА (План «Ядро игры», шаг 3): события по порядку времени, колонии доводятся до минуты прилёта
+Core.stage('fleet', (t, env) => Routes.tickWorld(env.tbl, t), 20);

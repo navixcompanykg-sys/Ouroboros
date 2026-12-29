@@ -338,7 +338,7 @@
   }
   function startLanding() {
     if (ship.state === 'landed' && ship.planet.sector) {      // в секторе: снова встать на добычу
-      const me = World.active(); me.mine = { q: ship.planet.sectorNo, r: 0, since: Date.now() }; World.save(); renderCard(true); return;
+      const me = World.active(); Ship.park(me, ship.planet.sectorNo, 0, Date.now()); World.save(); renderCard(true); return;
     }
     ship.depart = null;   // посадка отменяет ожидание выхода на курс
     if (ship.state !== 'orbit' || !(ship.planet.station || (PLANET_TYPES[ship.planet.type] || {}).landable)) return;   // станция — стыковка
@@ -385,151 +385,15 @@
     }
   }
 
-  // Путевая точка обхода звезды: если отрезок «корабль → цель» проходит
-  // через запретный радиус, ведём корабль через точку сбоку от звезды.
-  // Пересчитывается каждый кадр, поэтому огибание получается плавным.
-  function avoidStar(fx, fy, tx, ty) {
-    const ex = sys.star.excl;
-    const dx = tx - fx, dy = ty - fy, len2 = dx * dx + dy * dy;
-    if (len2 < 1e-6) return null;
-    const t = Math.max(0, Math.min(1, (-fx * dx - fy * dy) / len2));
-    const cx = fx + dx * t, cy = fy + dy * t;
-    const cd = Math.hypot(cx, cy);
-    if (cd >= ex * 1.15 || t <= 0 || t >= 1) return null;
-    let nx = cx, ny = cy, n = cd;
-    if (n < 1e-3) { nx = -dy; ny = dx; n = Math.sqrt(len2); }
-    const k = (ex * 1.6) / n;
-    return { x: nx * k, y: ny * k };
-  }
-
-  // Гравитация в точке — настоящие μ звезды и планет (data.js MU_SUN, gen.js planetPhysics), 1/r².
-  // Ближе настоящего радиуса тела не считаем (там была бы поверхность); сумма ограничена
-  // 2 × тяги — страховка от рывка, если быстрый полёт пройдёт сквозь центр планеты.
-  function gravityAt(x, y, t) {
-    let gx = 0, gy = 0;
-    const add = (bx, by, mu, rMin) => {
-      const dx = bx - x, dy = by - y, r = Math.max(rMin, Math.hypot(dx, dy)), g = mu / (r * r);
-      gx += dx / r * g; gy += dy / r * g;
-    };
-    add(0, 0, MU_SUN * sys.star.mass, sys.star.excl);
-    for (const p of sys.planets) { const pp = planetPos(p, t); add(pp.x, pp.y, p.mu, p.rReal); }
-    const g = Math.hypot(gx, gy), cap = 2 * ship.accel;
-    if (g > cap) { gx *= cap / g; gy *= cap / g; }
-    return { x: gx, y: gy };
-  }
-
-  // Один шаг быстрого полёта — общий для живого корабля и прикидки (estimateFast).
-  // f = {x, y, vx, vy, accel, maxSpeed, planet | target}. Пишет в f тягу (th, thx, thy) и
-  // расход топлива fuelUsed (Δv = ∫тяга dt). Возвращает 'arrived', {jump: {x, y, h, R}} или undefined.
-  const AP_TAU = 1.0, AP_ALIGN = 0.866;   // с: за сколько автопилот хочет выйти на нужную скорость (ДОПУЩЕНИЕ; меньше — резче и рыскает, больше — вялее)
-  function flightStep(f, t, dt) {
-    let tx, ty, tvx = 0, tvy = 0, stop = 0;
-    if (f.planet) {
-      const pp = planetPos(f.planet, t), pv = planetVel(f.planet, t);
-      tx = pp.x; ty = pp.y; tvx = pv.x; tvy = pv.y; stop = f.planet.orbitR;
-    } else {
-      // цель — корабль NPC (target.follow — его номер): курс под его движение, точка цели едет вместе с ним
-      const tk = f.target.follow != null ? npcTrack(f.target.follow, t) : null;
-      if (tk) { f.target.x = tk.x; f.target.y = tk.y; tvx = tk.vx; tvy = tk.vy; }
-      tx = f.target.x; ty = f.target.y;
-    }
-
-    const dist = Math.hypot(tx - f.x, ty - f.y);
-    let ax = tx, ay = ty, remain = Math.max(0, dist - stop);
-    const way = avoidStar(f.x, f.y, tx, ty);
-    if (way) {
-      ax = way.x; ay = way.y;
-      remain = Math.hypot(way.x - f.x, way.y - f.y) + Math.hypot(tx - way.x, ty - way.y) - stop;
-      tvx = tvy = 0;
-    }
-
-    // Сверхсветовой скачок: корабль разогнался до скорости света (f.maxSpeed), а до цели
-    // дальше, чем путь торможения со световой, — он исчезает и сразу появляется на расстоянии
-    // торможения от цели (со стороны, откуда летел; при обходе звезды — со стороны путевой
-    // точки) с той же скоростью и дальше тормозит обычным профилем. Ближе — обычный полёт.
-    const brake = stopDistance(f.maxSpeed, f.accel, AP_BRAKE); // путь торможения со скорости света (как планирует автопилот)
-    if (Math.hypot(f.vx - tvx, f.vy - tvy) >= f.maxSpeed * 0.98 && remain > brake * 1.2) {
-      const fx = way ? way.x : f.x, fy = way ? way.y : f.y;
-      const fd = Math.hypot(fx - tx, fy - ty) || 1, R = stop + brake;
-      const nx = (fx - tx) / fd, ny = (fy - ty) / fd;
-      const jump = { x: f.x, y: f.y, h: Math.atan2(f.vy - tvy, f.vx - tvx), R };
-      f.x = tx + nx * R; f.y = ty + ny * R;
-      f.vx = tvx - nx * f.maxSpeed; f.vy = tvy - ny * f.maxSpeed;
-      f.heading = Math.atan2(-ny, -nx);
-      f.th = 0;
-      return { jump };
-    }
-
-    const ad = Math.hypot(ax - f.x, ay - f.y) || 1, ux = (ax - f.x) / ad, uy = (ay - f.y) / ad;
-    const g = gravityAt(f.x, f.y, t);
-    // Профиль «разгон — крейсер — торможение»: скорость не больше той, с которой ещё
-    // успеваем остановиться на оставшемся пути. Гравитация, тянущая вперёд (к цели),
-    // съедает часть тормозной тяги — учитываем её в запасе торможения.
-    const gPull = Math.max(0, g.x * ux + g.y * uy);
-    // Ускорение растёт со скоростью (ships.js accelAt). Скорость, с которой ещё успеть остановиться, —
-    // brakeSpeed на AP_BRAKE доли тяги (мягкое торможение); у самой цели — плавный подход ∝ остатку пути.
-    const a0 = Math.max(f.accel * 0.12, f.accel - gPull / AP_BRAKE);
-    const rvx = f.vx - tvx, rvy = f.vy - tvy, rv0 = Math.hypot(rvx, rvy);
-    // Упреждение разворота: пока корабль разворачивается кормой вперёд (~π/TURN_RATE), он не тормозит —
-    // планируем торможение по пути, который останется ПОСЛЕ разворота, иначе догоняем график на полной тяге.
-    const lead = f.heading == null ? 0 : (1 - Math.cos(Math.atan2(Math.sin(f.heading - Math.atan2(-rvy, -rvx)), Math.cos(f.heading - Math.atan2(-rvy, -rvx))))) / 2 * (Math.PI / (f.turnW || TURN_RATE) + 2 * (f.turnSpin || 0));
-    const remainAhead = Math.max(0, remain - rv0 * lead);
-    const vWant = Math.min(f.maxSpeed, f.cruise ?? Infinity, f.vSlow ?? Infinity, brakeSpeed(remainAhead, a0, AP_BRAKE), remain * 1.2 + 0.5);
-    const aMax = accelAt(f.accel, rv0);
-    // Нужная тяга: к желаемой скорости за AP_TAU секунды (а не за кадр), за вычетом гравитации. За кадр (0,05 с) любая мелкая боковая ошибка скорости
-    // давала поправку полной тягой вбок — корабль на торможении бил то влево, то вправо, нос с инерцией перелетал, траектория шла зигзагом и камера
-    // болталась (слово пользователя 2026-12-28; замер: при торможении нос ±40°, угловая скорость меняла знак 11 раз). С AP_TAU тяга сходит на нет по мере
-    // приближения к нужной скорости — пропорциональное управление без перелётов.
-    const tau = Math.max(dt, AP_TAU);
-    const wx = (tvx + ux * vWant - f.vx) / tau - g.x, wy = (tvy + uy * vWant - f.vy) / tau - g.y;
-    const need = Math.hypot(wx, wy);
-    // Инерция и развороты: тяга — только вдоль носа, нос поворачивается не быстрее TURN_RATE.
-    // Нос — туда, куда нужна заметная тяга (торможение — кормой вперёд), иначе по курсу (по скорости).
-    const velDir = rv0 > 1e-3 ? Math.atan2(rvy, rvx) : Math.atan2(uy, ux);
-    // Гистерезис: разворачиваться на тягу — когда поправка заметная (> 15% тяги), держать её — пока
-    // не станет мелкой (< 5%); иначе нос рыскал от мелких коррекций.
-    if (f.apBurn) { if (need < f.accel * 0.05) f.apBurn = false; } else if (need > f.accel * 0.15) f.apBurn = true;
-    // в паузе между прожигами нос держит своё положение (прежде — по скорости, то есть вперёд, а прожиг торможения — назад: нос метался туда-обратно
-    // на развороте, слово пользователя 2026-12-28 «болтается влево-вправо»); нос по скорости — только пока ещё не было ни одного прожига
-    const wantHead = f.apBurn ? Math.atan2(wy, wx) : f.heading != null ? f.heading : velDir;
-    if (f.heading == null) f.heading = wantHead;
-    turnStep(f, wantHead, dt, f.turnW ?? TURN_RATE, f.turnSpin ?? 0);   // поворот от разгона, инерция от массы (ships.js)
-    const hx = Math.cos(f.heading), hy = Math.sin(f.heading);
-    // Тяга — когда нос близок к нужному направлению (до 60°, плавно по cos²): «развернулся — потом жги»,
-    // иначе тяга вбок раскручивает корабль вокруг цели.
-    const cosA = need > 1e-9 ? (wx * hx + wy * hy) / need : 0;
-    // тяга — только когда нос отклонён от нужного не больше ≈ 30° (AP_ALIGN): при 60° каждый прожиг толкал корабль вбок и раскачивал нос после разворота
-    const th = cosA > AP_ALIGN ? Math.min(aMax, need) * cosA * cosA : 0;
-    const thx = hx * th, thy = hy * th;
-    f.vx += (thx + g.x) * dt; f.vy += (thy + g.y) * dt;
-    // Скорость света — предел (относительно цели).
-    const rv = Math.hypot(f.vx - tvx, f.vy - tvy);
-    if (rv > f.maxSpeed) { f.vx = tvx + (f.vx - tvx) * f.maxSpeed / rv; f.vy = tvy + (f.vy - tvy) * f.maxSpeed / rv; }
-    f.th = Math.min(th, aMax); f.thx = thx; f.thy = thy;
-    f.fuelUsed = (f.fuelUsed || 0) + f.th * dt * f.accel / aMax; // по времени тяги: секунда стоит a₀
-    f.x += f.vx * dt; f.y += f.vy * dt;
-    // Не пускаем корабль внутрь запретного радиуса звезды.
-    const sd = Math.hypot(f.x, f.y), ex = sys.star.excl;
-    if (sd < ex) { f.x *= ex / sd; f.y *= ex / sd; }
-
-    const rel = Math.hypot(f.vx - tvx, f.vy - tvy);
-    if (f.planet) { if (dist < stop * 1.6 && rel < Math.max(3, stop * PARK_ORBIT_W * 2)) return 'arrived'; }
-    else if (remain < 1.5 && rel < 6) return 'arrived';
-  }
-
-  // Прикидка быстрого полёта тем же flightStep: время и топливо. Взлёт с орбиты — с её скоростью.
-  // cruise — потолок скорости (окно полёта в точку), peak — наибольшая скорость в пути.
-  function estimateFast(target, cruise) {
-    const f = { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, accel: ship.accel, maxSpeed: ship.maxSpeed, heading: ship.heading, wTurn: ship.wTurn || 0, turnW: ship.turnW, turnSpin: ship.turnSpin,
-      planet: target.planet || null, target: target.planet ? null : Object.assign({}, target), fuelUsed: 0, cruise: cruise ?? null };   // копия: погоня сдвигает точку цели
-    const DT = 0.1, tr = []; let peak = 0;   // tr — скорость и расстояние до звезды раз в секунду (отладка __dbg().est)
-    for (let t = 0, n = 0; t < 600; t += DT, n++) {
-      const r = flightStep(f, simT + t, DT); peak = Math.max(peak, Math.hypot(f.vx, f.vy));
-      if (n % 10 === 0) tr.push([Math.round(Math.hypot(f.vx, f.vy) * KMS_PER_UNIT), Math.round(Math.hypot(f.x, f.y))]);
-      if (r === 'arrived') return { t, fuel: f.fuelUsed, peak, tr };
-    }
-    return { t: Infinity, fuel: f.fuelUsed, peak, tr };
-  }
+  // ПОЛЁТ — ЯДРО ИГРЫ (js/flight.js, План «Ядро игры», шаг 6): обход звезды, гравитация, шаг автопилота и прикидка быстрого полёта считает
+  // Flight тем же кодом; экран даёт ему мир полёта — систему, положения и скорости тел, цель-погоню, кружение у планеты, предел гравитации.
+  function flightW() { return { sys, pos: planetPos, vel: planetVel, track: npcTrack, parkW: PARK_ORBIT_W, capAccel: ship.accel }; }
+  function avoidStar(fx, fy, tx, ty) { return Flight.avoidStar(flightW(), fx, fy, tx, ty); }
+  function gravityAt(x, y, t) { return Flight.gravityAt(flightW(), x, y, t); }
+  function flightStep(f, t, dt) { return Flight.step(flightW(), f, t, dt); }
+  // Прикидка быстрого полёта тем же шагом: время и топливо. cruise — потолок скорости, peak — наибольшая скорость в пути.
+  function estimateFast(target, cruise) { return Flight.estimate(flightW(), ship, target, cruise, simT); }
+  const AP_TAU = Flight.AP_TAU, AP_ALIGN = Flight.AP_ALIGN;
 
   // ---------- Экономный полёт по дуге ----------
   // Конец текущего участка дуги: планета (её место в момент tb) или точка.
@@ -982,12 +846,10 @@
     fight.acc += Math.min(dt, 1); let n = 0;
     while (fight.acc >= FIGHT_DT && n < 40) { keepPrev(B); BattleSim.step(B, FIGHT_DT); fight.acc -= FIGHT_DT; n++; me.x += me.vx * FIGHT_DT; me.y += me.vy * FIGHT_DT; }
     // обратно в игру: палубы, щиты, боезапас, готовность орудий
-    const M = a.deckDmg = a.deckDmg || {}, was = a.deckDead || [];
-    for (const d of me.decks) if (d.dmg > 0) M[d.key] = d.dmg;
-    const lost = me.decks.filter(d => d.dead && !was.includes(d.key)).map(d => d.key);
-    if (lost.length) { a.deckDead = was.concat(lost); for (const k of lost) { const [rr, cc] = k.split(':').map(Number); hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); } }
-    a.shieldQ = a.shieldQ || {}; for (const h of me.shields) a.shieldQ[h.id] = h.charge;
-    const C = a.cargo = a.cargo || {}; for (const k in me.ammo) { if (me.ammo[k] > 1e-9) C[k] = me.ammo[k]; else delete C[k]; }
+    // итог боя в корабль — командой ядра (Ship.battleSync, План «Ядро игры», шаг 8): палубы, щиты, боезапас
+    const dmg = {}, shields = {}; for (const d of me.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of me.shields) shields[h.id] = h.charge;
+    const lost = Ship.battleSync(a, { dmg, dead: me.decks.filter(d => d.dead).map(d => d.key), shields, ammo: me.ammo });
+    if (lost.length) { for (const k of lost) { const [rr, cc] = k.split(':').map(Number); hzFeed('Разрушена палуба «' + SECTOR_NAMES[deckSector(rr, cc)] + '» (' + k + ') — её модули не работают', true); } }
     for (const g of me.guns) { gunReady[g.id] = simT + Math.max(0, (g.ready || 0) - B.t); if (g.key === 'gun_energy') { gunQ[g.id] = g.q ?? 1; beamEnd[g.id] = g.beam ? simT + 1 : 0; } }
     // ядро отмечает удар (me.hitT) и тогда, когда его целиком принял щит; посадку закрывает только урон корпусу или свой выстрел (слово пользователя 2026-12-28)
     if (me.hitT !== hit0 && (me.decks.reduce((x, d) => x + (d.dmg || 0), 0) > hull0 + 1e-6 || me.shotT !== shot0)) takeHit();
@@ -1897,7 +1759,7 @@
           World.setShip(s.planet.index, true);
           // СЕКТОР ПОЛЯ АСТЕРОИДОВ (ТЗ §5.10): посадки нет — корабль встаёт в секторе на добычу (каждые
           // 10 минут — случайный улов, Ship.advance), экрана поверхности нет.
-          if (s.planet.sector) { me.mine = { q: s.planet.sectorNo, r: 0, since: Date.now() }; World.save(); renderCard(true); }
+          if (s.planet.sector) { Ship.park(me, s.planet.sectorNo, 0, Date.now()); World.save(); renderCard(true); }
           else setTimeout(() => { location.href = World.planetUrl(sys.gstar.id, s.planet.index); }, 350);
         }
         else if (s.anim >= 1 && s.state === 'takeoff') {
@@ -3957,14 +3819,14 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     return L;
   }
   const shieldOnList = a => shOn ? shieldList(a) : [];                       // выключенный щит удар не держит
-  const shieldSave = (a, L) => { for (const h of L) a.shieldQ[h.id] = h.charge; };
+  const shieldSave = (a, L) => { const q = {}; for (const h of L) q[h.id] = h.charge; Ship.battleSync(a, { shields: q }); };   // заряд щитов — командой ядра
   function shieldTick(a, dt) {
     const L = shieldList(a); if (!L.length) { shOn = true; return; }
     const d = shipDesign(a), key = d.name + '|' + JSON.stringify(d.decks), tbl = typeof partsTable === 'function' ? partsTable() : null;
     if (shSup.k !== key) shSup = { k: key, v: tbl ? shipTotals(tbl, d, 1, null, 1, 1) : null };
     const Tk = shipTank(a), store = Tk ? Math.max(0, shipEnergy(a, Tk)) : (a.charge || 0);
     const P = shieldPower(shSup.v, !!ship.thrust, L, dt, store); shOn = P.on;
-    if (P.fromStore) { if (Tk) useFuel(P.fromStore / Tk.full * ship.fuelMax); else a.charge = Math.max(0, (a.charge || 0) - P.fromStore); }   // щиты из накопленного
+    if (P.fromStore) { if (Tk) useFuel(P.fromStore / Tk.full * ship.fuelMax); else Ship.setCharge(a, (a.charge || 0) - P.fromStore); }   // щиты из накопленного
     if (!P.on || L.every(h => h.charge >= h.cap) || P.fromStore) { if (P.fromStore) { shieldRegen(L, dt, P.pool); shieldSave(a, L); } return; }
     let pool = P.pool;
     if (Tk) pool = Math.min(pool, Math.max(0, shipEnergy(a, Tk)));

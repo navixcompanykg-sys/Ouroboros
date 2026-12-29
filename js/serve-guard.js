@@ -12,7 +12,8 @@
 //     страница с объяснением, чем правдоподобные устаревшие числа.
 // Подключать ПЕРВЫМ скриптом на каждой странице.
 (() => {
-  if (location.protocol !== 'file:') return;
+  // КЛИЕНТ-ПРИЛОЖЕНИЕ (План «Ядро игры», шаг 9): стартовая страница (menu.html) ставит сервис-воркер (sw.js) на весь сайт — игру можно поставить приложением.
+  if (location.protocol !== 'file:') { try { if ('serviceWorker' in navigator && /(^|\/)(menu\.html)?$/.test(location.pathname)) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (_) { /* нет */ } return; }
 
   const PORT = 8080;
   const name = (location.pathname.split('/').pop() || 'menu.html');

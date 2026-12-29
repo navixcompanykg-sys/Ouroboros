@@ -392,6 +392,9 @@ const World = (() => {
     // Старые сохранения без state.crypto: undefined → кошелёк заводит первая колония (Colony.wallet), как раньше.
     get crypto() { return state.crypto; },
     set crypto(v) { state.crypto = v; },
+    // Кошелёк игрока для сделок — командой ядра (План «Ядро игры», шаг 2): экраны берут World.purse(), а не пишут World.crypto
+    setCrypto: v => { state.crypto = v; return v; },
+    purse: () => ({ owner: state.me || 'player', get: () => state.crypto || 0, set: v => { World.setCrypto(v); } }),
     // ХОЗЯИН-ИГРОК (сетевая игра): 'player' в одиночной игре, 'player:<номер>' — у каждого игрока сервера (state.me из его среза).
     // Кошелёк другого игрока (лот, купленный у него) даёт сервер: purseOf; raw/adopt — подмена состояния сервером на время действия игрока.
     me: () => state.me || 'player', purseOf: o => (World.purseHook ? World.purseHook(o) : null), purseHook: null, playerName: o => (state.names || {})[o] || null,
@@ -415,5 +418,8 @@ const World = (() => {
     planetUrl: (id, p) => `planet.html?g=${seed}&star=${id}&p=${p}`,
   };
 })();
+// КОМАНДЫ ЯДРА (План «Ядро игры», шаг 1): место корабля, перелёт, топливо, флот, груз в космосе, вражда — Core.do('World.…')
+Core.wrap(World, 'World', ['setShip', 'setCurrent', 'setTravel', 'setArrival', 'takeArrival', 'setFuel', 'setActive', 'addShip', 'setHitAt',
+  'setDesign', 'restart', 'lootAdd', 'lootTake', 'amTake', 'setHostile', 'towSync', 'setCrypto']);
 // Сетевая игра (js/online.js): смена места корабля уходит серверу приказом — обёртки ставятся до того, как экраны начнут звать World
 if (typeof OURO_WORLD_HOOK === 'function') OURO_WORLD_HOOK(World);

@@ -3908,14 +3908,14 @@ const Npc = (() => {
       try { traderStep(tbl, t, surfaceOf, now); } catch (err) { t.err = String(err && err.stack || err).slice(0, 300); t.job = { kind: 'idle', until: now + TR.IDLE_MS }; }
       try { orderStep(tbl, t, now); } catch (err) { t.err = 'верфь: ' + String(err && err.stack || err).slice(0, 300); }
     }
-    if (Colony.setSosProbe) Colony.setSosProbe(sosProbe);
-    if (Ship.setDockProbe) Ship.setDockProbe(dockProbe);
+    Core.provide('sos', sosProbe);   // услуги ядра для colony.js / routes.js (План «Ядро игры», шаг 3)
+    Core.provide('dock', dockProbe);
     exTaskStep(now, surfaceOf, tbl);
-    if (Colony.setMarketProbe) Colony.setMarketProbe((col, k) => exAsk(k, col.owner || 'npc:' + col.star));   // сверка «производить или покупать»
-    if (Colony.setLotsProbe) Colony.setLotsProbe((col, k) => { const me = col.owner || 'npc:' + col.star; return exLots().reduce((a, L) => a + (L.owner === me && L.key === k ? L.qty : 0), 0); });
-    if (Colony.setWantProbe) Colony.setWantProbe(wantedNow);
-    if (Colony.setPaxProbe) Colony.setPaxProbe(col => crewCalls(null).filter(x => x.col !== col).reduce((a, x) => a + x.n, 0));
-    if (typeof Routes !== 'undefined' && Routes.setChargeProbe) Routes.setChargeProbe(chargeOffer);
+    Core.provide('market', (col, k) => exAsk(k, col.owner || 'npc:' + col.star));   // сверка «производить или покупать»
+    Core.provide('lots', (col, k) => { const me = col.owner || 'npc:' + col.star; return exLots().reduce((a, L) => a + (L.owner === me && L.key === k ? L.qty : 0), 0); });
+    Core.provide('want', wantedNow);
+    Core.provide('pax', col => crewCalls(null).filter(x => x.col !== col).reduce((a, x) => a + x.n, 0));
+    Core.provide('charge', chargeOffer);
     for (const e of World.npcList()) { const c = e.col || e; if (!c.rescuer || c.rescuer.dead) continue;
       try { rescueStep(tbl, colRescuer(e), surfaceOf, now); } catch (err) { c.rescueErr = String(err && err.stack || err).slice(0, 300); } }
     try { ransomStep(tbl, now); } catch (err) { /* выкуп — не ломать такт */ }
@@ -3968,6 +3968,30 @@ const Npc = (() => {
       return (GW = { at: t, list, map }); };
     Colony.setWorld({ galaxy: () => World.galaxy(), colonies: () => gw().list, colonyAt: (s, p) => gw().map[s + ':' + p] || null });
   }
-  if (Colony.setBankProbe) Colony.setBankProbe({ mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake, makeUnit, makeQty, makeBuy });   // сразу: экраны читают цены до первого пульса
-  return { loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  Core.provide('bank', { mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake, makeUnit, makeQty, makeBuy });   // сразу: экраны читают цены до первого пульса
+  // СДЕЛКИ БИРЖИ С ТРЮМОМ КОРАБЛЯ — ОДНОЙ КОМАНДОЙ (План «Ядро игры», шаг 4; прежде экран js/exchange-ui.js дописывал трюм сам после ответа биржи):
+  // ck — ключ товара в трюме, lk — на бирже (пища трюма 'food' — лот 'food1'). Ответ — как у exList / exTake / exBuy.
+  function exShipSell(ship, owner, tid, ck, lk, n, own, now) {
+    n = Math.min(n, (ship.cargo || {})[ck] || 0); if (!(n >= 1)) return null;
+    const L = exList(owner, tid, lk, n, own, now); if (!L) return null;
+    ship.cargo[ck] -= n; if (ship.cargo[ck] <= 1e-9) delete ship.cargo[ck];
+    const P = (ship.paid || {})[ck]; if (P) { P.n -= n; if (!(P.n > 0)) delete ship.paid[ck]; }
+    return L;
+  }
+  function exShipBack(ship, owner, purse, tid, k, hk, n) {
+    const got = n >= 1 ? exTake(owner, purse, tid, k, n) : 0;
+    if (got) Colony.add(ship.cargo = ship.cargo || {}, hk, got);
+    return got;
+  }
+  function exShipBuy(ship, owner, purse, tid, k, hk, n) {
+    const r = exBuy(owner, purse, tid, k, n); if (!(r && r.qty >= 1)) return r;
+    const C = ship.cargo = ship.cargo || {}, P = ship.paid = ship.paid || {}, o = P[hk] || { n: 0, v: 0 };
+    Colony.add(C, hk, r.qty); P[hk] = { n: o.n + r.qty, v: (o.n * o.v + r.sum) / (o.n + r.qty) };
+    return r;
+  }
+  return { exShipSell, exShipBack, exShipBuy, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();
+// КОЛОНИИ NPC, ВАХТЫ, СТАНЦИИ И ТОРГОВЦЫ — ШАГ ТАКТА ЯДРА (План «Ядро игры», шаг 3): тот же Npc.beat, бюджет — env.budget (0 — без предела)
+Core.stage('npc', (t, env) => Npc.beat(env.tbl, env.surfaceOf, t, env.budget || 0), 10);
+// КОМАНДЫ ЯДРА: биржа и задания банка (План «Ядро игры», шаг 4)
+Core.wrap(Npc, 'Npc', ['exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'stagePick', 'stageDrop', 'stageBack']);

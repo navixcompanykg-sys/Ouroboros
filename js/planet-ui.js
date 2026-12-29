@@ -1183,19 +1183,15 @@ const PlanetUI = (() => {
   // Заказ производства: 'uniq' или 'comp:<тип>:<уровень>'.
   function setOrder(v) {
     if (!col) return;
-    if (v === 'uniq') col.order = { kind: 'uniq' };
-    else { const parts = v.split(':'); col.order = { kind: 'comp', mat: parts[1], tier: +parts[2] }; }
+    if (v === 'uniq') Colony.setOrder(col, { kind: 'uniq' });
+    else { const parts = v.split(':'); Colony.setOrder(col, { kind: 'comp', mat: parts[1], tier: +parts[2] }); }
     World.save();
   }
   // Выгрузить на склад одну позицию трюма: подсовываем Ship.unload корабль с одной строкой,
   // чтобы правило «что не влезло — остаётся в трюме» было общим и не раздваивалось.
   function putOne(ship, key) {
     if (!col) return;
-    const one = { cargo: {} };
-    one.cargo[key] = (ship.cargo || {})[key] || 0;
-    Ship.unload(one, col);
-    const left = one.cargo[key] || 0;
-    if (left > 0) ship.cargo[key] = left; else delete ship.cargo[key];
+    Ship.putOne(ship, col, key);
     World.save();
   }
 
@@ -1233,8 +1229,8 @@ const PlanetUI = (() => {
       const r = Ship.harvest(tbl, ship, sel, ctxRef.gstar.id, ctxRef.planet.index, Date.now());
       if (r.err) alert(r.err);
     }
-    if (a === 'park' && sel) ship.mine = { q: sel.q, r: sel.r };
-    if (a === 'unpark') ship.mine = null;
+    if (a === 'park' && sel) Ship.park(ship, sel.q, sel.r);
+    if (a === 'unpark') Ship.park(ship, null);
     if (a === 'unload' && col) Ship.unload(ship, col);
     if (a === 'recharge' && col) Ship.recharge(tbl, ship, col);
     if (a === 'holdfood' && !Ship.rechargeFromHold(tbl, ship) && !Ship.atPort(ship)) alert('Жизнеобеспечение из трюма пополняется только при посадке');
@@ -1249,11 +1245,11 @@ const PlanetUI = (() => {
     }
     if (a === 'closemodal') modal = null;
     if (a === 'repair') {
-      const R = repairQ(), W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } }, r = R ? Colony.repairDo(R.ship, R.at, W) : { err: 'корабль не здесь' };
+      const R = repairQ(), W = World.purse(), r = R ? Colony.repairDo(R.ship, R.at, W) : { err: 'корабль не здесь' };
       alert(r.ok ? 'Корабль отремонтирован · ушло: ' + Object.keys(r.cost).map(k => Colony.compName(k.slice(0, -1), +k.slice(-1)) + ' ' + n0(r.cost[k])).join(', ') + (r.price ? ' · ' + n0(r.price) + ' крипты' : '') : 'Ремонт не вышел: ' + r.err);
       World.save();
     }
-    if (a === 'auto' && col) { col.auto = !col.auto; Colony.note(col, col.auto ? 'Автостройка включена' : 'Автостройка выключена'); }
+    if (a === 'auto' && col) Colony.setAuto(col, !col.auto);
     if (a === 'routeauto') routeGo(ship, null);
     if (a === 'routestop') Routes.stop(ship, Date.now());
     World.save();
@@ -1285,13 +1281,7 @@ const PlanetUI = (() => {
 
   function buildShip(name) {
     const d = loadDesigns().find(x => x.name === name); if (!d || !col) return;
-    if (col.yard) return alert('Космодром уже собирает ' + col.yard.name);
-    const cost = Ship.cost(tbl, d);
-    col.comp = col.comp || {};
-    for (const k in cost) if ((col.comp[k] || 0) < cost[k]) return alert('Мало компонентов: ' + resName(k));
-    for (const k in cost) col.comp[k] -= cost[k];
-    col.yard = { name, left: shipBuildTicks(d) };
-    Colony.note(col, 'Космодром начал сборку: ' + name);
+    const err = Colony.yardStart(col, d, tbl); if (err) return alert(err);
     World.save();
   }
 

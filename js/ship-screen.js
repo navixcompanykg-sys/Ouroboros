@@ -480,7 +480,7 @@
     const fill = () => kr.style.setProperty('--f', (kr.value / SHIP_GEN_KEEP * 100) + '%');
     fill();
     kr.oninput = () => { $('f-keep-v').textContent = kr.value; fill(); };
-    kr.onchange = () => { ship.keepFuel = +kr.value; saveShip(); render(); };
+    kr.onchange = () => { Ship.setKeepFuel(ship, +kr.value); saveShip(); render(); };
   }
 
   // ---------- действия ----------
@@ -540,12 +540,12 @@
     if (act === 'takeoff') { location.href = World.systemUrl(ship.star) + '&takeoff=1'; return; }
     if (act === 'routes') { location.href = World.planetUrl(ship.star, ship.planet) + '&sect=route'; return; }
     if (act === 'unloadall') { Ship.unload(ship, col); return save(); }
-    if (act === 'refitcancel') { ship.refitDraft = null; note('Черновик перестройки отменён.'); saveShip(); return render(); }
+    if (act === 'refitcancel') { Ship.setDraft(ship, null); note('Черновик перестройки отменён.'); saveShip(); return render(); }
     if (act === 'refit') {                       // перестройка по смете (Colony.refitStart); деньги — общий кошелёк игрока
-      const C = refitCol(), st = Ship.stats(tbl, ship), W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
+      const C = refitCol(), st = Ship.stats(tbl, ship), W = World.purse();
       const r = Colony.refitStart(ship, C, ship.refitDraft, Ship.cargoFree(tbl, ship, st), W, Date.now());
       if (!r.ok) { note('Перестройка не начата: ' + r.err); return render(); }
-      ship.refitDraft = null;
+      Ship.setDraft(ship, null);
       note('Перестройка начата' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + (r.ticks ? ' · готово через ' + fmtT(r.ticks * COL.TICK_MS / 1000) : ''));
       saveShip(); return render();
     }
@@ -558,12 +558,12 @@
       World.setActive(s.id); World.save(); location.href = Notify.shipUrl(s); return;
     }
     if (act === 'repairdeck') {
-      const W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } }, r = Colony.repairDo(ship, refitCol(), W, b.dataset.deck);
+      const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W, b.dataset.deck);
       note(r.ok ? 'Палуба отремонтирована' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
       saveShip(); return render();
     }
     if (act === 'repair') {
-      const W = { get: () => World.crypto || 0, set: v => { World.crypto = v; } }, r = Colony.repairDo(ship, refitCol(), W);
+      const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W);
       note(r.ok ? 'Корабль отремонтирован' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
       saveShip(); return render();
     }
@@ -578,19 +578,18 @@
       const room = paxCap(shipDesign(ship)) - (ship.pax || 0);
       const n = Math.max(0, Math.min(freePop, room, col.pop));
       if (n <= 0) { note('Брать некого: все жители заняты или на борту нет места.'); return; }
-      col.pop -= n; ship.pax = (ship.pax || 0) + n;
-      Colony.note(col, 'На борт взято колонистов: ' + n);
+      Ship.boardPax(ship, col, n);
       return save();
     }
   });
   $('f-name').addEventListener('change', () => {
     const v = $('f-name').value.trim();
-    if (v) ship.name = v.slice(0, 40); else delete ship.name;
+    Ship.setName(ship, v);
     saveShip(); render();
   });
   $('f-fleet').addEventListener('change', () => {
     const v = $('f-fleet').value;
-    if (v) ship.fleet = v; else delete ship.fleet;
+    Ship.setFleet(ship, v);
     saveShip(); render();
   });
   // Новый флот — ПОЛЕ НА СТРАНИЦЕ, а не окно браузера: модальный prompt тормозит экран и на
@@ -601,7 +600,7 @@
   });
   $('f-fleet-name').addEventListener('change', () => {
     const el = $('f-fleet-name'), name = el.value.trim();
-    if (name) ship.fleet = name.slice(0, 40);
+    if (name) Ship.setFleet(ship, name);
     el.hidden = true; el.value = '';
     saveShip(); render();
   });

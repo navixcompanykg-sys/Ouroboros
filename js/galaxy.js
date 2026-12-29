@@ -32,37 +32,16 @@
     // МЕЖЗВЁЗДНЫЙ РЕЖИМ ТЯГИ (ships.js deep*): a — ускорение корабля В СИСТЕМЕ, усиление берут deep-функции.
     // Торможение заканчивается не у звезды, а у ГРАНИЦЫ системы назначения на скорости входа edgeSpeed:
     // дальше корабль гасит её системной тягой (system.js jumpIn).
-    const T = travel, a = myShip.accel * (T.p || 1), c = SHIP_LIGHT;
-    const ve = edgeSpeed(a), edge = T.D - SYSTEM_RADIUS;
-    const stopAt = v => edge - Math.max(0, deepStop(v, a, AP_BRAKE) - deepStop(Math.min(v, ve), a, AP_BRAKE));
-    let dv, burn = false;
-    if (T.phase === 'accel') {
-      dv = Math.min(deepAccelAt(a, T.v) * dt, c - T.v); T.v += dv; T.along += T.v * dt; burn = true;
-      if (T.jumpU && T.jumpU < WARP_JUMP_U) {
-        // «ЭКОНОМНО» — БЕЗ СКАЧКА: набрал крейсерскую скорость — дальше по инерции; пора тормозить —
-        // торможение (короткий перелёт может и не успеть набрать крейсерскую).
-        if (T.along >= stopAt(T.v)) T.phase = 'brake';
-        else if (T.v >= T.jumpU * c) { T.v = T.jumpU * c; T.phase = 'cruise'; }
-      } else if (T.v >= WARP_JUMP_U * c) {
-        // Скачок: сразу на расстояние торможения от системы назначения.
-        T.jumpFrom = T.along;
-        T.along = Math.max(T.along, stopAt(T.v));
-        T.phase = 'brake'; T.jumpAnim = 0;
-        // ПИЩА ЗА СКАЧОК (ТЗ §7.0): экипаж тратит жизнеобеспечение, как за пройденный путь со скоростью света игры.
-        { const sh = World.active(), tb = typeof partsTable === 'function' ? partsTable() : null;
-          if (sh && typeof Ship !== 'undefined') { const r = Ship.jumpEat(tb, sh, (T.along - T.jumpFrom) / UNITS_PER_KPC); World.save();
-            if (r.short > 0 && typeof Notify !== 'undefined') Notify.shipAlert(sh, 'jumpdead', 'Экипаж погиб в скачке: жизнеобеспечения не хватило', 'bad'); } }
-      }
-    } else if (T.phase === 'cruise') {
-      // По инерции: тяги нет, топливо на разгон не идёт. Пора тормозить — тормозим.
-      dv = 0; T.along += T.v * dt;
-      if (T.along >= stopAt(T.v)) T.phase = 'brake';
-    } else {
-      // Торможение до скорости входа; дальше — по инерции до границы системы.
-      if (T.v > ve) { dv = Math.min(T.v - ve, AP_BRAKE * deepAccelAt(a, T.v) * dt); T.v -= dv; burn = true; }
-      T.along += T.v * dt;
-      if (T.along >= edge || T.v <= 0) return arriveTravel();
+    // КИНЕМАТИКА — ЯДРО ИГРЫ (js/flight.js Flight.travelStep, План «Ядро игры», шаг 6); здесь — пища за скачок, топливо, прибытие
+    const T = travel, a = myShip.accel * (T.p || 1);
+    const st = Flight.travelStep(T, a, dt), burn = st.burn;
+    if (st.jumped) {
+      // ПИЩА ЗА СКАЧОК (ТЗ §7.0): экипаж тратит жизнеобеспечение, как за пройденный путь со скоростью света игры.
+      const sh = World.active(), tb = typeof partsTable === 'function' ? partsTable() : null;
+      if (sh && typeof Ship !== 'undefined') { const r = Ship.jumpEat(tb, sh, st.jumped / UNITS_PER_KPC); World.save();
+        if (r.short > 0 && typeof Notify !== 'undefined') Notify.shipAlert(sh, 'jumpdead', 'Экипаж погиб в скачке: жизнеобеспечения не хватило', 'bad'); }
     }
+    if (st.arrived) return arriveTravel();
     // Топливо — по тяге (доля бака); сохраняем не каждый кадр. Расход за секунду тот же, что в системе.
     if (burn && isFinite(myShip.dv) && myShip.dv > 0) fuelBurn += myShip.accel * (T.p || 1) * (T.fuelK ?? 1) * (T.phase === 'accel' ? 1 : AP_BRAKE) * dt / myShip.dv; // по времени тяги
     // За кадр проходят десятки секунд пути: бак проверяем через каждые 2 %, иначе расход сверх остатка пропал бы мимо подпитки.

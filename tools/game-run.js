@@ -1,5 +1,5 @@
 // ПРОГОН РЕАЛЬНОГО МИРА ИГРЫ С УСКОРЕНИЕМ (слово пользователя 2026-12-29: «прогоны делай на реальном мире с ускорением по 3 дня для теста»).
-// node tools/game-run.js [сохранение игры] [--days=3] [--out=файл.json] [--rand=зерно]
+// node tools/game-run.js [сохранение игры] [--days=3] [--out=файл.json] [--rand=зерно] [--only=npc,…]
 // Берёт сохранение игры (по умолчанию data/save-auto.json), грузит те же скрипты, что страница, и крутит тот же Npc.beat, что пульс игры
 // (js/heartbeat.js warmUp), такт за тактом; часы Date.now — игровые. Своих расчётов нет — только счёт: жители и здания колоний NPC, доля
 // времени кораблей в полёте / на съёме / в ожидании, рейсы с грузом и пустые. Сохранение игры НЕ трогает; --out — снимок мира после прогона.
@@ -32,6 +32,9 @@ ctx.Colony.setHoldUnit(ctx.partParam(tbl, 'cargo', 'capSolid', 1) + ctx.partPara
 ctx.Colony.setMasses(tbl);
 ctx.Colony.setPrices(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/prices.json'), 'utf8')));
 const { World, Npc, COL } = ctx;
+// --only=шаг,шаг — шаги такта ядра (npc, start, hull, fleet, ship, colonies; по умолчанию все — мир NPC и хозяйство игрока, как у страницы).
+// --only=npc — прежний прогон (только мир NPC): им сверяется перенос кода с эталоном прошлых снимков.
+const ONLY = opt('only') ? opt('only').split(',') : null;
 const surfaces = {};
 const surfaceOf = (star, planet) => { const k = star + ':' + planet; if (surfaces[k] !== undefined) return surfaces[k];
   const g = World.galaxy().stars[star], p = g && ctx.sysBody(ctx.generateSystem(g), planet); return (surfaces[k] = p ? ctx.generateSurface(p, g) : null); };
@@ -71,7 +74,7 @@ const ACC = { est: 0, paid: 0, sum: 0, at: {}, fly: 0, by: {} }; let a0acc = () 
 const t0 = Date.now ? process.hrtime.bigint() : 0, end = S.at + DAYS * 86400000;
 let errs = 0;
 for (NOW = S.at; NOW < end; NOW = Math.min(end, NOW + COL.TICK_MS)) {
-  try { Npc.beat(tbl, surfaceOf, NOW, 0); } catch (e) { if (errs++ < 5) console.log('сбой такта: ' + (e && e.stack || e).toString().split('\n').slice(0, 3).join(' | ')); }
+  try { ctx.Core.tick(NOW, { tbl, surfaceOf, budget: 0, only: ONLY }); } catch (e) { if (errs++ < 5) console.log('сбой такта: ' + (e && e.stack || e).toString().split('\n').slice(0, 3).join(' | ')); }
   // ПЕРЕЛЁТЫ ЧЕРЕЗ ПОРТАЛ: корабль сменил звезду, а между старой и новой — связь порталов (Colony.portalLink)
   { const all = []; for (const { col } of World.npcList()) all.push(...(col.fleet || [])); for (const t of World.traderList()) { all.push(t.ship, t.ship2); if (t.station) all.push(...(t.station.fleet || [])); }
     for (const x of all) { if (!x || x.dead || x.star == null) continue; const was = seenStar[x.id]; seenStar[x.id] = x.star; if (was != null && was !== x.star) { flights++; if (ctx.Colony.portalLink(was, x.star, 0)) viaPortal[was + '→' + x.star] = (viaPortal[was + '→' + x.star] || 0) + 1; else if (a0acc(was, 0)) { ACC.fly++; const who = x.trader != null || String(x.owner || '').startsWith('trader') ? 'торговцы' : 'колонии'; ACC.by[who] = (ACC.by[who] || 0) + 1; } } } }

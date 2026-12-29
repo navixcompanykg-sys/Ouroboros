@@ -3,11 +3,17 @@
 // (game-server.js) и в прогонах (tools/game-run.js). Грузится ПЕРВЫМ логическим скриптом (до data.js) и при загрузке ни от чего не зависит.
 //   • Сущности с адресами: Core.addr(предмет) → строка, Core.get(адрес) → предмет. Адрес — вид:место (ship:<хозяин>#<номер>, col:<звезда>:<планета>,
 //     trader:<номер>, exchange, surface:<звезда>:<планета>).
-//   • Изменения — командами: Core.def(имя, fn) объявляет, Core.do(имя, …) исполняет и пишет в журнал, что изменилось (адреса из Core.touch).
-//     Внутри команды — нынешние функции игры: их правила и числа ядро не меняет.
-//   • Часы: Core.now(); Core.tick(now) — шаги такта мира по порядку (Core.stage).
+//   • Изменения — командами: Core.def(имя, fn) объявляет, Core.do(имя, …) исполняет и пишет в журнал, что изменилось: сущности-аргументы
+//     команды и отмеченные Core.touch (адреса считаются лениво — при чтении журнала, чтобы частые команды NPC не платили за поиск адреса).
+//     Core.wrap(объект, имя, [методы]) делает методы модуля командами: вызов снаружи (экран, NPC, сеть) идёт через Core.do, сама функция и её
+//     правила прежние; вызовы внутри модуля — как были. Имя команды — 'Модуль.метод' (Ship.harvest, World.setShip, Colony.build).
+//   • Часы: Core.now(); Core.tick(now, env) — шаги такта мира по порядку (Core.stage): npc — колонии NPC, вахты, станции, торговцы (Npc.beat),
+//     start, hull, fleet — авторейсы флота игрока, ship — активный корабль, colonies — колонии игрока. env: { tbl, surfaceOf, budget, only:[шаги] },
+//     ответ шага — env.res[шаг]. Один такт у страницы (heartbeat.js), сервера (game-server.js) и прогона (tools/game-run.js).
+//   • Услуги: Core.provide(имя, fn) — модуль, который знает ответ (npc.js: рынок, SOS, нужды, якоря), Core.service(имя) — кто спрашивает (colony.js,
+//     routes.js). Порядок загрузки модулей больше не важен для связи между ними.
 //   • Услуги хозяина: Core.store — хранилище (localStorage страницы или память в node), Core.on/emit — события для экрана (оповещения).
-// Шаг 0 — оболочка: команд и шагов такта ещё нет, их переносят шаги 1–5 Плана.
+// Команды объявляют сами модули (Core.wrap в конце colony.js, world.js, routes.js, npc.js), шаги такта — Core.stage.
 const Core = (() => {
   // ---------- услуги хозяина ----------
   // ХРАНИЛИЩЕ: у страницы — localStorage (в приватном режиме может бросать — молча), без него — память процесса
@@ -65,27 +71,47 @@ const Core = (() => {
   let cur = null, seq = 0;
   function def(name, fn) { cmds[name] = fn; }
   // Отметить изменённую сущность (предмет или адрес) — зовут команды и шаги такта
-  function touch(x) { const a = typeof x === 'string' ? x : addr(x); if (a && cur) cur.touched.add(a); return a; }
+  function touch(x) { if (cur && x && (typeof x === 'string' || typeof x === 'object')) cur.touched.add(x); }
+  const isEnt = x => x && typeof x === 'object' && !Array.isArray(x) && (x.buildings || x.design !== undefined || x.station !== undefined || x.lots);
   function run(name, fn, args) {
     const outer = cur, e = { n: ++seq, name, at: now(), touched: new Set(), ok: true };
+    for (const a of args) if (isEnt(a)) e.touched.add(a);   // команда меняет свои сущности-аргументы (корабль, колонию, торговца, биржу)
     cur = e;
     try { return fn(...args); } catch (err) { e.ok = false; e.err = String(err && err.message || err); throw err; }
     finally {
       cur = outer;
       if (outer) for (const a of e.touched) outer.touched.add(a);   // вложенная команда — изменения внешней
       else { log.push(e); if (log.length > LOG_MAX) log.splice(0, log.length - LOG_MAX); emit('change', e); }
+      // команда снаружи такта (экран, игрок) — событие с аргументами: сеть (js/online.js) отдаёт её серверу, он исполняет ту же команду
+      if (!outer && !name.startsWith('tick:') && subs.command) emit('command', { n: e.n, name, args, ok: e.ok });
     }
   }
   function doCmd(name, ...args) { const fn = cmds[name]; if (!fn) throw new Error('нет команды ' + name); return run(name, fn, args); }
   // Журнал с номера n (не включая) — для сети и отладки
-  const since = n => log.filter(e => e.n > n).map(e => ({ n: e.n, name: e.name, at: e.at, ok: e.ok, err: e.err, touched: [...e.touched] }));
+  const addrs = S => [...new Set([...S].map(x => typeof x === 'string' ? x : addr(x)).filter(Boolean))];
+  const since = n => log.filter(e => e.n > n).map(e => ({ n: e.n, name: e.name, at: e.at, ok: e.ok, err: e.err, touched: addrs(e.touched) }));
+  // Методы модуля — командами (см. шапку). Метода нет — пропуск (модуль в этом месте не загружен целиком, например в инструменте).
+  function wrap(obj, prefix, names) {
+    for (const k of names) { const f = obj[k]; if (typeof f !== 'function' || f.__cmd) continue;
+      const name = prefix + '.' + k; def(name, f.bind(obj));
+      const w = function (...a) { return doCmd(name, ...a); }; w.__cmd = name; obj[k] = w; }
+  }
+
+  // ---------- услуги между модулями ----------
+  const svc = {};
+  const provide = (name, fn) => { svc[name] = fn || null; };
+  const service = name => svc[name] || null;
 
   // ---------- часы и такт мира ----------
   function now() { return Date.now(); }   // в игре — часы мира (world.js сдвигает Date.now по state.clock), в прогоне — игровые часы прогона
   const stages = [];
   function stage(name, fn, order = 0) { stages.push({ name, fn, order }); stages.sort((a, b) => a.order - b.order); }
-  function tick(t = now(), env = {}) { for (const s of stages) run('tick:' + s.name, s.fn, [t, env]); }
+  function tick(t = now(), env = {}) {
+    env.res = env.res || {};
+    for (const s of stages) if (!env.only || env.only.includes(s.name)) env.res[s.name] = run('tick:' + s.name, s.fn, [t, env]);
+    return env.res;
+  }
 
   return { store, on, emit, get, addr, colonyAt, setSurfaces: fn => { surfaceOf = fn; }, surface: (st, pl) => surfaceOf ? surfaceOf(st, pl) : null,
-    def, do: doCmd, touch, since, last: () => seq, commands: () => Object.keys(cmds), now, stage, tick };
+    def, do: doCmd, wrap, touch, since, addrs, last: () => seq, commands: () => Object.keys(cmds), stages: () => stages.map(s => s.name), provide, service, now, stage, tick };
 })();

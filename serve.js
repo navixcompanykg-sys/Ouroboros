@@ -16,7 +16,7 @@ const PORT = process.env.PORT || 8080;
 const ROOT = __dirname;
 const DATA = path.join(ROOT, 'data');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' };
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 const MAX_BODY = 8 * 1024 * 1024;             // таблицы маленькие; защита от случайного мусора
 
 // Сохранение таблицы: имя — только из латиницы, цифр, дефиса и подчёркивания, всегда .json.

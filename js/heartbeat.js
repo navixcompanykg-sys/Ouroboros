@@ -43,13 +43,13 @@
     const step = () => {
       const end = Date.now(), lim = performance.now() + 40;
       try {
-        while (t < end && performance.now() < lim) { Npc.beat(tbl, surfaceOf, t, 0); t = Math.min(end, t + COL.TICK_MS); }
+        while (t < end && performance.now() < lim) { Core.tick(t, { tbl, surfaceOf, budget: 0, only: ['npc'] }); t = Math.min(end, t + COL.TICK_MS); }
       } catch (err) { console.error('прокрутка мира', err); t = end; }
       const k = Math.max(0, Math.min(1, (t - t0) / Math.max(1, end - t0)));
       document.getElementById('warm-bar').style.width = (k * 100).toFixed(1) + '%';
       document.getElementById('warm-txt').textContent = totalH > 48 ? Math.round(k * totalH / 24 * 10) / 10 + ' сут из ' + Math.round(totalH / 24) : Math.round(k * totalH) + ' ч из ' + totalH;
       if (t < end) { World.setWarm({ t0, t }); setTimeout(step, 0); return; }
-      Npc.beat(tbl, surfaceOf, Date.now(), 0);
+      Core.tick(Date.now(), { tbl, surfaceOf, budget: 0, only: ['npc'] });
       World.setWarm(null);
       box.remove(); warming = false;
       beat();
@@ -61,33 +61,29 @@
 
   function beat() {
     if (!tbl || warming) return;
+    Core.setSurfaces(surfaceOf);
     if (typeof Npc !== 'undefined' && warmUp()) return;
     // Стартовая колония: игрок начинает на своей планете, и хозяйство у него уже есть — вместе
     // со стартовым капиталом (ТЗ §8.8). Ставится один раз, общим кодом из colony.js.
-    Ship.ensureStartColony(tbl, surfaceOf);
-    // Двенадцать чужих колоний живут своим ходом (ТЗ §8.32): догнать, похоронить погибшие,
-    // досеять до двенадцати. Экономика у них общая с игроком — js/colony.js.
-    // Бюджет 60 мс на пульс: такт NPC с рейсами дорогой, отставание догоняется за несколько пульсов.
-    if (typeof Npc !== 'undefined' && !NET) Npc.beat(tbl, surfaceOf, Date.now(), 60);
+    // ТАКТ МИРА — ЯДРО (js/core.js Core.tick, План «Ядро игры», шаг 3): start (стартовая колония) → npc (двенадцать чужих колоний,
+    // торговцы; бюджет 60 мс — такт NPC дорогой, отставание догоняется за несколько пульсов; в сетевой игре — сервер) → hull (масса
+    // корпуса для ручного полёта) → fleet (авторейсы) → ship (активный корабль) → colonies (колонии игрока). Здесь — только показ.
     const now = Date.now();
+    const res = Core.tick(now, { tbl, surfaceOf, budget: 60, only: ['start', 'hull', 'fleet', 'ship', 'colonies'].concat(typeof Npc !== 'undefined' && !NET ? ['npc'] : []) });
     // Масса корпуса — для ручного полёта с грузом (Ship.flightK): у экранов системы и галактики
     // таблицы нет при открытии, они берут её отсюда.
     // Первый такт с таблицей — тоже повод пересчитать: до неё экраны считали корабль запасным
     // расчётом (shipStatsBuiltin), и если масса корпуса уже была сохранена, события не было вовсе —
     // ручной полёт так и шёл на чужих числах (найдено 2026-12-06: разгон 2,9 вместо 28,5).
-    let hullChanged = !beat.done; beat.done = true;
-    for (const s of World.fleet()) { const was = s.hullT; Ship.rememberHull(tbl, s); if (s.hullT !== was) hullChanged = true; }
+    const hullChanged = !beat.done || res.hull; beat.done = true;
     if (hullChanged) dispatchEvent(new Event('ouro:hull'));
     // Авторейсы всего флота (js/routes.js): события по порядку времени, колонии доводятся до
     // минуты прилёта — раньше, чем ниже их догонят до «сейчас».
-    if (typeof Routes !== 'undefined') { Routes.tickWorld(tbl, now); routeGuard(); }
+    if (typeof Routes !== 'undefined') routeGuard();
     const ship = World.active();
-    // Корабль в рейсе живёт по своим фазам — его ведёт Routes, здесь не трогаем.
-    if (ship.route) { World.save(); for (const { star, planet, col } of World.colonyList()) { const s = surfaceOf(star, planet); if (s) Colony.advance(col, s, now); } World.save(); return; }
-    // Корабль: добыча идёт только там, где он сел; здесь поверхности нет — значит только пища.
-    // Корабль на добыче в секторе поля астероидов (ТЗ §5.10) копает и здесь: поверхности-экрана у сектора нет.
-    const fieldSurf = ship.landed && ship.mine && typeof isSectorIndex === 'function' && isSectorIndex(ship.planet) ? surfaceOf(ship.star, ship.planet) : null;
-    const r = Ship.advance(tbl, ship, fieldSurf, now);
+    // Корабль в рейсе живёт по своим фазам — его ведёт Routes (шаг fleet), оповещений шага ship нет.
+    if (ship.route || !res.ship) { World.save(); return; }
+    const r = res.ship;
     if (r.full) Notify.shipAlert(ship, 'full', 'Трюм забит: ' + (ship.design || 'корабль') + ' #' + ship.id + ' больше не берёт добычу', '');
     else Notify.drop('ship' + ship.id + ':full');
     if (r.justLow) Notify.shipAlert(ship, 'low',
@@ -102,11 +98,6 @@
     // SOS (слово пользователя 2026-12-13): жизнеобеспечение кончилось — корабль встал и ждёт помощи.
     if (r.sos) Notify.shipAlert(ship, 'sos', 'SOS: ' + (ship.design || 'корабль') + ' #' + ship.id + ' — жизнеобеспечение кончилось, корабль встал. Нужна пища: колония или ремонтный корабль', 'bad');
     else Notify.drop('ship' + ship.id + ':sos');
-
-    for (const { star, planet, col } of World.colonyList()) {
-      const surf = surfaceOf(star, planet);
-      if (surf) Colony.advance(col, surf, now);
-    }
     World.save();
   }
 

@@ -6,9 +6,11 @@
 // звёзды колоний, станции, связи порталов, корабли точками, задания банка). Своё — флот, колонии, кошелёк — считает страница; сделки — сервер.
 // Что делает: (1) до загрузки мира берёт у сервера состояние (видимое + свой срез) и кладёт его под свой ключ 'ouro.v3.online' —
 // одиночная игра в 'ouro.v3' не трогается; (2) держит ПОСТОЯННОЕ СОЕДИНЕНИЕ с сервером (WebSocket /api/ws): сервер сам присылает изменения
-// видимого после каждого своего такта и после действий игроков, страница кладёт их НА МЕСТО (экраны держат ссылки на колонию и корабль) и
-// раз в 5 с шлёт по нему свой срез (флот, колонии, кошелёк, курс); соединение оборвалось — переподключение (1, 2, 4 … 30 с), а пока его нет —
-// прежний опрос раз в 5 с (/api/push + /api/shared); (3) действие над общим миром (сделка с колонией NPC, биржа,
+// видимого после каждого своего такта и после действий игроков, страница кладёт их НА МЕСТО (экраны держат ссылки на колонию и корабль);
+// СВОЙ СРЕЗ — У СЕРВЕРА (План «Ядро игры», шаг 7): каждую команду ядра, исполненную страницей (Core 'command': Ship.harvest, Colony.build,
+// World.setShip…), страница отдаёт серверу, он исполняет её же и ведёт хозяйство игрока; страница считает то же наперёд, изменённое сервером
+// приходит поправкой (own) — сущности с неподтверждённой командой поправка не трогает. Соединение оборвалось — переподключение (1, 2, 4 … 30 с),
+// а пока его нет — опрос раз в 5 с (/api/push с командами + /api/shared); (3) действие над общим миром (сделка с колонией NPC, биржа,
 // задания банка, склад внаём, груз в космосе) пересылает серверу — он зовёт ту же функцию игры на своём мире; ответ и изменившиеся
 // предметы кладутся на место. Пульс NPC (Npc.beat) страница в сетевой игре не считает — его считает сервер.
 (() => {
@@ -50,39 +52,31 @@
   { const st = Object.assign({}, S.r.slice); build(S.r.shared, st); localStorage.setItem(OURO_KEY, JSON.stringify(st)); }
   if (S.r.designs) localStorage.setItem('ouro.v3.ships', S.r.designs);
 
-  // ---------- МЕСТО КОРАБЛЯ — ПРИКАЗОМ СЕРВЕРУ (game-server.js orders) ----------
-  // Звезду, планету, посадку и межзвёздный перелёт меняет сервер: экран меняет место у себя сразу (предсказание), а смену уходит приказом —
-  // land / orbit / depart / travel / arrive. Отказ приходит поправкой (rejected) — страница переходит к серверному месту.
-  // Обёртки ставит world.js сразу после создания World (OURO_WORLD_HOOK): экраны зовут World ещё при загрузке.
-  let ordC = 0, ack = S.r.ack || 0; const ordQ = [], ordSent = [], pendingPlace = new Map();   // pendingPlace: корабль → номер его последнего приказа
-  function order(o) {
-    const a = World.active(); if (!a) return;
-    o.n = Date.now() * 1000 + (ordC++ % 1000); o.id = a.id; pendingPlace.set(a.id, o.n);
-    if (wsUp) { ws.send(JSON.stringify({ t: 'order', o })); ordSent.push(o); } else ordQ.push(o);
+  // ---------- КОМАНДЫ ЯДРА — СЕРВЕРУ (game-server.js cmds) ----------
+  // Номер команды растёт и после перезагрузки (время × 1000); ack — последний исполненный сервером. pending: адрес сущности → номер её последней
+  // команды: такую сущность поправка не трогает, пока сервер не исполнит команду (иначе предсказание мигало бы назад). Частые команды с простыми
+  // аргументами (World.setFuel, World.setTravel по ходу перелёта) — сливаются: уходит последняя за 0,25 с.
+  let cmdC = 0, ack = S.r.ack || 0; const cmdQ = [], cmdSent = [], pending = new Map();
+  const COALESCE = new Set(['World.setFuel', 'World.setTravel', 'World.towSync', 'Ship.setCharge']);
+  const noteAck = a => { if (a > ack) ack = a; for (const [k, n] of pending) if (n <= ack) pending.delete(k); while (cmdSent.length && cmdSent[0].n <= ack) cmdSent.shift(); };
+  const unacked = () => { flushQ(); return cmdSent.filter(c => c.n > ack); };
+  function onCommand(e) {
+    if (!net || NO_SEND.has(e.name)) return;
+    const args = e.args.map(a => enc(a)); if (args.some(a => a && a.$fn)) return;   // функцию не переслать — команда только своя (экранная)
+    const c = { n: Date.now() * 1000 + (cmdC++ % 1000), name: e.name, args: JSON.parse(JSON.stringify(args)) };
+    for (const a of args) if (a && a.$e) pending.set(a.$e, c.n);
+    if (e.name.startsWith('World.')) pending.set('place', c.n);
+    const last = cmdQ[cmdQ.length - 1]; if (last && COALESCE.has(c.name) && last.name === c.name) cmdQ.pop();
+    // итог боя (Ship.battleSync) идёт каждый кадр — подряд по одному кораблю сливаются по полям: урон и щиты — объединением, погибшие палубы и боезапас — последние
+    if (last && c.name === 'Ship.battleSync' && last.name === c.name && JSON.stringify(last.args[0]) === JSON.stringify(c.args[0])) { const a = last.args[1] || {}, b = c.args[1] || {};
+      c.args[1] = { dmg: Object.assign({}, a.dmg, b.dmg), dead: b.dead || a.dead, shields: Object.assign({}, a.shields, b.shields), ammo: b.ammo || a.ammo }; cmdQ.pop(); }
+    cmdQ.push(c);
   }
-  const unacked = () => { while (ordSent.length && ordSent[0].n <= ack) ordSent.shift(); return ordQ.splice(0).concat(ordSent.filter(o => o.n > ack)); };
-  const noteAck = a => { if (a > ack) ack = a; for (const [id, n] of pendingPlace) if (n <= ack) pendingPlace.delete(id); };
-  window.OURO_WORLD_HOOK = W => {
-    const setShip = W.setShip, setCurrent = W.setCurrent, setTravel = W.setTravel;
-    W.setShip = function (planet, landed) {
-      const a = W.active(), was = a ? a.planet + '|' + !!a.landed : '';
-      setShip.apply(this, arguments);
-      if (!a || a.route || was === a.planet + '|' + !!a.landed) return;
-      order(a.planet == null ? { k: 'depart' } : a.landed ? { k: 'land', planet: a.planet } : { k: 'orbit', planet: a.planet });
-    };
-    W.setCurrent = function (id) {
-      const a = W.active(), from = a && a.star, arr = W.raw().arrival;
-      setCurrent.apply(this, arguments);
-      if (a && !a.route && from !== id) order({ k: 'arrive', to: id, tp: !!(arr && arr.tp) });
-    };
-    W.setTravel = function (t) {
-      const was = W.travel(); setTravel.apply(this, arguments);
-      if (t && !was) order({ k: 'travel', from: W.active().star, to: t.to });
-    };
-  };
+  function flushQ() { if (!cmdQ.length) return; const L = cmdQ.splice(0); cmdSent.push(...L); if (wsUp) ws.send(JSON.stringify({ t: 'cmd', list: L })); }
+  // не уходят на сервер: обёртки сети сами (сделки — /api/rpc) и чтение/служебное
+  const NO_SEND = new Set(['World.towSync', 'Ship.advance', 'Colony.advance', 'Colony.refitStep', 'Ship.rememberHull', 'Ship.ensureStart', 'Ship.ensureStartColony']);   // такты — сервер ведёт сам
 
   const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks'];
-  const slice = () => { const st = World.raw(), o = {}; for (const k of PLAYER_KEYS) if (k in st) o[k] = st[k]; return o; };
   const designs = () => localStorage.getItem('ouro.v3.ships');
   // ---------- предметы общего мира и их адреса (game-server.js entity) ----------
   let where = new Map();
@@ -100,6 +94,7 @@
   // аргумент действия → то, что поймёт сервер
   function enc(v, tbl) {
     if (v == null || typeof v !== 'object') return typeof v === 'function' ? { $fn: 1 } : v;
+    if (v.__hx) return { $e: 'hx|' + v.__hx };   // гекс поверхности — по месту и номеру (сервер берёт свой)
     if (where.has(v)) return { $e: where.get(v) };
     if (World.fleet().includes(v)) return { $e: 'ps|' + v.id };
     for (const k in World.raw().col || {}) if (World.raw().col[k] === v) return { $e: 'pc|' + k };
@@ -112,7 +107,7 @@
   // ---------- действие над общим миром — на сервер ----------
   function call(fn, args) {
     const A = args.map(a => enc(a)); if (A.some(a => a && a.$fn)) return undefined;   // функцию переслать нельзя — считать на месте
-    const R = xhr('POST', '/api/rpc', { fn, args: A, slice: slice(), rev, orders: unacked(), designs: designs() });
+    const R = xhr('POST', '/api/rpc', { fn, args: A, rev, cmds: unacked(), designs: designs() });
     if (R.status !== 200 || !R.r) throw new Error('сервер не ответил');
     const r = R.r; if (r.err && r.ret == null) console.warn('сервер: ' + fn + ': ' + r.err);
     // свой срез — на место, предметы общего мира — на место
@@ -129,7 +124,7 @@
     return r.ret;
   }
   // Действия, которые всегда меняют общий мир (биржа, задания банка, груз в космосе), и действия над чужим предметом (колония NPC, станция)
-  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy'], World: ['lootTake', 'lootAdd', 'amTake'] };
+  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy'], World: ['lootTake', 'lootAdd', 'amTake'] };
   const WHEN_SHARED = { Colony: ['trade', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder'],
     Ship: ['refuel', 'recharge', 'load', 'unload', 'unloadOne', 'tpFill'] };
   function wrap() {
@@ -141,7 +136,8 @@
       O[n] = function (...a) { if (!a.some(shared)) return f.apply(this, a); const r = call(o + '.' + n, a); return r === undefined ? f.apply(this, a) : r; }; }
     // поверхность знает своё место — так сервер возьмёт ту же (generateSurface детерминирована)
     if (typeof generateSurface === 'function' && !generateSurface.__net) { const g = generateSurface;
-      window.generateSurface = function (p, gstar) { const s = g(p, gstar); if (s && gstar && p && p.index != null) try { Object.defineProperty(s, '__at', { value: gstar.id + ':' + p.index }); } catch (_) { /* заморожен */ } return s; };
+      window.generateSurface = function (p, gstar) { const s = g(p, gstar); if (s && gstar && p && p.index != null) try { const at = gstar.id + ':' + p.index;
+        Object.defineProperty(s, '__at', { value: at }); (s.hexes || []).forEach((h, i) => Object.defineProperty(h, '__hx', { value: at + '|' + i })); } catch (_) { /* заморожен */ } return s; };
       window.generateSurface.__net = true; }
   }
   // ---------- постоянное соединение (game-server.js wsSession) ----------
@@ -151,24 +147,26 @@
     if (lost.length && wsUp) ws.send(JSON.stringify({ t: 'lost', keys: lost }));
     window.dispatchEvent(new Event('ouro:net'));
   }
-  const push = () => { if (wsUp) ws.send(JSON.stringify({ t: 'push', slice: slice(), rev, designs: designs() })); };
+  let designsSent = null;
+  const push = () => { if (!wsUp) return; flushQ(); ws.send(JSON.stringify({ t: 'ping' })); const d = designs(); if (d !== designsSent) { designsSent = d; ws.send(JSON.stringify({ t: 'designs', designs: d })); } };
   // ПОПРАВКИ СЕРВЕРА В СВОЁМ СРЕЗЕ (NPC спас, взял на трос, угнал, разобрал корабль игрока): изменённые корабли и колонии — на место
   function applyOwn(m) {
     if (!m || m.rev == null) return;
     const st = World.raw(), a0 = World.active(), was = a0 ? [a0.star, a0.planet, !!a0.landed].join('|') : '';
     if (m.ack != null) noteAck(m.ack);
-    for (const s of m.ships || []) { const o = (st.fleet || []).concat(st.wrecks || []).find(x => x.id === s.id); if (!o) continue;
-      // своё место с приказом, который сервер ещё не исполнил, не трогаем (поправка от такта могла уйти раньше приказа); отказ — берём серверное
-      const keep = !m.rejected && pendingPlace.has(o.id) ? { star: o.star, planet: o.planet, landed: o.landed } : null;
+    if (m.rejected) { pending.clear(); cmdQ.length = 0; cmdSent.length = 0; console.warn('сервер отклонил команду «' + m.rejected.k + '»: ' + m.rejected.why); }
+    // сущность с командой, которую сервер ещё не исполнил, не трогаем (поправка такта могла уйти раньше команды); отказ — берём серверное
+    for (const s of m.ships || []) { const o = (st.fleet || []).concat(st.wrecks || []).find(x => x.id === s.id);
+      if (!o) { if ((st.fleet || []).length && !s.dead) st.fleet.push(s); continue; } if (pending.has('ps|' + o.id)) continue;
+      const keep = pending.has('place') ? { star: o.star, planet: o.planet, landed: o.landed } : null;   // место с неподтверждённой командой места — своё
       patch(o, s); if (keep) Object.assign(o, keep); }
-    if (m.rejected && m.place) { pendingPlace.clear(); ordQ.length = 0; ordSent.length = 0;
-      st.star = m.place.star; st.ship = m.place.ship; if (m.place.travel) st.travel = m.place.travel; else delete st.travel; delete st.arrival;
-      console.warn('сервер отклонил приказ «' + m.rejected.k + '»: ' + m.rejected.why); }
-    if (m.col) { const C = st.col || (st.col = {}); for (const k in m.col) if (C[k]) patch(C[k], m.col[k]); else C[k] = m.col[k]; }
+    if (m.col) { const C = st.col || (st.col = {}); for (const k in m.col) if (C[k]) { if (!pending.has('pc|' + k)) patch(C[k], m.col[k]); } else C[k] = m.col[k]; }
+    if (m.place && !pending.has('place')) { st.star = m.place.star; st.ship = m.place.ship; st.active = m.place.active; if (m.place.travel) st.travel = m.place.travel; else delete st.travel; }
+    if (m.crypto != null && !pending.has('purse')) st.crypto = m.crypto;
     rev = Math.max(rev, m.rev); World.save(); window.dispatchEvent(new Event('ouro:net'));
     // место активного корабля сменил сервер (отказ, трос NPC) — экран держит своё: переход к серверному месту
     const a1 = World.active(), now_ = a1 ? [a1.star, a1.planet, !!a1.landed].join('|') : '';
-    if (now_ !== was && (m.rejected || !pendingPlace.has(a1 && a1.id))) {
+    if (now_ !== was && (m.rejected || !pending.has('place'))) {
       try { sessionStorage.setItem('ouro.v3.netWhy', m.rejected ? m.rejected.why : 'корабль перемещён'); } catch (_) { /* нет */ }
       location.href = World.systemUrl(a1.star);
     }
@@ -177,8 +175,9 @@
     if (typeof WebSocket === 'undefined') return;
     try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); } catch (_) { return; }
     ws.onopen = () => { wsUp = true; retry = 1000; ws.send(JSON.stringify({ t: 'hello', id: net.id, token: net.token, sid: SID, have: vers, rev }));
-      for (const o of unacked()) { ws.send(JSON.stringify({ t: 'order', o })); ordSent.push(o); }   // приказы, накопленные без соединения, — до среза
-      push(); };
+      const L = cmdQ.splice(0).concat(cmdSent.filter(c => c.n > ack)); cmdSent.length = 0; cmdSent.push(...L);   // команды без соединения — сразу после входа
+      if (L.length) ws.send(JSON.stringify({ t: 'cmd', list: L }));
+      designsSent = null; push(); };
     ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (_) { return; }
       if (m.t === 'shared' && m.shared) onShared(m.shared);
       else if (m.t === 'own') applyOwn(m);
@@ -193,7 +192,7 @@
     if (busy || wsUp) return; busy = true;
     try {
       const st = World.raw();
-      const P = await fetch('/api/push', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), rev, orders: unacked(), designs: designs() }) }).then(r => r.json());
+      const P = await fetch('/api/push', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ rev, cmds: unacked(), designs: designs() }) }).then(r => r.json());
       if (P && P.ack != null) noteAck(P.ack);
       if (P && P.own) applyOwn(P.own);
       if (P && P.credit) World.crypto = (World.crypto || 0) + P.credit;   // продан лот другому игроку — деньги пришли
@@ -220,7 +219,9 @@
     if (!why) return; const d = document.createElement('div');
     d.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:99999;max-width:calc(100% - 32px);padding:10px 14px;border-radius:8px;background:#3a1620;color:#ffd9de;font:14px system-ui;box-shadow:0 4px 16px #0008';
     d.textContent = 'Сервер: ' + why; document.body.appendChild(d); setTimeout(() => d.remove(), 6000); }
+  window.OURO_WORLD_HOOK = () => Core.on('command', onCommand);   // команды страницы — серверу; подписка — из world.js (ядро грузится после online.js)
   window.addEventListener('DOMContentLoaded', () => { if (typeof World === 'undefined') return; wrap(); views_(); index(); connect(); netNote();
+    setInterval(() => { if (wsUp) flushQ(); }, 250);
     setInterval(() => { if (wsUp) push(); else pull(); }, 5000); });
-  window.addEventListener('pagehide', () => { try { navigator.sendBeacon && fetch('/api/push', { method: 'POST', keepalive: true, headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), rev, orders: unacked(), designs: designs() }) }); } catch (_) { /* уходим */ } });
+  window.addEventListener('pagehide', () => { try { navigator.sendBeacon && fetch('/api/push', { method: 'POST', keepalive: true, headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ rev, cmds: unacked(), designs: designs() }) }); } catch (_) { /* уходим */ } });
 })();
