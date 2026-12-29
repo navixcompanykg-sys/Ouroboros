@@ -180,10 +180,12 @@
     ws.onopen = () => { wsUp = true; retry = 1000; ws.send(JSON.stringify({ t: 'hello', id: net.id, token: net.token, sid: SID, have: vers, rev }));
       const L = cmdQ.splice(0).concat(cmdSent.filter(c => c.n > ack)); cmdSent.length = 0; cmdSent.push(...L);   // команды без соединения — сразу после входа
       if (L.length) ws.send(JSON.stringify({ t: 'cmd', list: L }));
-      designsSent = null; push(); };
+      designsSent = null; push(); timeQ(); };
     ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (_) { return; }
       if (m.t === 'shared' && m.shared) onShared(m.shared);
       else if (m.t === 'own') applyOwn(m);
+      else if (m.t === 'kin') onKin(m);
+      else if (m.t === 'tr') onTime(m);
       else if (m.t === 'credit' && m.credit) { World.crypto = (World.crypto || 0) + m.credit; World.save(); }   // продан лот другому игроку
       else if (m.t === 'err') console.warn('сервер: ' + m.err); };
     ws.onclose = () => { const was = wsUp; wsUp = false; ws = null; if (was) window.dispatchEvent(new Event('ouro:net'));
@@ -216,7 +218,25 @@
     Npc.shipsView = now => { const L = shipsView(now), ids = new Set(L.map(v => v.ship && v.ship.id));
       for (const v of (views && views.ships) || []) if (!ids.has(v.ship && v.ship.id)) L.push(v); return L; };
   }
-  window.Online = { net, pull, call, others: () => (World.raw().others || []), get views() { return views; }, get live() { return wsUp; } };
+  // ---------- ОБЩИЕ ЧАСЫ И ЖИВАЯ СИСТЕМА (План «Бой в живой системе», шаг 1) ----------
+  // Часы: запрос tq {c} — ответ сервера tr {c, s}; сдвиг = s + половина пути туда-обратно − свои часы (сглаживается). Движение в системе: страница шлёт kin
+  // (положение, скорость, курс, высота, тяга, состояние; ts — общее время системы, sysClock), сервер пересылает его тем, кто в той же системе. Чужие корабли
+  // страница досчитывает по скорости от ts; новое сообщение — расхождение с досчётом сводится за LIVE_EASE мс. Сборка корпуса (D) — по номеру dv.
+  let off = 0, offN = 0; const liveM = new Map(), liveD = new Map(), LIVE_EASE = 300, LIVE_TTL = 3000;
+  const timeQ = () => { if (wsUp) ws.send(JSON.stringify({ t: 'tq', c: Date.now() })); };
+  function onTime(m) { const T = Date.now(), o = m.s + (T - m.c) / 2 - T; off = offN++ ? off + (o - off) * 0.3 : o; }
+  function onKin(m) { const k = m.me + '|' + m.id, r = liveM.get(k), T = (Date.now() + off - SYS_EPOCH) / 1000;
+    if (m.D) liveD.set(m.me + '|' + m.dv, m.D);
+    const e = r ? { x: r.m.x + r.m.vx * (T - r.m.ts) - (m.x + m.vx * (T - m.ts)), y: r.m.y + r.m.vy * (T - r.m.ts) - (m.y + m.vy * (T - m.ts)) } : { x: 0, y: 0 }, ok = Math.abs(e.x) + Math.abs(e.y) < 2000;
+    liveM.set(k, { m, at: Date.now(), ex: ok ? e.x : 0, ey: ok ? e.y : 0, eAt: performance.now() }); }
+  // чужие корабли системы: место на мгновение t (общее время системы) с досчётом по скорости (не дальше 1,5 с) и сведением расхождения
+  function liveShips(star, t) { const out = [], T = Date.now();
+    for (const [k, r] of liveM) { if (T - r.at > LIVE_TTL) { liveM.delete(k); continue; } const m = r.m; if (m.star !== star) continue;
+      const d = Math.max(0, Math.min(1.5, t - m.ts)), q = Math.max(0, 1 - (performance.now() - r.eAt) / LIVE_EASE);
+      out.push({ m, x: m.x + m.vx * d + r.ex * q, y: m.y + m.vy * d + r.ey * q, D: liveD.get(m.me + '|' + m.dv) || null }); }
+    return out; }
+  window.Online = { net, pull, call, others: () => (World.raw().others || []), get views() { return views; }, get live() { return wsUp; },
+    now: () => Date.now() + off, kin: m => { if (wsUp) ws.send(JSON.stringify(Object.assign({ t: 'kin' }, m))); }, liveShips };
   // сервер отклонил приказ или переставил корабль — страница перешла к серверному месту; причина — плашкой на 6 с
   function netNote() { let why = null; try { why = sessionStorage.getItem('ouro.v3.netWhy'); sessionStorage.removeItem('ouro.v3.netWhy'); } catch (_) { return; }
     if (!why) return; const d = document.createElement('div');
@@ -225,6 +245,7 @@
   window.OURO_WORLD_HOOK = () => Core.on('command', onCommand);   // команды страницы — серверу; подписка — из world.js (ядро грузится после online.js)
   window.addEventListener('DOMContentLoaded', () => { if (typeof World === 'undefined') return; wrap(); views_(); index(); connect(); netNote();
     setInterval(() => { if (wsUp) flushQ(); }, 250);
-    setInterval(() => { if (wsUp) push(); else pull(); }, 5000); });
+    setInterval(() => { if (wsUp) push(); else pull(); }, 5000);
+    setInterval(timeQ, 15000); });
   window.addEventListener('pagehide', () => { try { navigator.sendBeacon && fetch('/api/push', { method: 'POST', keepalive: true, headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ rev, cmds: unacked(), designs: designs() }) }); } catch (_) { /* уходим */ } });
 })();

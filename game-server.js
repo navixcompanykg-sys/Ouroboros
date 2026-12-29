@@ -353,12 +353,30 @@ function wsSession(ws) {
       ws.p = p; ws.sess = sessOf(p, m.sid); ws.sess.have = m.have && Object.keys(m.have).length ? m.have : null; p.seen = Date.now();
       if ((m.rev || 0) < (p.rev || 0)) ws.send(ownMsg(p, m.rev || 0));   // поправки, пропущенные за обрыв
       return update(ws, true); }
+    if (m.t === 'tq') { ws.send({ t: 'tr', c: m.c, s: Date.now() }); return; }   // общие часы (js/online.js)
     const p = ws.p; if (!p) return;
+    if (m.t === 'kin') { liveKin(ws, p, m); return; }
     if (m.t === 'cmd') { cmds(p, m.list); return; }
     if (m.t === 'designs') { p.designs = m.designs; return; }
     if (m.t === 'ping') { p.seen = Date.now(); foldCredit(p); const d = p.pending || 0; p.pending = 0; if (d) ws.send({ t: 'credit', credit: d }); }
     else if (m.t === 'lost') { const h = ws.sess.have || {}; for (const k of m.keys || []) delete h[k]; }
   };
+}
+// ЖИВАЯ СИСТЕМА (План «Бой в живой системе», шаг 1): движение корабля в системе (kin — положение, скорость, курс, высота, тяга, состояние, ts — общее время
+// системы) — сразу всем страницам других игроков в той же системе (ws.kinStar — система, откуда страница шлёт своё). Корабль — корабль игрока у этой звезды
+// по срезу сервера. Сборка корпуса (D, номер dv) — каждой странице один раз, сервер помнит последнюю (liveDesigns, в памяти).
+const liveDesigns = new Map(), liveStat = { in: 0, out: 0 };
+const r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000;
+function liveKin(ws, p, m) {
+  const sh = (p.slice.fleet || []).find(s => s.id === m.id);
+  if (!sh || sh.dead || sh.star !== m.star || ![m.x, m.y, m.vx, m.vy, m.ts].every(v => typeof v === 'number' && isFinite(v))) return;
+  ws.kinStar = m.star; p.seen = Date.now(); liveStat.in++;
+  const dk = p.id + '|' + m.dv; if (m.D && m.D.decks) liveDesigns.set(dk, m.D);
+  const out = { t: 'kin', me: p.slice.me, name: p.name, id: m.id, design: String(m.design || ''), dv: m.dv, star: m.star, x: r1(m.x), y: r1(m.y), vx: r1(m.vx), vy: r1(m.vy),
+    hd: r3(m.hd || 0), h: r1(m.h || 0), th: m.th ? 1 : 0, st: m.st, at: m.at == null ? null : m.at, ts: r3(m.ts) }, D = liveDesigns.get(dk);
+  for (const w of conns) { if (!w.open || !w.p || w.p === p || w.kinStar !== m.star) continue;
+    w.liveD = w.liveD || new Set(); liveStat.out++;
+    if (D && !w.liveD.has(dk)) { w.liveD.add(dk); w.send(Object.assign({ D }, out)); } else w.send(out); }
 }
 // Изменения видимого — странице по соединению; ничего не изменилось — ничего не шлётся
 function update(ws, force) { if (!ws.open || !ws.p) return;
@@ -420,7 +438,7 @@ async function api(req, res, url) {
   const q = Object.fromEntries(url.searchParams), P = url.pathname;
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
-      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat });
+      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
       if (!name) return send(req, res, 400, { err: 'нужно имя' });

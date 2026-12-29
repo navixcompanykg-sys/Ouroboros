@@ -148,7 +148,7 @@
   function loadSystem(gstar) {
     sys = generateSystem(gstar);
     bhParticles = null; planetFlows = null;
-    simT = 0;
+    simT = sysClock();   // общее время системы (data.js): планеты и стоянки NPC у всех игроков на одних местах
     selected = null;
     const rng = mulberry32(gstar.seed ^ 0x9e3779b9);
     bgStars = Array.from({ length: 450 }, () => ({
@@ -171,7 +171,7 @@
     const pick = landable.length ? landable[Math.floor(rng() * landable.length)] : sys.planets[0];
     const home = (saved && sysBody(sys, saved.planet)) || pick;
     const startLanded = !!(saved && saved.landed && (home.station || (PLANET_TYPES[home.type] || {}).landable));
-    const pp = planetPos(home, 0);
+    const pp = planetPos(home, simT);
     ship = {
       x: pp.x + home.orbitR, y: pp.y, vx: 0, vy: 0, heading: -Math.PI / 2,
       state: startLanded ? 'landed' : 'orbit', planet: home, target: null, orbitAng: 0, orbitRad: home.orbitR,
@@ -2000,6 +2000,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     drawStations(c);
     drawOwners();
     drawNpcShips();
+    drawLive();
     drawWrecks();
     drawPick();
     drawShots();
@@ -2747,6 +2748,37 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       ctx.restore();
       npcDrawn.push({ x: s.x, y: s.y, v });
     }
+  }
+  // ЖИВАЯ СИСТЕМА (План «Бой в живой системе», шаг 1): своё движение — серверу (Online.kin): при смене тяги, состояния или курса (шаг 15°) — не чаще
+  // 10 раз в секунду, без перемен — раз в 0,5 с в полёте и раз в 1 с на стоянке; сборка корпуса — раз в 10 с (номер dv — по её палубам). Сервер шлёт это
+  // другим игрокам в системе; их корабли рисует drawLive по досчёту (Online.liveShips).
+  let kinT = 0, kinSig = '', kinDT = 0, kinDv = null, liveDrawn = [];
+  const fnv = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+  function liveStep(dt) {
+    if (!window.Online || !Online.kin || !Online.live || ROOM) return;
+    const a = World.active(); if (!a || a.dead) return;
+    kinT += dt; kinDT += dt;
+    const sig = (ship.thrust ? 1 : 0) + '|' + ship.state + '|' + Math.round(ship.heading * 12 / Math.PI), moving = ship.state === 'flying' || Math.hypot(ship.vx, ship.vy) > 1;
+    if (kinT < 0.1 || (sig === kinSig && kinT < (moving ? 0.5 : 1))) return;
+    kinT = 0; kinSig = sig;
+    const d = shipDesign(a), dk = { name: d.name, decks: d.decks }, dv = fnv(JSON.stringify(dk));
+    const m = { id: a.id, star: sys.gstar.id, design: a.design, dv, x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, hd: ship.heading, h: shipH(), th: !!ship.thrust, st: ship.state,
+      at: ship.planet ? ship.planet.index : null, ts: simT };
+    if (kinDT >= 10 || dv !== kinDv) { kinDT = 0; kinDv = dv; m.D = dk; }
+    Online.kin(m);
+  }
+  function drawLive() {
+    liveDrawn = []; if (!window.Online || !Online.liveShips || ROOM) return;
+    const style = { fill: '#c8f4ff', stroke: '#22a9d6', line: 1 };
+    for (const r of Online.liveShips(sys.gstar.id, simT)) { const m = r.m; if (m.st === 'landed' || m.st === 'landing') continue;
+      const d = r.D || findDesign(m.design), hh = v3 ? m.h || 0 : 0, s = toScreen(r.x, r.y, hh);
+      if (s.behind || s.x < -40 || s.y < -40 || s.x > cam.W + 40 || s.y > cam.H + 40) continue;
+      const L = v3 ? Math.max(Scene3D.SHIP_MIN_PX, S3.shipLen(d) * kAt(r.x, r.y, hh)) / 1.7 : Math.max(7, Scene3D.hullLen(d) * kAt(r.x, r.y, 0));
+      markShape(s.x, s.y, L + 5, style.stroke, false);
+      if (v3) npcMesh.push({ id: 'p' + m.me + ':' + m.id, design: d, style, x: r.x, y: r.y, h: hh, heading: m.hd });
+      else { ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(m.hd); drawShipBody(ctx, d, L, style); ctx.restore(); }
+      ctx.save(); ctx.fillStyle = '#9fe6ff'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(m.name || 'игрок', s.x, s.y - L - 9); ctx.restore();
+      liveDrawn.push({ x: s.x, y: s.y, r }); }
   }
   // Контур метки хозяина: круг (колония NPC) или ромб (торговец), без заливки.
   function markShape(x, y, R, color, diamond) {
@@ -4016,7 +4048,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     simT += dt;
+    if (window.Online && Online.now) { const e = sysClock() - simT; if (Math.abs(e) > 2) simT += e; else simT += e * Math.min(1, dt * 0.5); }   // сетевая игра — к общим часам
     updateShip(dt);
+    liveStep(dt);
     hazardStep(dt);
     qmineStep();
     rescueStep(dt);
