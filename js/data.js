@@ -544,7 +544,7 @@ function leadPoint(S, Sv, T, Tv, spd) {
 }
 // Скорость снаряда для упреждения: кинетика — дульная плюс скорость стрелка вдоль выстрела (как в gunfx.js), ракета — средняя за разгон
 // от нынешней скорости v0 до света.
-const leadKinetic = (key, tier, Sv) => u => Math.max(gunSpeed(key, tier) * 0.05, gunSpeed(key, tier) + (u && Sv ? (Sv.x || 0) * u.x + (Sv.y || 0) * u.y + (Sv.h || 0) * u.h : 0));
+const leadKinetic = (key, tier, Sv) => { const v = gunSpeed(key, tier); return u => Math.max(v * 0.05, v + (u && Sv ? (Sv.x || 0) * u.x + (Sv.y || 0) * u.y + (Sv.h || 0) * u.h : 0)); };
 // НАВЕДЕНИЕ РАКЕТЫ — ОДНО ПРАВИЛО НА БОЙ И ПОЛЁТ (ядро боя js/battle-sim.js и выстрел в полёте js/gunfx.js; слово пользователя 2026-12-26:
 // «вшивай всё в саму игру… в режим боя тоже»). Пуск (missileLaunch): курс отклонён на стартовую дугу GUN_ANIM.arc — полная с MISSILE_ARC_FULL ед.
 // до цели, ближе пропорционально, не меньше MISSILE_ARC_MIN доли — в сторону кормы цели (цель стоит — наугад rnd); толчок пуска — вдоль курса.

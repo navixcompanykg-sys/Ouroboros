@@ -112,18 +112,39 @@ const Streams = (() => {
       const rho = o.count / span / Math.max(1e-9, L.dlM) * pdf;
       return rho > 0 ? { rho, L } : null;
     }
-    // Плотность всех потоков системы у точки (x0, y0) в круге R, на единицу площади; 0 — вне потоков.
-    function density(streams, simT, x0, y0, R) {
-      let n = 0; for (const o of streams || []) { const f = field(o, simT, x0, y0, R); if (f) n += f.rho; } return n;
+    // РАМКИ ЛЕНТ НА МГНОВЕНИЕ (для частых запросов одного мгновения — ядро боя): field не ноль, только если ближайшая найденная точка орбиты P лежит
+    // на дуге ленты и |lat| ≤ T = W·1,4 + 2R; |точка − P| ≤ |lat| ÷ cos δ (δ — наибольший поворот орбиты между соседними отрезками таблицы: P на изломе —
+    // точка в клине нормалей), а P — на отрезках узлов дуги. Рамка узлов дуги, расширенная на T ÷ cos δ: вне неё field точно null — locate не нужен,
+    // сумма та же до бита. Излом больше 60° — без рамки.
+    function turnMax(o) {
+      if (o.dmax != null) return o.dmax; const tab = orbitTable(o); let m = 0;
+      for (let k = 0; k < ORB_K; k++) { const a = (k - 1 + ORB_K) % ORB_K, b = (k + 1) % ORB_K;
+        const ux = tab[2 * k] - tab[2 * a], uy = tab[2 * k + 1] - tab[2 * a + 1], vx = tab[2 * b] - tab[2 * k], vy = tab[2 * b + 1] - tab[2 * k + 1];
+        m = Math.max(m, Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy))); }
+      return (o.dmax = m);
+    }
+    function boxes(streams, simT, R) {
+      return (streams || []).map(o => { arcOf(o); const rr = rangeOf(o), d = turnMax(o); if (d > Math.PI / 3) return null;
+        const tab = o.tab, Mh = o.m0 + o.dir * o.n * simT, K = ORB_K / (2 * Math.PI), ka = (Mh - o.dir * o.lo) * K, kb = (Mh - o.dir * o.hi) * K;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let k = Math.floor(Math.min(ka, kb)) - 1, e = Math.ceil(Math.max(ka, kb)) + 1; k <= e; k++) { const kk = ((k % ORB_K) + ORB_K) % ORB_K, x = tab[2 * kk], y = tab[2 * kk + 1];
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        const m = (rr.W * 1.4 + R * 2) / Math.cos(d) * 1.001 + 1e-6;
+        return { x0: x0 - m, y0: y0 - m, x1: x1 + m, y1: y1 + m }; });
+    }
+    const outBox = (b, x, y) => b && (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1);
+    // Плотность всех потоков системы у точки (x0, y0) в круге R, на единицу площади; 0 — вне потоков. bx — рамки boxes того же мгновения и R (можно без них).
+    function density(streams, simT, x0, y0, R, bx) {
+      let n = 0, i = -1; for (const o of streams || []) { i++; if (bx && outBox(bx[i], x0, y0)) continue; const f = field(o, simT, x0, y0, R); if (f) n += f.rho; } return n;
     }
     // Урон потока (ТЗ §7.3а, слово пользователя: «небольшой урон порядка 5 в секунду», «потоки разной плотности — учесть»): DPS при плотности
     // DENSITY в круге PROBE ед. (+ размер тела); кораблям и ракетам одинаково.
     const DPS = 5, PROBE = 30;
     const dps = (streams, simT, x, y, r) => { const d = density(streams, simT, x, y, PROBE + (r || 0)); return d > 0 ? DPS * d / STREAM_DENSITY : 0; };
     // Течение потока у точки (откуда бьёт поток — щит этого борта): средняя скорость частиц по плотности потоков; n — ожидаемое число частиц в круге R
-    function flow(streams, simT, x0, y0, R) {
-      let n = 0, vx = 0, vy = 0;
-      for (const o of streams || []) { const f = field(o, simT, x0, y0, R); if (!f) continue;
+    function flow(streams, simT, x0, y0, R, bx) {
+      let n = 0, vx = 0, vy = 0, i = -1;
+      for (const o of streams || []) { i++; if (bx && outBox(bx[i], x0, y0)) continue; const f = field(o, simT, x0, y0, R); if (!f) continue;
         const v = f.L.dlM * o.dir * o.n * 1.75, w = f.rho * Math.PI * R * R; n += w; vx += f.L.tx * v * w; vy += f.L.ty * v * w; }
       return n > 0 ? { n, vx: vx / n, vy: vy / n } : { n: 0, vx: 0, vy: 0 };
     }
@@ -133,5 +154,5 @@ const Streams = (() => {
       for (const o of streams || []) each(o, simT, 1, (x, y) => { if (Math.abs(x - x0) < R && Math.abs(y - y0) < R && Math.hypot(x - x0, y - y0) < R) n++; });
       return n / (Math.PI * R * R);
     }
-    return { each, density, densityParts, field, dps, flow, orbitTable, orbitAt, DENSITY: STREAM_DENSITY, DPS, PROBE };
+    return { each, density, densityParts, field, dps, flow, boxes, orbitTable, orbitAt, DENSITY: STREAM_DENSITY, DPS, PROBE };
 })();
