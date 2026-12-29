@@ -26,7 +26,7 @@
   // (1) мир с сервера — синхронно: world.js читает хранилище при загрузке
   const S = xhr('GET', '/api/state');
   if (S.status !== 200 || !S.r) { fail(S.r && S.r.err || 'код ' + S.status); return; }
-  let vers = {}, views = null;
+  let vers = {}, views = null, rev = S.r.rev || 0;   // rev — номер последней приложенной поправки сервера в своём срезе (game-server.js noteFix)
   // видимое → состояние мира страницы: колонии NPC по месту, торговцы по номеру, биржа, прочее общее
   function build(sh, st) {
     st.npc = st.npc || {}; st.traders = st.traders || [];
@@ -81,7 +81,7 @@
   // ---------- действие над общим миром — на сервер ----------
   function call(fn, args) {
     const A = args.map(a => enc(a)); if (A.some(a => a && a.$fn)) return undefined;   // функцию переслать нельзя — считать на месте
-    const R = xhr('POST', '/api/rpc', { fn, args: A, slice: slice(), designs: designs() });
+    const R = xhr('POST', '/api/rpc', { fn, args: A, slice: slice(), rev, designs: designs() });
     if (R.status !== 200 || !R.r) throw new Error('сервер не ответил');
     const r = R.r; if (r.err && r.ret == null) console.warn('сервер: ' + fn + ': ' + r.err);
     // свой срез — на место, предметы общего мира — на место
@@ -90,6 +90,7 @@
     { const L = st.fleet || (st.fleet = []); for (const s of r.slice.fleet || []) { const o = L.find(x => x.id === s.id); if (o) patch(o, s); else L.push(s); }
       st.fleet = L.filter(x => (r.slice.fleet || []).some(s => s.id === x.id)); }
     { const C = st.col || (st.col = {}); for (const k in r.slice.col || {}) { if (C[k]) patch(C[k], r.slice.col[k]); else C[k] = r.slice.col[k]; } for (const k in C) if (!(k in (r.slice.col || {}))) delete C[k]; }
+    if (r.rev != null) rev = Math.max(rev, r.rev);   // срез пришёл серверный — поправки в нём уже есть
     for (const p in r.ents || {}) patch(find(p), r.ents[p]);
     patch(World.exchange(), r.x);
     World.save(); if (!wsUp) setTimeout(pull, 300);   // прочие последствия (станции, банк) сервер пришлёт по соединению сам, без него — опросом
@@ -118,13 +119,22 @@
     if (lost.length && wsUp) ws.send(JSON.stringify({ t: 'lost', keys: lost }));
     window.dispatchEvent(new Event('ouro:net'));
   }
-  const push = () => { if (wsUp) ws.send(JSON.stringify({ t: 'push', slice: slice(), designs: designs() })); };
+  const push = () => { if (wsUp) ws.send(JSON.stringify({ t: 'push', slice: slice(), rev, designs: designs() })); };
+  // ПОПРАВКИ СЕРВЕРА В СВОЁМ СРЕЗЕ (NPC спас, взял на трос, угнал, разобрал корабль игрока): изменённые корабли и колонии — на место
+  function applyOwn(m) {
+    if (!m || m.rev == null) return;
+    const st = World.raw();
+    for (const s of m.ships || []) { const o = (st.fleet || []).concat(st.wrecks || []).find(x => x.id === s.id); if (o) patch(o, s); }
+    if (m.col) { const C = st.col || (st.col = {}); for (const k in m.col) if (C[k]) patch(C[k], m.col[k]); else C[k] = m.col[k]; }
+    rev = Math.max(rev, m.rev); World.save(); window.dispatchEvent(new Event('ouro:net'));
+  }
   function connect() {
     if (typeof WebSocket === 'undefined') return;
     try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); } catch (_) { return; }
-    ws.onopen = () => { wsUp = true; retry = 1000; ws.send(JSON.stringify({ t: 'hello', id: net.id, token: net.token, sid: SID, have: vers })); push(); };
+    ws.onopen = () => { wsUp = true; retry = 1000; ws.send(JSON.stringify({ t: 'hello', id: net.id, token: net.token, sid: SID, have: vers, rev })); push(); };
     ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (_) { return; }
       if (m.t === 'shared' && m.shared) onShared(m.shared);
+      else if (m.t === 'own') applyOwn(m);
       else if (m.t === 'credit' && m.credit) { World.crypto = (World.crypto || 0) + m.credit; World.save(); }   // продан лот другому игроку
       else if (m.t === 'err') console.warn('сервер: ' + m.err); };
     ws.onclose = () => { const was = wsUp; wsUp = false; ws = null; if (was) window.dispatchEvent(new Event('ouro:net'));
@@ -136,7 +146,8 @@
     if (busy || wsUp) return; busy = true;
     try {
       const st = World.raw();
-      const P = await fetch('/api/push', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), designs: designs() }) }).then(r => r.json());
+      const P = await fetch('/api/push', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), rev, designs: designs() }) }).then(r => r.json());
+      if (P && P.own) applyOwn(P.own);
       if (P && P.credit) World.crypto = (World.crypto || 0) + P.credit;   // продан лот другому игроку — деньги пришли
       const R = await fetch('/api/shared', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ have: vers }) }).then(r => r.json()), sh = R && R.shared; if (!sh) return;
       build(sh, st);   // пришли только изменившиеся предметы; ушедшие из вида — убраны
@@ -158,5 +169,5 @@
   window.Online = { net, pull, call, others: () => (World.raw().others || []), get views() { return views; }, get live() { return wsUp; } };
   window.addEventListener('DOMContentLoaded', () => { if (typeof World === 'undefined') return; wrap(); views_(); index(); connect();
     setInterval(() => { if (wsUp) push(); else pull(); }, 5000); });
-  window.addEventListener('pagehide', () => { try { navigator.sendBeacon && fetch('/api/push', { method: 'POST', keepalive: true, headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), designs: designs() }) }); } catch (_) { /* уходим */ } });
+  window.addEventListener('pagehide', () => { try { navigator.sendBeacon && fetch('/api/push', { method: 'POST', keepalive: true, headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ slice: slice(), rev, designs: designs() }) }); } catch (_) { /* уходим */ } });
 })();

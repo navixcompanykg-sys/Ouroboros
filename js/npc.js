@@ -1459,7 +1459,9 @@ const Npc = (() => {
     return WANT.set.has(k);
   }
   const taskCol = (star, planet) => (askers().find(e => e.star === star && e.planet === planet) || {}).col || null;
-  const boxShips = () => World.traderList().reduce((a, t) => a.concat([t.ship, t.ship2]), []).concat(typeof World.fleet === 'function' ? World.fleet() || [] : []).filter(s => s && !s.dead && s.bankBox);
+  const boxShips = () => World.traderList().reduce((a, t) => a.concat([t.ship, t.ship2]), [])
+    .concat(typeof World.playerFleets === 'function' ? World.playerFleets().reduce((a, P) => a.concat(P.fleet), []) : typeof World.fleet === 'function' ? World.fleet() || [] : [])
+    .filter(s => s && !s.dead && s.bankBox);
   const inBoxes = (star, planet, k) => boxShips().reduce((a, s) => a + (s.bankBox.star === star && s.bankBox.planet === planet && s.bankBox.k === k ? s.bankBox.n : 0), 0);
   const wayOf = (c, k) => ((carryAll()[c.star + ':' + c.planet + '|' + k] || {}).n || 0) + inBoxes(c.star, c.planet, k);
   // НУЖДЫ СТАНЦИИ ТОРГОВЦА — ЕЁ СОБСТВЕННОЕ ЗАДАНИЕ (S.bankTask, Colony.bankStep): снабжение (недостача выживания), развитие (сырьё и
@@ -3225,7 +3227,7 @@ const Npc = (() => {
         Colony.note(S, 'Станция: новый экипаж на ' + (s.design || 'корабль') + ' #' + s.id);
       }
       const st = Ship.stats(tbl, s), left = Ship.lifeLeft(tbl, s, st);
-      let need = Math.max(0, Ship.lifeCap(tbl, st, ship) - left), got = 0;
+      let need = Math.max(0, Ship.lifeCap(tbl, st, s) - left), got = 0;
       for (const l of [1, 2, 3]) {
         if (!(need > 1e-9)) break;
         const v = COL.DOME_MEAL[1].food / COL.DOME_MEAL[l].food, avail = Math.max(0, (CC['food' + l] || 0) - (l === 1 ? keep1 : 0));
@@ -3263,14 +3265,15 @@ const Npc = (() => {
     r.cargo.food = foodLoad(r, Ship.crew(r) * TRADER_FOOD_DAYS * COL.DAY_TICKS);
     return r;
   }
-  // Все корабли мира с хозяином: торговцы (оба корабля, спасатель, флот станции, добыча), флоты колоний NPC и флот игрока (его SOS и останки
-  // видят все — слово пользователя 2026-12-26). mode: 'alive' — живые; 'wreck' — останки (погибшие, не разобранные, не угнанные, не на тросе,
+  // Все корабли мира с хозяином: торговцы (оба корабля, спасатель, флот станции, добыча), флоты колоний NPC и флоты игроков (их SOS и останки
+  // видят все — слово пользователя 2026-12-26; в сетевой игре — флоты всех игроков, World.playerFleets). mode: 'alive' — живые; 'wreck' — останки (погибшие, не разобранные, не угнанные, не на тросе,
   // моложе World.WRECK_MS); 'any' — все.
   const wreckOk = s => s.dead && !s.scrapped && !s.stolen && !s.towedBy && Date.now() - (s.deadAt || (s.deadAt = Date.now())) < (World.WRECK_MS || 3600000);
   function allShips(mode = 'alive') {
     const out = [], ok = mode === 'any' ? () => true : mode === 'wreck' ? wreckOk : s => !s.dead;
     const add = (ship, owner, from) => { if (ship && ok(ship)) out.push({ ship, owner, from }); };
-    if (typeof World.fleetList === 'function') { for (const s of World.fleetList()) add(s, Colony.me(), null); for (const s of World.wrecks()) add(s, Colony.me(), null); }
+    if (typeof World.playerFleets === 'function') { for (const P of World.playerFleets()) { for (const s of P.fleet) add(s, P.owner, null); for (const s of P.wrecks) add(s, P.owner, null); } }
+    else if (typeof World.fleetList === 'function') { for (const s of World.fleetList()) add(s, Colony.me(), null); for (const s of World.wrecks()) add(s, Colony.me(), null); }
     for (const x of World.traderList()) {
       const o = trOwner(x);
       add(x.ship, o, x); add(x.ship2, o, x); add(x.rescue, o, x);

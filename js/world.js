@@ -397,6 +397,9 @@ const World = (() => {
     me: () => state.me || 'player', purseOf: o => (World.purseHook ? World.purseHook(o) : null), purseHook: null, playerName: o => (state.names || {})[o] || null,
     raw: () => state, adopt: s => { state = s; ownMap = null; }, keyName: KEY,
     hexLog, amTaken, amTake, planetOwner, towSync, lootList, lootAdd, lootTake, restart, WRECK_MS, hostile, setHostile, sandbox: () => SANDBOX,
+    // ФЛОТЫ ИГРОКОВ ДЛЯ NPC (спасение SOS, трос, угон, разбор останков, груз банка в трюмах — Npc.allShips/boxShips): в одиночной игре — свой флот
+    // и останки; на сервере сетевой игры — флоты всех игроков, каждый со своим хозяином 'player:<номер>' (fleetsHook ставит game-server.js).
+    playerFleets: () => World.fleetsHook ? World.fleetsHook() : [{ owner: state.me || 'player', fleet: state.fleet || [], wrecks: World.wrecks() }], fleetsHook: null,
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,

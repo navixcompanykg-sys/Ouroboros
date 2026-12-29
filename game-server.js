@@ -9,6 +9,8 @@
 //   • обмен — ПОСТОЯННЫМ СОЕДИНЕНИЕМ (WebSocket /api/ws, рукопожатие и кадры RFC 6455 здесь же, без пакетов; сжатие permessage-deflate):
 //     сервер сам присылает изменения видимого после каждого такта и после действий игроков; клиент шлёт по нему свой срез.
 //     Нет соединения — прежний опрос /api/push + /api/shared.
+//   • NPC видят флоты всех игроков (World.fleetsHook): спасают корабли в SOS, берут на трос, угоняют, разбирают останки. Такая правка в срезе
+//     игрока, который в сети, — поправка с номером (p.rev): странице уходят изменённые корабли и колонии, присылка со старым номером их не затирает.
 // Хозяин-игрок — 'player:<номер>' (World.me), чтобы лоты, заказы и склады разных игроков не смешивались. Мир — data/world-online.json
 // (раз в минуту и при выходе); первый раз собирается из data/save-auto.json, его игрок — номер 1, его забирает первый вошедший.
 // Расчётов игры здесь нет — только загрузка того же кода, что у страницы, хранение и обмен (docs/ТЗ/Сеть.md).
@@ -81,13 +83,46 @@ function takeBack(st, p) {   // после действия: ключи игро
 function foldCredit(p) { if (p.credit) { p.slice.crypto = (p.slice.crypto || 0) + p.credit; p.pending = (p.pending || 0) + p.credit; p.credit = 0; } }
 World.purseHook = o => { const p = doc.players[String(o).slice(7)]; if (!p) return null;
   return { owner: o, get: () => (p.slice.crypto || 0) + (p.credit || 0), set: v => { p.credit = v - (p.slice.crypto || 0); } }; };
+// Флоты игроков для NPC (World.playerFleets → Npc.allShips/boxShips): все игроки, у каждого свой хозяин; останки — живущие (как World.wrecks)
+World.fleetsHook = () => Object.values(doc.players).filter(p => p.slice.fleet).map(p => ({ owner: p.slice.me, fleet: p.slice.fleet,
+  wrecks: (p.slice.wrecks || []).filter(s => !s.scrapped && now() - (s.deadAt || 0) < World.WRECK_MS) }));
 function withView(st, p, fn) { World.adopt(st); try { return fn(); } finally { takeBack(World.raw(), p); } }
+
+// ---------- правки сервера в срезе игрока, который в сети ----------
+// Срез игрока в сети ведёт браузер и присылает целиком, но такт мира тоже меняет корабли и колонии игрока (NPC: спасатель кормит корабль в SOS,
+// берёт на трос, угоняет, разбирает останки). Такая правка — поправка: номер p.rev растёт, странице уходят изменённые корабли и колонии (own),
+// она кладёт их на место; присылка с номером меньше p.rev берёт поправленное у сервера, а не своё.
+const fixLog = new Map();   // номер игрока → [{ rev, ids }], ids: 's<номер корабля>', 'c<звезда:планета>' (в памяти; нет записи — поправка целиком)
+const sliceShips = sl => (sl.fleet || []).concat(sl.wrecks || []);
+function sliceSig(p) { const m = {};
+  for (const s of sliceShips(p.slice)) m['s' + s.id] = hash(JSON.stringify(s));
+  for (const k in p.slice.col || {}) m['c' + k] = hash(JSON.stringify(p.slice.col[k]));
+  return m; }
+function fixIds(p, rev) { const L = fixLog.get(p.id) || []; if (!L.length || L[0].rev > rev + 1) return null;
+  const ids = new Set(); for (const f of L) if (f.rev > rev) for (const i of f.ids) ids.add(i); return ids; }
+function ownMsg(p, rev) { const ids = fixIds(p, rev), has = k => !ids || ids.has(k);
+  return { t: 'own', rev: p.rev || 0, ships: sliceShips(p.slice).filter(s => has('s' + s.id)),
+    col: Object.fromEntries(Object.entries(p.slice.col || {}).filter(([k]) => has('c' + k))) }; }
+function noteFix(p, ids) { p.rev = (p.rev || 0) + 1; const L = fixLog.get(p.id) || []; L.push({ rev: p.rev, ids }); fixLog.set(p.id, L.slice(-100));
+  fixStat.n++; const m = ownMsg(p, p.rev - 1); for (const ws of conns) if (ws.p === p) ws.send(m); }
+const fixStat = { n: 0, stale: 0 };
+// присланный срез; устарел (rev < p.rev — поправки сервера страница ещё не приложила) — поправленное остаётся серверным
+function takeSlice(p, slice, rev) {
+  if (!slice) return false;
+  const stale = (rev || 0) < (p.rev || 0);
+  if (stale) { fixStat.stale++; const ids = fixIds(p, rev || 0), old = p.slice, has = k => !ids || ids.has(k);
+    for (const L of ['fleet', 'wrecks']) if (Array.isArray(slice[L])) slice[L] = slice[L].map(s => has('s' + s.id) && sliceShips(old).find(o => o.id === s.id) || s);
+    if (slice.col) for (const k in slice.col) if (has('c' + k) && old.col && old.col[k]) slice.col[k] = old.col[k]; }
+  p.slice = Object.assign(slice, { me: p.slice.me });
+  return stale; }
 
 // ---------- такт мира ----------
 let beatMs = 0, beats = 0;
 function tick() {
   const t0 = performance.now(), T = now();
+  const sig = new Map(); for (const p of Object.values(doc.players)) if (online(p) && p.slice.fleet) sig.set(p, sliceSig(p));
   try { withView(beatView(), null, () => Npc.beat(tbl, surfaceOf, T, BEAT_BUDGET)); } catch (e) { console.error('Npc.beat', e); }
+  for (const [p, was] of sig) { const now_ = sliceSig(p), ids = Object.keys(now_).filter(k => was[k] !== now_[k]); if (ids.length) noteFix(p, ids); }
   // игроки не в сети — их флот и колонии ведёт сервер (как пульс страницы)
   for (const p of Object.values(doc.players)) { if (online(p) || !p.slice.fleet) continue;
     try { withView(playerView(p), p, () => {
@@ -210,15 +245,17 @@ function wsAccept(req, sock) {
 }
 setInterval(() => { const T = Date.now(); for (const ws of conns) if (T - ws.last > 60000) ws.close(1001); else ws.ping();
   for (const [k, S] of sessions) if (T - S.at > 600000 && ![...conns].some(w => w.sess === S)) sessions.delete(k); }, 20000);
-// Обмен по соединению: hello {id, token, sid, have} — вход и версии того, что у страницы уже есть; push {slice, designs} — свой срез (как /api/push);
-// lost {keys} — части предмета не к чему приложить (следующий раз — целиком). Сервер шлёт shared — изменения видимого (как /api/shared), credit — деньги.
+// Обмен по соединению: hello {id, token, sid, have, rev} — вход и версии того, что у страницы уже есть; push {slice, designs} — свой срез (как /api/push);
+// lost {keys} — части предмета не к чему приложить (следующий раз — целиком). Сервер шлёт shared — изменения видимого (как /api/shared), credit — деньги,
+// own {rev, ships, col} — поправки сервера в своём срезе (push, rev — номер последней приложенной поправки).
 function wsSession(ws) {
   ws.onmsg = m => {
     if (m.t === 'hello') { const p = auth(m); if (!p) { ws.send({ t: 'err', err: 'не вошли' }); return ws.close(4003); }
       ws.p = p; ws.sess = sessOf(p, m.sid); ws.sess.have = m.have && Object.keys(m.have).length ? m.have : null; p.seen = Date.now();
+      if ((m.rev || 0) < (p.rev || 0)) ws.send(ownMsg(p, m.rev || 0));   // поправки, пропущенные за обрыв
       return update(ws, true); }
     const p = ws.p; if (!p) return;
-    if (m.t === 'push') { p.slice = Object.assign(m.slice || p.slice, { me: p.slice.me }); if (m.designs !== undefined) p.designs = m.designs; p.seen = Date.now();
+    if (m.t === 'push') { if (takeSlice(p, m.slice, m.rev)) ws.send(ownMsg(p, m.rev || 0)); if (m.designs !== undefined) p.designs = m.designs; p.seen = Date.now();
       foldCredit(p); const d = p.pending || 0; p.pending = 0; if (d) ws.send({ t: 'credit', credit: d }); }
     else if (m.t === 'lost') { const h = ws.sess.have || {}; for (const k of m.keys || []) delete h[k]; }
   };
@@ -257,7 +294,7 @@ const decode = (v, p) => v && typeof v === 'object' ? (v.$e != null ? entity(v.$
 const ALLOWED = /^(Colony|Ship|Npc|World)\.[A-Za-z]+$/;
 function rpc(p, q) {
   if (!ALLOWED.test(q.fn)) return { err: 'нельзя: ' + q.fn };
-  if (q.slice) { p.slice = Object.assign(q.slice, { me: p.slice.me }); p.seen = Date.now(); }
+  if (q.slice) { takeSlice(p, q.slice, q.rev); p.seen = Date.now(); }
   if (q.designs !== undefined) p.designs = q.designs;
   const [obj, name] = q.fn.split('.'), O = ctx[obj], f = O && O[name]; if (typeof f !== 'function') return { err: 'нет функции ' + q.fn };
   let ret, err = null; const touched = (q.args || []).filter(a => a && a.$e && !/^(su|tbl|purse|ps|pc)\|/.test(a.$e + '|')).map(a => a.$e);
@@ -267,7 +304,7 @@ function rpc(p, q) {
     return { ents: JSON.parse(JSON.stringify(ents)), x: JSON.parse(JSON.stringify(exLite())) };
   });
   const pend = p.pending || 0; p.pending = 0;
-  return { ret: safe(ret), err, slice: p.slice, ents: out.ents, x: out.x, credit: pend };
+  return { ret: safe(ret), err, slice: p.slice, rev: p.rev || 0, ents: out.ents, x: out.x, credit: pend };
 }
 function safe(v) { try { return JSON.parse(JSON.stringify(v === undefined ? null : v)); } catch (_) { return null; } }
 function newPlayer(name) {
@@ -281,7 +318,7 @@ async function api(req, res, url) {
   const q = Object.fromEntries(url.searchParams), P = url.pathname;
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
-      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat } });
+      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
       if (!name) return send(req, res, 400, { err: 'нужно имя' });
@@ -298,10 +335,10 @@ async function api(req, res, url) {
     const body = req.method === 'POST' ? await readBody(req) : {};
     const sid = req.headers['x-ouro-sid'];
     if (P === '/api/state') { p.seen = Date.now(); foldCredit(p); p.pending = 0; const S = sessOf(p, sid), sh = sharedFor(p, S, null); S.have = sh.vers; S.keep = sh.keep.join(',');
-      return send(req, res, 200, { shared: sh, slice: p.slice, designs: p.designs, at: now() }); }
+      return send(req, res, 200, { shared: sh, slice: p.slice, designs: p.designs, rev: p.rev || 0, at: now() }); }
     if (P === '/api/shared') { p.seen = Date.now(); const S = sessOf(p, sid), sh = sharedFor(p, S, body.have || null); S.have = sh.vers; return send(req, res, 200, { shared: sh, at: now() }); }
-    if (P === '/api/push') { p.slice = Object.assign(body.slice || p.slice, { me: p.slice.me }); if (body.designs !== undefined) p.designs = body.designs; p.seen = Date.now();
-      foldCredit(p); const d = p.pending || 0; p.pending = 0; return send(req, res, 200, { credit: d }); }
+    if (P === '/api/push') { const stale = takeSlice(p, body.slice, body.rev); if (body.designs !== undefined) p.designs = body.designs; p.seen = Date.now();
+      foldCredit(p); const d = p.pending || 0; p.pending = 0; return send(req, res, 200, { credit: d, own: stale ? ownMsg(p, body.rev || 0) : null }); }
     if (P === '/api/rpc') { const r = rpc(p, body); broadcastSoon(); return send(req, res, 200, r); }   // последствия действия — всем, кто их видит
     return send(req, res, 404, { err: 'нет такого' });
   } catch (e) { console.error(e); return send(req, res, 500, { err: String(e && e.message || e) }); }
