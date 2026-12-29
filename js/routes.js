@@ -989,6 +989,7 @@ const Routes = (() => {
       stop: false, trips: 0, last: null, plan: { tOut: out.sec, tBack: out.sec, fOut: out.fuel, fBack: out.fuel },
       dest: { star: plan.star, planet: plan.planet, name: plan.name || to.name },
       sub: plan.pickup || plan.exch ? null : plan, gave, phase: 'sup-out', t0: now, until: now + out.sec * 1000 };
+    if (deep) { const stP = Ship.stats(tbl, ship); legSec(Ship.loaded(fly(ship), kOf(stP.mass, Ship.cargoMass(ship))), col.star, planetOf(env, col.star, col.planet), plan.star, to, true); }   // вылет: тариф ускорителя (2026-12-29: рейс снабжения летал им даром)
     ship.supLast = plan.exch ? 'exch' : 'pickup';   // чередование подвоза и вывоза (needPick)
     eatJump(ship, col.star, plan.star);
     legFrom(ship, now); ship.mine = null; ship.landed = false; ship.planet = null;

@@ -153,7 +153,7 @@ const Scene3D = (() => {
     };
     const slab = (k, y0, y1) => { const g = new THREE.ExtrudeGeometry(cells.map(p => outline(p, k)), { depth: y1 - y0, bevelEnabled: false }); g.rotateX(Math.PI / 2); g.translate(0, y1, 0); g.scale(CELL, CELL, CELL); return g; };
     const parts = [slab(1, -0.22, 0.22), slab(0.55, 0.22, 0.42)];
-    const H = { parts, edges: parts.map(g => new THREE.EdgesGeometry(g, 25)), len: hullLen(design), tail: -(span.w / 2 + SHIP_ART.tail) * CELL };
+    const H = { parts, edges: parts.map(g => new THREE.EdgesGeometry(g, 25)), len: hullLen(design), tail: -(span.w / 2 + SHIP_ART.tail) * CELL, nose: (span.w / 2 + SHIP_ART.nose) * CELL };
     hulls.set(key, H);
     return H;
   }
@@ -172,8 +172,11 @@ const Scene3D = (() => {
     const fg = new THREE.ConeGeometry(0.22, 1, 8); fg.rotateZ(Math.PI / 2); fg.translate(-0.5, 0, 0);   // остриём назад
     const flame = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: '#ffae50', transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
     flame.position.x = H.tail; flame.visible = false; inner.add(flame);
+    // струя торможения без разворота — у носа, остриём вперёд (2026-12-29)
+    const fr = new THREE.ConeGeometry(0.22, 1, 8); fr.rotateZ(-Math.PI / 2); fr.translate(0.5, 0, 0);
+    const flameRev = new THREE.Mesh(fr, flame.material); flameRev.position.x = H.nose; flameRev.visible = false; inner.add(flameRev);
     outer.add(inner);
-    return { outer, inner, flame, len: H.len };
+    return { outer, inner, flame, flameRev, len: H.len };
   }
 
   // ---------- СТАНЦИЯ ----------
@@ -417,7 +420,8 @@ const Scene3D = (() => {
         let m = w.ships.get(key); if (!m) { m = makeShip(s.design, s.style); w.ships.set(key, m); w.root.add(m.outer); }
         const k = Math.max(1, (s.minPx || SHIP_MIN_PX) / (m.len * scaleAt(s.x, s.y, s.h))) * (s.scale || 1), va = s.stretch ? s.va : 0, e = s.stretch || 0;
         m.outer.position.set(s.x, s.h, s.y); m.outer.rotation.y = -va; m.outer.scale.set(k * (1 + 2 * e), k * (1 - 0.45 * e), k * (1 - 0.45 * e)); m.inner.rotation.order = 'YZX'; m.inner.rotation.set(s.roll || 0, -(s.heading - va), s.pitch || 0);   // курс, наклон носа, крен
-        m.flame.visible = !!s.thrust; if (s.thrust) m.flame.scale.set(0.9 + Math.random() * 0.7, 1, 1);
+        m.flame.visible = !!s.thrust && !s.rev; m.flameRev.visible = !!s.thrust && !!s.rev;
+        if (s.thrust) (s.rev ? m.flameRev : m.flame).scale.set(0.9 + Math.random() * 0.7, 1, 1);
       }
       for (const [k, m] of w.ships) if (!seen.has(k)) { w.root.remove(m.outer); w.ships.delete(k); }
       // Станции — в слое планет: место, радиус и поворот даёт карта (system.js drawStations).

@@ -2582,6 +2582,7 @@ const Npc = (() => {
     }
     if (hops.length) { if (t.plan && t.plan.task) t.plan.hopF = (t.plan.hopF || 0) + hops.reduce((a, h) => a + Ship.jumpFood(ship, h), 0); Ship.hopEat(tbl, ship, hops); }
     const hopSec = Math.max(0, hops.length - 1) * TR.HOP_SEC;   // промежуточные посадки — время
+    if (from && dest && to.star !== ship.star) Routes.legSec(fs, ship.star, from, to.star, dest, true);   // вылет: тариф ускорителя (2026-12-29: торговцы летали им даром)
     ship.landed = false; ship.mine = null;
     t.job = { kind: 'fly', to, until: now + Math.max(1, sec + hopSec) * 1000, why, hops: hops.length, t0: now,
       from: { star: ship.star, planet: ship.planet != null ? ship.planet : 0 } };

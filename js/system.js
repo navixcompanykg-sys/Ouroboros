@@ -663,8 +663,15 @@
     thrPower = Math.min(1, thrPower + dt / THR_RAMP);
     const pw = THR_MIN + (1 - THR_MIN) * smooth(thrPower);
     let used = accelAt(s.accel, v0) * pw * dt;
-    // Нос разворачивается (TURN_RATE): газ — по движению, тормоз — против; тяга только вдоль носа.
-    const want = v0 > 1e-3 ? Math.atan2(s.vy, s.vx) + (throttle > 0 ? 0 : Math.PI) : s.heading;
+    // ТОРМОЗ — БЕЗ РАЗВОРОТА (слова пользователя 2026-12-29: «сделай торможение без разворота корабля: двигатели тоже работают, но струя направлена вперёд
+    // (появляется впереди)»; «позже смоделируем корабли с разворотом двигателей»): скорость гасится против хода, нос остаётся где был, огонь — у носа (thrustRev).
+    if (throttle < 0) {
+      if (!(v0 > 0)) return;
+      used = Math.min(used, v0); s.vx -= s.vx / v0 * used; s.vy -= s.vy / v0 * used;
+      useFuel(used * s.accel / accelAt(s.accel, v0)); s.thrust = true; s.thrustRev = true; return;
+    }
+    // Газ: нос разворачивается (TURN_RATE) по движению; тяга только вдоль носа.
+    const want = v0 > 1e-3 ? Math.atan2(s.vy, s.vx) : s.heading;
     turnTo(want, dt);
     const hx = Math.cos(s.heading), hy = Math.sin(s.heading);
     used *= Math.max(0, Math.cos(s.heading - want));
@@ -777,6 +784,7 @@
       if (k.brake && v0 > 1e-6) { const b = Math.min(a, v0); ax -= s.vx / v0 * b; ay -= s.vy / v0 * b; used += b; }
     }
     manAcc = Math.hypot(ax, ay) > 1e-9 ? Math.atan2(ay, ax) : null;
+    if (k.brake && !k.gas && used > 0) s.thrustRev = true;   // тормоз без разворота — огонь у носа (2026-12-29)
     s.vx += ax; s.vy += ay;
     const v = Math.hypot(s.vx, s.vy);
     if (v > s.maxSpeed) { s.vx *= s.maxSpeed / v; s.vy *= s.maxSpeed / v; }
@@ -1744,7 +1752,7 @@
     // ОРБИТА БЕСПЛАТНА (решение пользователя 2026-12-10: «пусть вращение вокруг планеты будет
     // бесплатным»): стоянка на орбите не ест энергию, как и стоянка на поверхности.
     if (!s.thrust && s.idleDv > 0 && !['landed', 'landing', 'takeoff', 'jumping', 'orbit'].includes(s.state)) useFuel(s.idleDv * dt);
-    s.thrust = false;
+    s.thrust = false; s.thrustRev = false;
     if (s.hidden > 0) s.hidden -= dt;
     if (s.burnT > 0) { s.burnT -= dt; s.thrust = true; }
     if (noticeT > 0) noticeT -= dt;
@@ -1972,7 +1980,7 @@
     const P = shipPose(), hid = ship.hidden > 0 || shipVeiled() || onGround(ship.state === 'landed', ship.planet), list = npcMesh.slice(), beta = Math.hypot(ship.vx || 0, ship.vy || 0) / SHIP_LIGHT;
     const st = beta > 0.2 && ['flying', 'warpout', 'coast', 'adrift'].includes(ship.state) ? Math.min(1, ((beta - 0.2) / 0.78) ** 2) : 0;   // вытягивание от скорости — как на карте
     const pitch = Math.max(-1, Math.min(1, (ship.dodgeV || 0) / dodgeVmax(Math.hypot(ship.vx, ship.vy)))) * DODGE.PITCH, roll = Math.max(-1, Math.min(1, (ship.wTurn || 0) / Math.max(0.05, ship.turnW || TURN_RATE))) * DODGE.ROLL;
-    if (!hid) list.push({ id: 'me', minPx: ME_PX, scale: landScale(), design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, pitch, roll, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust });
+    if (!hid) list.push({ id: 'me', minPx: ME_PX, scale: landScale(), design: shipDesign(World.active()), style: { fill: '#e8f0ff', stroke: '#4c8dff' }, ...P, heading: ship.heading, pitch, roll, stretch: st, va: Math.atan2(ship.vy, ship.vx), thrust: ship.thrust, rev: !!ship.thrustRev });
     S3.render({ t: simT, pos: p => planetPos(p, simT), radPx: planetScreenR, moons: moonsVisible, selected, hover: hoverKey, mine: ship.planet, ships: list, stations: stMesh, dust: dust3, broken: brokenKeys });
     jumpFx.forEach(drawFx); drawNear(); drawHazFx();
   }
@@ -2587,7 +2595,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (ship.thrust) {
       ctx.fillStyle = `rgba(255,${150 + Math.random() * 80 | 0},80,0.9)`;
       ctx.beginPath();
-      ctx.moveTo(-L * 0.6, -L * 0.25); ctx.lineTo(-L * (1.2 + Math.random() * 0.5), 0); ctx.lineTo(-L * 0.6, L * 0.25);
+      const f = ship.thrustRev ? -1 : 1;   // торможение без разворота — струя вперёд, у носа (2026-12-29)
+      ctx.moveTo(-f * L * 0.6, -L * 0.25); ctx.lineTo(-f * L * (1.2 + Math.random() * 0.5), 0); ctx.lineTo(-f * L * 0.6, L * 0.25);
       ctx.fill();
     }
     // КОРПУС — ПО ПАЛУБАМ ИЗ КОНСТРУКТОРА (viewport.js drawShipBody): форма не выдумана, это те же
@@ -3195,6 +3204,13 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       return { key: 'sh' + id, name, at: () => { const k = npcTrack(id, simT); return k || null; },
         open: () => { const k = npcTrack(id, simT); if (k) openPoint({ x: k.x, y: k.y, follow: id }, name, v.owner || ''); } };
     }
+    // АСТЕРОИД ПОЛЯ — ЦЕЛЬ (слово пользователя 2026-12-29: «астероиды в режиме боевом не выделяются, чтоб по ним огонь отдельно можно было вести»): камень под курсором
+    // (ближайший на экране, не дальше его видимого радиуса + 6 px) — цель щелчка и отметки: огонь по нему, как по камню на пути (rockTarget → rockKill).
+    if (Scene3D && Scene3D.rocksAround) { const w0 = toWorld(sx, sy, lineH()); let rb = null, rd = Infinity;
+      for (const p of sys.planets) { if (p.type !== 'asteroid' || !p.sectors) continue;
+        Scene3D.rocksAround(p, w0.x, w0.y, simT, 2, rk => { if (brokenKeys.has(rk.key)) return; const q = toScreen(rk.x, rk.y, rk.h); if (q.behind) return;
+          const dd = Math.hypot(q.x - sx, q.y - sy), rr = Math.max(4, rk.size * kAt(rk.x, rk.y, rk.h)) + 6; if (dd < rr && dd < rd) { rd = dd; rb = Object.assign({ p }, rk); } }); }
+      if (rb && (rd < pD || pHit && typeof isSectorIndex === 'function' && isSectorIndex(pHit.index))) return rockTarget(rb); }   // сектор поля — область, камень в нём важнее
     if (pHit) return { key: 'p' + pHit.index, name: pHit.name, at: () => planetPos(pHit, simT), vel: () => { const a = planetPos(pHit, simT), b = planetPos(pHit, simT + 0.1); return { x: (b.x - a.x) / 0.1, y: (b.y - a.y) / 0.1 }; }, r: () => planetScreenR(pHit),
       open: () => { selected = pHit; pt = null; renderPt(); renderCard(true); } };   // карточка: как лететь — кнопками в ней
     const w = toWorld(sx, sy, lineH());   // пустое место — на слое корабля
@@ -4178,6 +4194,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   window.__dbg = () => ({ sys, ship, cam, simT, selected, belt, shots,   // shots — летящие выстрелы боевого режима
     cam3: dt => { stepView3(dt); return { base: view3.base, course: course3() }; },   // шаг камеры и её курс (проверка)
     fire: () => pick && fireAt(pick),
+    tapAt: (x, y) => { const T = tapTarget(x, y); return T && { key: T.key, name: T.name }; },   // что под курсором (отладка выбора цели)
+    rockOnScreen: () => { for (const p of sys.planets) { if (p.type !== 'asteroid' || !p.sectors) continue; let out = null; const c = toWorld(cam.W / 2, cam.H / 2, lineH());
+      Scene3D.rocksAround(p, c.x, c.y, simT, 6, rk => { const q = toScreen(rk.x, rk.y, rk.h); if (!out && !q.behind && q.x > 50 && q.x < cam.W - 50 && q.y > 50 && q.y < cam.H - 50 && !brokenKeys.has(rk.key)) out = { x: q.x, y: q.y, key: rk.key }; }); if (out) return out; } return null; },
     // стычка: огонь по кораблю NPC по номеру, состояние боя (проверка боя в игре)
     fireShip: id => fireAt({ key: 'sh' + id, name: 'корабль #' + id, at: () => npcTrack(id, simT) }),
     npcHere: () => npcView.filter(v => npcPosAt(v, simT) && !npcGrounded(v)).map(v => { const P = npcPosAt(v, simT); return { id: v.ship.id, design: v.ship.design, owner: v.owner, key: hostKey(v), dead: !!v.ship.dead, x: Math.round(P.w.x), y: Math.round(P.w.y) }; }),

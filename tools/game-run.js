@@ -48,10 +48,10 @@ const why = {}, note = w => { w = String(w).replace(/[0-9][0-9 ,.]*/g, ' ').trim
   World.save(); console.log('выдано: ' + G); } }
 // --build=вид[,вид…] — ПОСТАВИТЬ МОДУЛЬ станциям торговцев для проверки механики (просьба пользователя 2026-12-29: «строим порталы, станции и другие здания, что
 // входили в тест, и смотрим, что это всё реально работает в коде игры»): на первую палубу, где модуль можно поставить по месту (сырьё и компоненты не берутся).
-{ const B = opt('build'); if (B) { for (const kind of B.split(',')) for (const t of World.traderList()) { const S = t.station; if (!S || (S.buildings || []).some(b => !b.dead && b.kind === kind)) continue;
+{ const B = opt('build'); if (B) { for (const kk of B.split(',')) { const [kind, where] = kk.split('@'); const list = where === 'col' ? World.npcList().flatMap(e => Object.values(e.col.npcSubs || {}).filter(c => c.station)) : World.traderList().map(t => t.station); for (const S of list) { if (!S || (S.buildings || []).some(b => !b.dead && b.kind === kind)) continue;
     const sf = surfaceOf(S.star, S.planet); const h = sf && sf.hexes.find(h => { const e = ctx.Colony.canBuild(S, kind, h, false, null, sf); return !e || /^мало |^нет /.test(e); });
-    if (h) S.buildings.push({ kind, q: h.q, r: h.r, lvl: 1, missed: 0 }); }
-  World.save(); console.log('поставлено станциям торговцев: ' + B); } }
+    if (h) S.buildings.push({ kind, q: h.q, r: h.r, lvl: 1, missed: 0 }); else console.log('нет места: ' + kind + ' на станции у ' + S.star); } }
+  World.save(); console.log('поставлено (по умолчанию станциям торговцев, @col — станциям колоний): ' + B); } }
 // --charge — ПОЛНЫЙ НАКОПИТЕЛЬ ПОРТАЛА станциям торговцев (проверка прыжка без ожидания зарядки)
 if (args.includes('--charge')) { for (const t of World.traderList()) { const P = t.station && (t.station.buildings || []).find(b => !b.dead && b.kind === 'portal'); if (P) t.station.tpE = ctx.portalTpCap(P.lvl || 1); } World.save(); console.log('накопители порталов заряжены'); }
 const kindsAll = () => { const o = {}, add = c => { for (const b of (c && c.buildings) || []) if (!b.dead) o[b.kind] = (o[b.kind] || 0) + 1; };
@@ -60,13 +60,16 @@ const kindsAll = () => { const o = {}, add = c => { for (const b of (c && c.buil
 const kinds0 = kindsAll();
 const before = sum(), rows0 = World.npcList().map(({ star, planet, col }) => ({ id: star + ':' + planet, pop: col.pop, bld: (col.buildings || []).filter(b => !b.dead).length }));
 const time = { fly: 0, mine: 0, idle: 0 }, seenStar = {}, viaPortal = {}; let flights = 0;
+const ACC = { est: 0, paid: 0, sum: 0, at: {}, fly: 0, by: {} }; let a0acc = () => null;
+{ const a0 = ctx.Colony.accelAt, p0 = ctx.Colony.energyPay; a0acc = a0; ctx.Colony.accelAt = (star, d) => { const r = a0(star, d); if (r) { ACC.est++; ACC.at[star] = (ACC.at[star] || 0) + 1; } return r; };
+  ctx.Colony.energyPay = (c, q) => { ACC.paid++; ACC.sum += q; return p0(c, q); }; }
 const t0 = Date.now ? process.hrtime.bigint() : 0, end = S.at + DAYS * 86400000;
 let errs = 0;
 for (NOW = S.at; NOW < end; NOW = Math.min(end, NOW + COL.TICK_MS)) {
   try { Npc.beat(tbl, surfaceOf, NOW, 0); } catch (e) { if (errs++ < 5) console.log('сбой такта: ' + (e && e.stack || e).toString().split('\n').slice(0, 3).join(' | ')); }
   // ПЕРЕЛЁТЫ ЧЕРЕЗ ПОРТАЛ: корабль сменил звезду, а между старой и новой — связь порталов (Colony.portalLink)
   { const all = []; for (const { col } of World.npcList()) all.push(...(col.fleet || [])); for (const t of World.traderList()) { all.push(t.ship, t.ship2); if (t.station) all.push(...(t.station.fleet || [])); }
-    for (const x of all) { if (!x || x.dead || x.star == null) continue; const was = seenStar[x.id]; seenStar[x.id] = x.star; if (was != null && was !== x.star) { flights++; if (ctx.Colony.portalLink(was, x.star, 0)) viaPortal[was + '→' + x.star] = (viaPortal[was + '→' + x.star] || 0) + 1; } } }
+    for (const x of all) { if (!x || x.dead || x.star == null) continue; const was = seenStar[x.id]; seenStar[x.id] = x.star; if (was != null && was !== x.star) { flights++; if (ctx.Colony.portalLink(was, x.star, 0)) viaPortal[was + '→' + x.star] = (viaPortal[was + '→' + x.star] || 0) + 1; else if (a0acc(was, 0)) { ACC.fly++; const who = x.trader != null || String(x.owner || '').startsWith('trader') ? 'торговцы' : 'колонии'; ACC.by[who] = (ACC.by[who] || 0) + 1; } } } }
   for (const { col } of World.npcList()) for (const s of col.fleet || []) { if (s.dead || !ctx.Ship.hasMiner(s) && ctx.shipRole(s) !== 'hauler') continue; const ph = s.route && s.route.phase; time[FLY.has(ph) ? 'fly' : MINE.has(ph) ? 'mine' : ph && !['idle', 'l-idle'].includes(ph) ? 'fly' : 'idle']++; }
 }
 const after = sum(), rows1 = World.npcList().map(({ star, planet, col }) => ({ id: star + ':' + planet, pop: col.pop, bld: (col.buildings || []).filter(b => !b.dead).length }));
@@ -89,6 +92,7 @@ console.log('рейсов на биржу ' + notes.filter(n => /^Рейс на 
   console.log('ХАБЫ: заказов станций ' + plans + ' · станций колоний ' + st.length + ' (' + Object.entries(mods).map(([k, v]) => k + ' ' + v).join(', ') + ') · связи порталов: ' + (links.join('; ') || 'нет')); }
 { const T = World.traderList(); console.log('ПРЫЖКИ СТАНЦИЙ: ' + T.map(t => '#' + (t.id % 100) + ' ' + ((t.stats || {}).jumps || 0) + (t.station && t.station.space ? ' (в космосе)' : '') + (t.station && t.station.jump ? ' → ' + t.station.jump.name : '') + ' заряд ' + Math.round(((t.station || {}).tpE || 0) / 1000) + 'к').join(' · ')); }
 console.log('МЕЖЗВЁЗДНЫХ ПЕРЕЛЁТОВ ' + flights + ', из них между звёздами со связью порталов: ' + (Object.entries(viaPortal).map(([k, v]) => k + ' ' + v).join(', ') || 'нет'));
+console.log('УСКОРИТЕЛИ: ' + ctx.Colony.hubs('accel').map(h => h.col.star + ' ур' + h.b.lvl).join(', ') + ' · расчётов ноги с ускорителем ' + ACC.est + ' (' + Object.entries(ACC.at).map(([k, v]) => k + ' ' + v).join(', ') + ') · перелётов от звезды с ускорителем ' + ACC.fly + ' (' + Object.entries(ACC.by).map(([k, v]) => k + ' ' + v).join(', ') + ') · оплачено тарифов ' + ACC.paid + ' на ' + Math.round(ACC.sum) + ' энергии');
 console.log('причины простоя:'); for (const [w, n] of Object.entries(why).sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log('  ' + String(n).padStart(5) + ' · ' + w);
 // --notes: записи журналов по видам (числа, номера и имена в «» убраны; до первого «:», «—» или «(»), отдельно колонии NPC и станции торговцев — какая механика сколько раз сработала
 if (NOTES) { const kind = c => c && c.station ? 'станция' : c && c.role === 'supply' ? 'вахта' : 'колония', agg = {};
