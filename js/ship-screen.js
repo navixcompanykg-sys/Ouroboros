@@ -15,6 +15,9 @@
   const qs = new URLSearchParams(location.search);
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const n0 = v => Math.round(v).toLocaleString('ru');
+  // до выдачи заказа: мм:сс, дольше часа — ч и мин; нет мощности — ждёт
+  const etaText = at => { if (!isFinite(at)) return 'ждёт свободной мощности'; const s = Math.max(0, Math.round((at - Date.now()) / 1000));
+    return s <= 0 ? 'вот-вот' : 'через ' + (s < 3600 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : Math.floor(s / 3600) + ' ч ' + Math.round(s % 3600 / 60) + ' мин'); };
   const n2 = v => (Math.round(v * 100) / 100).toLocaleString('ru');
   const fmtT = t => !isFinite(t) ? '—' : t < 120 ? Math.round(t) + ' с'
     : t < 7200 ? (t / 60).toFixed(1).replace('.', ',') + ' мин' : (t / 3600).toFixed(1).replace('.', ',') + ' ч';
@@ -206,16 +209,17 @@
       'Правка меняет ЭТОТ корабль, а не чертёж в конструкторе.</div>';
     el.innerHTML = html + refitHtml();
     // правка — в черновик (editDeck): индексы те же, черновик — копия палубы
-    const put = (i, key, t) => { editDeck(r, c)[i] = modId(key, t); World.save(); render(); };
+    const put = (i, key, t) => { if (RO) return; editDeck(r, c)[i] = modId(key, t); World.save(); render(); };   // чужой корабль — только смотреть
     el.querySelectorAll('select[data-f="key"]').forEach(s => s.onchange = () =>
       put(+s.dataset.i, s.value, modTier(live[+s.dataset.i])));
     el.querySelectorAll('select[data-f="tier"]').forEach(s => s.onchange = () =>
       put(+s.dataset.i, modKey(live[+s.dataset.i]), +s.value));
     el.querySelectorAll('button.x').forEach(b => b.onclick = () => {
+      if (RO) return;
       editDeck(r, c).splice(+b.dataset.i, 1); World.save(); render();
     });
     const add = el.querySelector('select[data-f="add"]');
-    if (add) add.onchange = () => { if (add.value) { editDeck(r, c).push(modId(add.value, 1)); World.save(); render(); } };
+    if (add) add.onchange = () => { if (add.value && !RO) { editDeck(r, c).push(modId(add.value, 1)); World.save(); render(); } };
   }
   // СМЕТА ПЕРЕСТРОЙКИ (Colony.refitQuote): что снять и поставить, что вернётся в трюм, что и почём нужно, сколько времени, где можно
   const compList = bag => Object.keys(bag).map(k => esc(Colony.compName(k.slice(0, -1), +k.slice(-1)) || k) + ' ' + n0(bag[k])).join(', ') || '—';
@@ -390,12 +394,16 @@
   // к бирже»): аренда склада (Colony.rentPut/rentTake: 1 % ценности в сутки, платится при выдаче) — «→ трюм» здесь, «→ склад» в
   // колонке трюма; ниже — заказ производству (готовое ложится сюда же). Биржа и задания — на экране планеты, раздел «Биржа».
   function renderRent(nc) {
-    const gs = World.galaxy().stars[nc.star], H = (nc.held || {}).player, st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st);
+    const gs = World.galaxy().stars[nc.star], H = (nc.held || {})[Colony.me()], st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st);
     const goods = H ? Object.keys(H.goods).filter(k => H.goods[k] >= 1).sort((a, b) => H.goods[b] - H.goods[a]) : [];
     let html = `<div class="sub">Ваш склад у ${nc.station ? esc(nc.name || 'станции') : 'колонии ' + esc(gs ? gs.name : 'NPC')} · хранение ${Math.round(Colony.RENT.DAY * 100)} % ценности в сутки, платится при выдаче</div>`;
     html += '<div class="list">' + (goods.length ? goods.map(k => moveRow('rent', k, H.goods[k], 'rtake', '→ трюм', free <= 0)).join('')
       : '<div class="note">Вашего добра здесь нет. Положить — кнопкой «→ склад» в колонке трюма.</div>') + '</div>';
     if (goods.length) html += `<div class="note">Долг за хранение: ${n0(Math.ceil(H.debt || 0))} крипты — спишется при выдаче.</div>`;
+    // заказы у этой колонии: сделано из скольких и отсчёт до выдачи целиком (Colony.jobEta)
+    const jobs = Colony.jobEta(nc, Colony.me(), Date.now());
+    if (jobs.length) html += '<div class="sub">Заказы — выдаются целиком</div><div class="kv">' + jobs.map(j =>
+      `<div><span>${esc(j.name)} · готово ${n0(j.done)} из ${n0(j.n)}</span><b data-eta="${isFinite(j.at) ? j.at : ''}">${etaText(j.at)}</b></div>`).join('') + '</div>';
     if (free <= 0) html += '<div class="note bad">Трюм полон — забирать некуда.</div>';
     html += '<div class="note">Торговать с колонией — на экране планеты, раздел «Биржа».</div>';
     // заказ производству — не здесь (слово пользователя 2026-12-25: «заказы производству тоже не тут должны быть»): место — План
@@ -480,14 +488,14 @@
     const fill = () => kr.style.setProperty('--f', (kr.value / SHIP_GEN_KEEP * 100) + '%');
     fill();
     kr.oninput = () => { $('f-keep-v').textContent = kr.value; fill(); };
-    kr.onchange = () => { Ship.setKeepFuel(ship, +kr.value); saveShip(); render(); };
+    kr.onchange = () => { if (RO) return; Ship.setKeepFuel(ship, +kr.value); saveShip(); render(); };
   }
 
   // ---------- действия ----------
   ExchangeUI.bind(() => ({ tbl, ship }));
   document.addEventListener('click', e => {
     const b = e.target.closest('button[data-act],button[data-put],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job],button[data-task],button[data-ex]');
-    if (!b) return;
+    if (!b || RO) return;   // чужой корабль (просмотр) — действий нет
     if (b.dataset.ex) { const m = ExchangeUI.click(b, tbl, ship); if (m) note(m); return save(); }
     if (b.dataset.task) { note(TasksUI.click(b, tbl, ship, surfOf())); return save(); }
     if (b.dataset.rtake || b.dataset.rput || b.dataset.job) {     // аренда склада и заказ производству у колонии NPC
@@ -583,11 +591,13 @@
     }
   });
   $('f-name').addEventListener('change', () => {
+    if (RO) return;
     const v = $('f-name').value.trim();
     Ship.setName(ship, v);
     saveShip(); render();
   });
   $('f-fleet').addEventListener('change', () => {
+    if (RO) return;
     const v = $('f-fleet').value;
     Ship.setFleet(ship, v);
     saveShip(); render();
@@ -600,7 +610,7 @@
   });
   $('f-fleet-name').addEventListener('change', () => {
     const el = $('f-fleet-name'), name = el.value.trim();
-    if (name) Ship.setFleet(ship, name);
+    if (name && !RO) Ship.setFleet(ship, name);
     el.hidden = true; el.value = '';
     saveShip(); render();
   });
@@ -683,5 +693,19 @@
     buildDots();
     $('wrap').addEventListener('scroll', markDot, { passive: true });
     addEventListener('resize', markDot);
+    if (RO) return;
+    // ОТСЧЁТ ЗАКАЗОВ — раз в секунду только текст (поля ввода колонки не сбиваются)
+    setInterval(() => { for (const el of document.querySelectorAll('#sh-store [data-eta]')) el.textContent = etaText(el.dataset.eta === '' ? Infinity : +el.dataset.eta); }, 1000);
+    // ПУЛЬС МИРА NPC И НА ЭКРАНЕ КОРАБЛЯ (2026-12-30): прежде колонии NPC крутились только на картах системы и галактики (heartbeat.js), и заказ у колонии
+    // стоял, пока игрок в меню корабля. Сетевая игра — мир считает сервер. Колонка склада перерисовывается, только когда сменились заказы или ваш склад у колонии.
+    const NET = typeof OURO_NET !== 'undefined' && !!OURO_NET, surfs = {};
+    const surfaceOf = (star, planet) => { const k = star + ':' + planet; if (surfs[k] !== undefined) return surfs[k];
+      const g = World.galaxy().stars[star], p = g && sysBody(generateSystem(g), planet); return (surfs[k] = p ? generateSurface(p, g) : null); };
+    const sig = () => { const nc = !col && npcHere(); return nc ? JSON.stringify([(nc.jobs || []).map(j => [j.owner, j.done, j.n]), ((nc.held || {})[Colony.me()] || {}).goods]) : ''; };
+    let was = sig();
+    setInterval(() => {
+      if (!NET && typeof Npc !== 'undefined' && !(World.warm && World.warm())) { Core.tick(Date.now(), { tbl, surfaceOf, budget: 60, only: ['npc'] }); World.save(); }
+      const s = sig(); if (s !== was) { was = s; renderStore(); }
+    }, 5000);
   })();
 })();

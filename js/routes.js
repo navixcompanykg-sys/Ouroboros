@@ -15,6 +15,7 @@
 // Корабль в рейсе живёт по часам, как колония: фазы считаются по меткам времени, поэтому рейс идёт
 // и когда игрок на другом экране или вовсе не заходил (догоняется при следующем визите).
 const ROUTE = {
+  HOP_SEC: 300,      // облёт постоянного маршрута (lineHop) — перелёт не дольше 5 минут (слово пользователя 2026-12-30: «если полёт долгий, проще подождать… не 10 минут, потом же назад летать, а 5 минут»)
   STOP_SEC: 30,      // ДОПУЩЕНИЕ (2026-12-09): к секундам пути до остановки маршрута — стоянка и разгрузка; выбор места вахты по добыче ÷ дорогу
   STARS: 6,          // ДОПУЩЕНИЕ: сканер смотрит свою систему и 6 ближайших звёзд...
   KPC: 1,            // ...не дальше 1 кпк (≈ 3 260 св. лет). Скачок мгновенный (§6.1), поэтому
@@ -159,7 +160,7 @@ const Routes = (() => {
   // ГДЕ КОРАБЛЬ В ПОЛЁТЕ (для рисования на картах, 2026-12-13): при вылете запоминаем, откуда и когда (route.leg), куда —
   // цель фазы (домой или r.dest), прилёт — r.until. Расчётов не меняет.
   const legFrom = (ship, t) => { if (ship.route) ship.route.leg = { star: ship.star, planet: ship.planet, t0: t }; };
-  const FLY_PH = { out: 'dest', hop: 'dest', 'sup-out': 'dest', 'l-go': 'dest', back: 'home', 'sup-back': 'home', 'l-home': 'home' };
+  const FLY_PH = { out: 'dest', hop: 'dest', 'sup-out': 'dest', 'l-go': 'dest', 'l-hop': 'dest', back: 'home', 'sup-back': 'home', 'l-home': 'home' };
   // where(ship, now): { star, planet, landed } — стоит; { fly, from, to, k } — летит (k — доля пути по времени).
   function where(ship, now) {
     // нога автозадачи (js/autotask.js ship.leg): от, куда, доля пути
@@ -881,6 +882,8 @@ const Routes = (() => {
     }
     return got || { none: true };
   }
+  // Цена перелёта доля бака fr — в крипте батарей 1 ур. (одна мерка «улов дороже топлива» для рейса «нужды» и облёта маршрута)
+  function hopCostOf(ship, fr) { const TK = Ship.tankOf(ship); return TK ? fr * TK.full / TK.Y * Ship.valueComp('energy', 1) : 0; }
   function decideNext(tbl, ship, T, env) {
     const r = ship.route, col = env.colony(r.home.star, r.home.planet);
     const st = Ship.stats(tbl, ship), fs = fly(ship), gs = env.galaxy().stars[r.home.star];
@@ -900,8 +903,7 @@ const Routes = (() => {
     // ПЕРЕЛЁТ ДОЛЖЕН ОКУПАТЬ ТОПЛИВО (2026-12-12): без этой проверки шахтёр Анзеол d прыгал между планетой и её
     // луной по нескольку раз за такт — взлёт с планеты 15 батарей, за сутки 2 000 батарей со склада, майнинг встал.
     // Улов на стоянке (нужное сырьё по RESOURCE_VALUE) должен быть дороже батарей на этот перелёт.
-    const TK = Ship.tankOf(ship), battV = Ship.valueComp('energy', 1);
-    const hopCost = fr => TK ? fr * TK.full / TK.Y * battV : 0;
+    const hopCost = fr => hopCostOf(ship, fr);
     const haulOf = h => { const o = Colony.shipOutput(h, Ship.mineShare(ship)); let v = 0;
       for (const k in o) if ((R.w[k] || 0) > 0.05) v += o[k] * (RESOURCE_VALUE[k] || 0); return v; };
     let best = null;
@@ -1973,8 +1975,10 @@ const Routes = (() => {
       else delete r.subReq[from.star + ':' + from.planet]; }
     // Нога — из расчёта круга (linePlan): между планетами одной звезды не прокладываем заново. Межзвёздная нога
     // проходит через станции (тариф ускорителя платится в момент вылета) — её время по-прежнему спрашиваем.
-    const leg = (L.legs || [])[L.i + 1];
-    const a = planetAt(env, from.star, from.planet), b = planetAt(env, next.star, next.planet);
+    // стоит на теле облёта (lineHop, r.on) — нога от него, расчёт круга не годится
+    const on = r.on && r.on.i === L.i ? r.on : null;
+    const leg = on ? null : (L.legs || [])[L.i + 1];
+    const a = planetAt(env, on ? on.star : from.star, on ? on.planet : from.planet), b = planetAt(env, next.star, next.planet);
     let sec = leg ? leg.sec : NaN;
     r.legFuel = leg ? leg.fuel : 0;
     // ЖДАТЬ ЗАРЯДКИ ТЕЛЕПОРТА (2026-12-15): накопитель достаёт ногу, но ещё не заряжен, а жизнеобеспечения на скачок не хватит —
@@ -2010,10 +2014,52 @@ const Routes = (() => {
       if (a.gs.id !== b.gs.id) eatJump(ship, a.gs.id, b.gs.id);   // пища за скачок (ТЗ §7.0)
     }
     Ship.refuel(ship, null);
-    legFrom(ship, T); ship.mine = null; ship.landed = false; ship.planet = null;
+    legFrom(ship, T); ship.mine = null; ship.landed = false; ship.planet = null; r.on = null;
     if (next === r.home) { r.phase = 'l-home'; r.dest = { star: r.home.star, planet: r.home.planet, name: 'колония' }; }
     else { L.i++; r.phase = 'l-go'; r.dest = { star: next.star, planet: next.planet, name: next.name }; }
     r.until = T + (isFinite(sec) ? sec : 0) * 1000;
+    return true;
+  }
+  // ОБЛЁТ ОСТАНОВКИ (слова пользователя 2026-12-30: «это можно зашить в постоянный маршрут, формировать его раз и делать постоянный облёт, но важно помнить,
+  // что гекс могут добыть другие и нужно брать лучшие гексы внутри маршрута»; «важно не только улов, но и время»; «если полёт долгий, проще подождать… 5 минут»):
+  // шахтёры на этом теле в такте отработали, а съёмов остановки ещё мало — вместо ожидания такта корабль летит на другое тело той же звезды с сырьём
+  // остановки, где его шахтёры свободны. Тела облёта — один раз на остановку (L.ring[i]: окупающий бур гекс с её сырьём, stopYield), гекс — на месте
+  // лучший свободный (bestHexAt: снятые другими в этом такте пропускаются). Лететь — не дольше ROUTE.HOP_SEC, улов дороже батарей на перелёт (та же мерка,
+  // что у рейса «нужды», decideNext), и топлива хватает потом домой; из годных — наибольший улов ÷ (секунды пути + 10).
+  function lineHop(tbl, ship, T, env, s0, s, wantK, col) {
+    const r = ship.route, L = r.line;
+    if (!wantK.length || !Ship.hasMiner(ship)) return false;
+    const gs = env.galaxy().stars[s.star], sys = generateSystem(gs), cur = sysBody(sys, s.planet); if (!cur) return false;
+    L.ring = L.ring || {};
+    if (!L.ring[L.i] || L.ring[L.i].key !== s0.star + ':' + s0.planet + ':' + s0.keys.join(',')) {
+      const share = Ship.mineShare(ship), list = [];
+      for (const p of sys.bodies) {
+        if (!PLANET_TYPES[p.type].landable || s0.star === r.home.star && p.index === r.home.planet) continue;
+        const sf = env.surface(s0.star, p.index); if (!sf) continue;
+        if (sf.hexes.some(h => s0.keys.some(k => stopYield(h, k, share) > 0))) list.push(p.index);
+      }
+      L.ring[L.i] = { key: s0.star + ':' + s0.planet + ':' + s0.keys.join(','), bodies: list };
+    }
+    const st = Ship.stats(tbl, ship), fsL = Ship.loaded(fly(ship), kOf(st.mass, Ship.cargoMass(ship)));
+    const hs = env.galaxy().stars[r.home.star], hp = sysBody(generateSystem(hs), r.home.planet);
+    const hopCost = fr => hopCostOf(ship, fr);
+    const W = {}; for (const k of wantK) W[k] = 1;
+    let best = null;
+    for (const idx of L.ring[L.i].bodies) {
+      if (idx === s.planet || !Ship.harvestReady(ship, s.star, idx, null, T)) continue;
+      if (Colony.mineForeign(Colony.colOwner(col), s.star, idx)) continue;
+      const p = sysBody(sys, idx), sf = env.surface(s.star, idx); if (!p || !sf) continue;
+      const sec = legSec(fsL, gs.id, cur, gs.id, p); if (!isFinite(sec) || sec > ROUTE.HOP_SEC) continue;
+      const f = legFuel(fsL, gs.id, cur, gs.id, p); if (f + legFuel(fsL, gs.id, p, hs.id, hp) > shipFuel(ship) + 1e-9) continue;
+      const b = bestHexAt(s.star, idx, sf, W, T + sec * 1000, Ship.mineShare(ship), null); if (!b || !(b.v > 0)) continue;
+      const o = Colony.shipOutput(b.hex, Ship.mineShare(ship)); let haul = 0; for (const k of wantK) haul += (o[k] || 0) * (RESOURCE_VALUE[k] || 0);
+      if (haul <= hopCost(f)) continue;
+      const score = b.v / (sec + 10);
+      if (!best || score > best.score) best = { p, sec, f, score };
+    }
+    if (!best) return false;
+    legFrom(ship, T); ship.mine = null; ship.landed = false; ship.planet = null;
+    r.phase = 'l-hop'; r.dest = { star: s.star, planet: best.p.index, name: best.p.name }; r.legFuel = best.f; r.until = T + best.sec * 1000;
     return true;
   }
   function lineStep(tbl, ship, T, env) {
@@ -2035,8 +2081,15 @@ const Routes = (() => {
       lineLoop(tbl, ship, T, env, col); env.placed(ship); return;
     }
     Ship.advance(tbl, ship, null, T);                       // экипаж ест
+    if (r.phase === 'l-hop') {                              // прилёт облётом на соседнее тело остановки (lineHop) — сразу съём
+      ship.star = r.dest.star; ship.planet = r.dest.planet; ship.landed = true;
+      burnFuel(ship, r.legFuel);
+      r.on = { i: L.i, star: r.dest.star, planet: r.dest.planet }; r.hops = (r.hops || 0) + 1;
+      r.phase = 'l-stay'; r.next = T;
+      env.placed(ship); return;
+    }
     if (r.phase === 'l-go') {                               // прилёт на остановку
-      const s = L.stops[L.i];
+      const s = L.stops[L.i]; r.on = null;
       (L.seen = L.seen || {})[s.star + ':' + s.planet] = 1;   // сюда корабль уже летает
       ship.star = s.star; ship.planet = s.planet; ship.landed = true;
       burnFuel(ship, r.legFuel);
@@ -2105,7 +2158,8 @@ const Routes = (() => {
       env.placed(ship); return;
     }
     if (r.phase === 'l-stay') {                             // съём на остановке, раз в такт
-      const s = L.stops[L.i], st = Ship.stats(tbl, ship);
+      // где корабль стоит: тело остановки или соседнее тело её облёта (r.on, lineHop) — съём и проверки идут там
+      const s0 = L.stops[L.i], s = r.on && r.on.i === L.i ? Object.assign({}, s0, { star: r.on.star, planet: r.on.planet }) : s0, st = Ship.stats(tbl, ship);
       const surf = env.surface(s.star, s.planet);
       let backS = (L.back || [])[L.i];                     // путь домой — из расчёта круга
       if (backS == null) { const a = planetAt(env, s.star, s.planet), h = planetAt(env, r.home.star, r.home.planet); backS = legSec(fly(ship), a.gs.id, a.p, h.gs.id, h.p); }
@@ -2164,6 +2218,7 @@ const Routes = (() => {
       // водородом сняты за «нет улова» навсегда). Судим остановку только по съёму или если гекса с ресурсом нет (noHex).
       if (done && !(r.stayed > 0) && !noHex) for (const k of s.keys) { (L.sated = L.sated || {})[k] = 1; (L.wasSated = L.wasSated || {})[k] = 1; }
       if (done) { if (lineLeave(tbl, ship, T, env) !== false) env.placed(ship); return; }
+      if (lineHop(tbl, ship, T, env, s0, s, wantK, col)) { env.placed(ship); return; }
       r.next = (Colony.tickAt(T) + 1) * TICK;
       return;
     }
@@ -2716,7 +2771,8 @@ const Routes = (() => {
     if (r.target === 'line') {
       const L = r.line, tail = ' · круг ' + (L.loops + 1);
       if (r.phase === 'l-idle') return 'маршрут: ждёт у колонии' + (r.idleNoted ? ' (' + r.idleNoted + ')' : '') + ' · через ' + left((r.next - now) / 1000);
-      if (r.phase === 'l-stay') return 'маршрут: копает на ' + L.stops[L.i].name + ' (' + r.stayed + ' из ' + L.stops[L.i].n + ')' + tail;
+      if (r.phase === 'l-stay') return 'маршрут: копает на ' + (r.on && r.on.i === L.i && r.dest ? r.dest.name + ' (облёт ' + L.stops[L.i].name + ')' : L.stops[L.i].name) + ' (' + r.stayed + ' из ' + L.stops[L.i].n + ')' + tail;
+      if (r.phase === 'l-hop') return 'маршрут: облёт — летит к ' + (r.dest && r.dest.name) + ' · через ' + left((r.until - now) / 1000) + tail;
       if (r.phase === 'l-home') return 'маршрут: возвращается к колонии · через ' + left((r.until - now) / 1000) + tail;
       return 'маршрут: летит к ' + (r.dest && r.dest.name) + ' · через ' + left((r.until - now) / 1000) + tail;
     }

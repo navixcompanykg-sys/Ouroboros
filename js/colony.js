@@ -4331,8 +4331,11 @@ const Colony = (() => {
   //   производство: заказ — компонент с наибольшей недостачей до «держать» (доля от «держать»), не выше уровня производства; сырьё — из пулов
   //   склада сверх брони содержания (тот же такт производства). С колонией торгуют торговцы NPC (npc.js marketAt/marketAll) и игроки (Colony.trade).
   const MGMT_F = ['keep', 'min', 'sell', 'buy'];
+  // ТОЛЬКО СВОЯ КОЛОНИЯ (слово пользователя 2026-12-30: «все имеют права только на своё»): isPlayerCol — «колония какого-то игрока», а не «ваша»; через
+  // неё чужой игрок ставил вашей колонии цену продажи 1 и выкупал склад
+  const myCol = col => !!col && isPlayerCol(col) && colOwner(col) === ME();
   function setMgmt(col, key, field, v) {
-    if (!isPlayerCol(col) || !MGMT_F.includes(field)) return null;
+    if (!myCol(col) || !MGMT_F.includes(field)) return null;
     const M = col.mgmt = col.mgmt || {}, m = M[key] = M[key] || { keep: 0, min: 0, sell: 0, buy: 0 };
     m[field] = Math.max(0, +v || 0);
     if (MGMT_F.every(f => !(m[f] > 0))) delete M[key];
@@ -4351,7 +4354,7 @@ const Colony = (() => {
   // может их сам давать»): col.ptasks = [{ id, k, qty, left, price }] — привезти k, награда price за штуку из кошелька игрока при сдаче (частями).
   // Сдают торговцы NPC (котировка колонии — строка задания, npc.js) и игроки (раздел «Задания», Colony.trade).
   function taskPost(col, k, qty, price) {
-    if (!isPlayerCol(col)) return { err: 'задания даёт только своя колония' };
+    if (!myCol(col)) return { err: 'задания даёт только своя колония' };
     qty = Math.floor(+qty || 0); price = +price || 0;
     if (!(qty >= 1) || !(price > 0)) return { err: 'нужны количество и награда' };
     if (!(isRawKey(k) || /^[a-z]+[123]$/.test(k))) return { err: 'нет такого товара' };
@@ -4361,6 +4364,7 @@ const Colony = (() => {
     return T;
   }
   function taskCancel(col, id) {
+    if (!myCol(col)) return false;
     const L = col.ptasks || [], i = L.findIndex(T => T.id === +id); if (i < 0) return false;
     note(col, 'Задание снято: ' + L[i].k + ', осталось ' + L[i].left); L.splice(i, 1); if (!L.length) delete col.ptasks;
     return true;
@@ -4561,9 +4565,11 @@ const Colony = (() => {
   // Сдать заказ: n штук mat/tier; рецепт — с СКЛАДА ЗАКАЗЧИКА У ЭТОЙ КОЛОНИИ (аренда, col.held) и из трюма корабля
   // (слово пользователя 2026-12-25: «на свои ресурсы на складе планеты и в трюме корабля»): сперва склад, потом трюм; плата за работу
   // сразу. ship — null: только склад.
-  function jobPlace(col, surf, ship, mat, tier, n, owner, purse) {
+  // via — здание заказа, если их два: энергоносители — генератору или ПРОИЗВОДСТВУ (слово пользователя 2026-12-30: «разреши производствам тоже производить
+  // энергоносители»; рецепт тот же compCost/outOf — им производство уже делает батареи станции без генератора).
+  function jobPlace(col, surf, ship, mat, tier, n, owner, purse, via) {
     purse = purse || playerPurse;
-    const kind = jobKind(mat), Q = jobQuote(col, surf, kind); if (!Q) return { err: 'заказ — только у чужой колонии' };
+    const kind = via === 'prod' && mat === 'energy' ? 'prod' : jobKind(mat), Q = jobQuote(col, surf, kind); if (!Q) return { err: 'заказ — только у чужой колонии' };
     const name = { prod: 'производство', farm: 'ферма', gen: 'генератор' }[kind];
     if (!(Q.lvl >= tier)) return { err: Q.lvl ? name + ' ' + Q.lvl + ' ур. не делает ' + tier + ' ур.' : 'у колонии нет: ' + name };
     const R = jobRecipe(col, kind, mat, tier, Q.lvl), mix = R.mix, out = R.out, C = (ship && ship.cargo) || {}, wallet = purse.get();
@@ -4581,13 +4587,44 @@ const Colony = (() => {
     note(col, 'Заказ (' + name + '): ' + (bt * out) + ' ' + compKey(mat, tier) + ' для ' + owner);
     return { qty: bt * out, fee, raw };
   }
+  // ХОД ЗАКАЗОВ ЗАКАЗЧИКА (слово пользователя 2026-12-30: «в складе колонии должен показываться обратный отсчёт изготовления… и количество, чтоб понимать,
+  // что скоро появится на складе»): что, сделано из скольких и когда выдача целиком (ms). Темп — сделанное за такты работы заказа (j.ticks), пока не начат —
+  // свободная мощность здания за такт (jobQuote); впереди — остаток заказов того же здания, сданных раньше. Такт колонии — на границе COL.TICK_MS.
+  function jobEta(col, owner, now) {
+    const out = [], ahead = {};
+    for (const j of col.jobs || []) {
+      const kind = j.kind || 'prod', left = Math.max(0, j.n - j.done);
+      let rate = j.ticks > 0 ? j.done / j.ticks : 0;
+      if (!(rate > 0)) { const Q = jobQuote(col, null, kind); rate = Q ? (Q.freePerDay + Q.queued) / COL.DAY_TICKS : 0; }
+      if (j.owner === owner) {
+        const ticks = rate > 0 ? Math.max(1, Math.ceil(((ahead[kind] || 0) + left) / rate)) : Infinity;
+        out.push({ mat: j.mat, tier: j.tier, name: compName(j.mat, j.tier), done: j.done, n: j.n, at: isFinite(ticks) ? (Colony.tickAt(now) + ticks) * COL.TICK_MS : Infinity });
+      }
+      ahead[kind] = (ahead[kind] || 0) + left;
+    }
+    return out;
+  }
+  // ГОТОВОЕ — СРАЗУ В ТРЮМ, ЕСЛИ КОРАБЛЬ СТОИТ У КОЛОНИИ (слово пользователя 2026-12-30): корабль игрока-заказчика сел на этой планете — в его трюм, сколько
+  // влезет; остальное (и всё, если корабля нет) — на склад заказчика у колонии. Торговцы NPC забирают сами (npc.js holdAtColony) — им по-прежнему склад.
+  function jobDeliver(col, owner, key, qty) {
+    let left = qty;
+    const tb = typeof partsTable === 'function' ? partsTable() : null;
+    const x = tb && isHuman(owner) && typeof Npc !== 'undefined' && Npc.allShips
+      ? Npc.allShips().find(x => x.owner === owner && x.ship.landed && !x.ship.leg && x.ship.star === col.star && x.ship.planet === col.planet) : null;
+    if (x) { const s = x.ship, q = Math.min(left, Math.floor(Ship.cargoFree(tb, s, Ship.stats(tb, s)) / Math.max(1e-9, volOf(key))));
+      if (q > 0) { add(s.cargo = s.cargo || {}, key, q); left -= q; } }
+    if (left > 1e-9) add(heldOf(col, owner).goods, key, left);
+  }
   // Заказы вида kind, которые уже нечем продолжать (сделано всё или сырья на партию нет), — закрыть: остаток сырья — заказчику
   function jobsFinish(col, kind) {
     col.jobs = (col.jobs || []).filter(j => {
       if ((j.kind || 'prod') !== kind) return true;
       const R = jobRecipe(col, kind, j.mat, j.tier, j.lvl), more = j.done < j.n && Object.keys(R.mix).every(k => (j.raw[k] || 0) >= R.mix[k] - 1e-9);
       if (more) return true;
-      for (const k in j.raw) if (j.raw[k] > 1e-9) add(heldOf(col, j.owner).goods, k, j.raw[k]);
+      // ЗАКАЗ ВЫДАЁТСЯ ЦЕЛИКОМ (слово пользователя 2026-12-30: «выдаётся только весь заказ»): сделанное копится в заказе (j.done) и ложится на склад заказчика
+      // у колонии, когда заказ закрыт — вместе с остатком сырья
+      if (j.done > 0) jobDeliver(col, j.owner, compKey(j.mat, j.tier), j.done);
+      for (const k in j.raw) if (j.raw[k] > 1e-9) jobDeliver(col, j.owner, k, j.raw[k]);
       note(col, 'Заказ выполнен: ' + j.done + ' ' + compKey(j.mat, j.tier) + ' для ' + j.owner);
       return false;
     });
@@ -4605,8 +4642,7 @@ const Colony = (() => {
         for (const k in mix) bt = Math.min(bt, Math.floor((j.raw[k] || 0) / mix[k]));
         if (!(bt > 0)) continue;
         for (const k in mix) j.raw[k] -= mix[k] * bt;
-        b.freeCap -= bt * out; j.done += bt * out;
-        add(heldOf(col, j.owner).goods, compKey(j.mat, j.tier), bt * out);
+        b.freeCap -= bt * out; j.done += bt * out; j.ticks = (j.ticks || 0) + (j.tk === col.t ? 0 : 1); j.tk = col.t;
       }
     }
     jobsFinish(col, 'prod');
@@ -4623,8 +4659,7 @@ const Colony = (() => {
       for (const k in R.mix) bt = Math.min(bt, Math.floor((j.raw[k] || 0) / R.mix[k]));
       if (!(bt > 0)) continue;
       for (const k in R.mix) j.raw[k] -= R.mix[k] * bt;
-      free -= bt * per; j.done += bt * R.out; j.lvl = lvl;
-      add(heldOf(col, j.owner).goods, compKey(j.mat, j.tier), bt * R.out);
+      free -= bt * per; j.done += bt * R.out; j.lvl = lvl; j.ticks = (j.ticks || 0) + (j.tk === col.t ? 0 : 1); j.tk = col.t;
     }
     jobsFinish(col, kind);
   }
@@ -8524,7 +8559,7 @@ const Colony = (() => {
     return null;
   }
   return { setOrder, setAuto, yardStart, setMgmt, mgmtQuote, taskPost, taskCancel, isPlayerCol, colPurse, reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
-    me: ME, isHuman, shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind,
+    me: ME, isHuman, shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind, jobEta,
     blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, dashboard, upkeepGap, demolish, landPax, live, has,
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeG, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     spillSoon, capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
@@ -8820,7 +8855,11 @@ const Ship = (() => {
       // «На добыче» — один съём своего гекса за такт. Такт, в котором корабль уже брал, не считаем.
       const t0 = Colony.tickAt(last), t1 = Colony.tickAt(now);
       const lastH = hvOf(ship, ship.star, ship.planet);
-      const from = Math.max(t0, lastH ? lastH.t : -1);
+      // ТАКТ ПРИЛЁТА ТОЖЕ СЧИТАЕТСЯ (слово пользователя 2026-12-30: «это общие правила для всех»): такт t0, в котором корабль ещё не брал на этой
+      // планете, — тоже съём; прежде стоянка копала только со следующего такта, и облёт планет ради быстрой добычи (hopBody торговца, автозадачи)
+      // ничего не давал в такт прилёта. Уже снятое в такте — журнал корабля (lastH) и счёт шахтёров (shipReady): дважды не снимет.
+      const sinceT = ship.mine.since != null ? Colony.tickAt(ship.mine.since) : t0;
+      const from = Math.max(Math.max(t0, sinceT) - 1, lastH ? lastH.t : -1);
       let n = Math.max(0, t1 - from);
       const per = Object.values(Colony.shipOutput(h)).reduce((a, v) => a + v, 0);
       const byFuel = [1, 2, 3].filter(d => d <= (miners(ship)[0] || 0)).reduce((a, d) => a + Math.floor(((ship.cargo || {})[drillKey(d)] || 0)), 0);   // буров на столько съёмов (любые не выше сильнейшего шахтёра)
@@ -8837,7 +8876,7 @@ const Ship = (() => {
         .map(x => ({ x, v: worth(x) })).filter(e => e.v >= drillV).sort((a, b) => b.v - a.v) : [];
       for (let i = 0; i < n; i++) {
         // каждый съём — в СВОЙ такт (последний — текущий: его гекс пишется в журнал)
-        const tick = t1 - n + 1 + i, at = tick === t1 ? now : tick * COL.TICK_MS;
+        const tick = t1 - n + 1 + i, at = tick === t1 ? now : Math.max(last, tick * COL.TICK_MS);   // такт прилёта — с минуты прилёта
         const r = harvest(tbl, ship, h, ship.star, ship.planet, at, true);
         if (r.err && r.err.startsWith('гекс уже снят')) { stop = 'гекс занят'; }
         else if (r.err) { stop = r.err; break; }
@@ -9521,6 +9560,13 @@ const Ship = (() => {
     if (!task || !TASK_KINDS.includes(task.kind)) { delete ship.task; return null; }
     if (ship.route) return null;
     ship.task = Object.assign(JSON.parse(JSON.stringify(task)), { status: 'новая задача', i: 0, phase: null, at: null, since: null });
+    // ТОЛЬКО СВОЁ (слово пользователя 2026-12-30: «все имеют права только на своё и не могут влиять на чужое»): дом задачи и остановки маршрута — колонии
+    // хозяина корабля (World.colony — колонии игрока); чужие отбрасываются и в команде, а не только в окне
+    if (typeof World !== 'undefined' && World.colony) {
+      const own = k => { const [s, p] = String(k || '').split(':').map(Number); return k != null && !!World.colony(s, p); };
+      if (ship.task.home && !own(ship.task.home)) ship.task.home = null;
+      if (Array.isArray(ship.task.stops)) ship.task.stops = ship.task.stops.filter(x => own(x.star + ':' + x.planet));
+    }
     return ship.task;
   }   // заряд аккумуляторов (щиты берут из накопленного)
   return { wreckOut, setTask, park, putOne, boardPax, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,

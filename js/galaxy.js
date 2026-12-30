@@ -210,6 +210,44 @@
     }
   })();
 
+  // ТУМАННОСТИ (gal.nebulae, galaxy-gen.js) — один раз во внеэкранный canvas того же охвата, что свечение: облако — сотни мягких клубов вокруг его
+  // пятен (свой rng от облака), светящиеся — сложением света, пылевая — поверх, с тёмными прожилками; у остатка сверхновой — волокна дугами.
+  const nebTex = document.createElement('canvas');
+  (function paintNebulae() {
+    nebTex.width = nebTex.height = GS;
+    const g = nebTex.getContext('2d'), k = GS / 2 / gExt;
+    const px = (xk, yk) => [GS / 2 + xk * K * k, GS / 2 + yk * K * k], pr = rk => rk * K * k;
+    const puff = (x, y, r, col, a) => { const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, hexA(col, a)); gr.addColorStop(0.5, hexA(col, a * 0.45)); gr.addColorStop(1, hexA(col, 0));
+      g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2); };
+    for (const N of gal.nebulae || []) {
+      const rng = mulberry32(N.seed), dust = N.kind === 'dust';
+      g.globalCompositeOperation = dust ? 'source-over' : 'screen';   // screen, а не lighter: слои облака не выгорают в белое
+      for (const b of N.blobs) {
+        const [bx, by] = px(b.x, b.y), br = pr(b.r);
+        for (let j = 0; j < 70; j++) {                       // тело облака
+          const d = Math.abs(gauss(rng)) * br * 0.6, a = rng() * Math.PI * 2;
+          puff(bx + Math.cos(a) * d, by + Math.sin(a) * d, br * (0.2 + rng() * 0.45), N.color, dust ? 0.07 : 0.06);
+        }
+        for (let j = 0; j < 14; j++) {                       // яркие сгустки
+          const d = Math.abs(gauss(rng)) * br * 0.45, a = rng() * Math.PI * 2;
+          puff(bx + Math.cos(a) * d, by + Math.sin(a) * d, br * (0.06 + rng() * 0.12), N.glow, dust ? 0.07 : 0.08);
+        }
+        if (dust) {                                          // тёмные прожилки пыли
+          g.globalCompositeOperation = 'source-over';
+          for (let j = 0; j < 18; j++) { const d = Math.abs(gauss(rng)) * br * 0.5, a = rng() * Math.PI * 2;
+            puff(bx + Math.cos(a) * d, by + Math.sin(a) * d, br * (0.08 + rng() * 0.14), '#1a0f06', 0.12); }
+        }
+        if (N.kind === 'remnant') {                          // волокна — дуги оболочки
+          g.lineCap = 'round';
+          for (let j = 0; j < 9; j++) { const a0 = rng() * Math.PI * 2, rr = br * (0.4 + rng() * 0.5);
+            g.strokeStyle = hexA(N.glow, 0.10); g.lineWidth = 1 + rng() * 2.5;
+            g.beginPath(); g.arc(bx, by, rr, a0, a0 + 0.6 + rng() * 1.4); g.stroke(); }
+        }
+      }
+    }
+    g.globalCompositeOperation = 'source-over';
+  })();
+
   // ---------- Отрисовка ----------
   const bgStars = (() => { const r = mulberry32(7); return Array.from({ length: 350 }, () => ({ x: r(), y: r(), s: r() * 1.2 + 0.2, a: r() * 0.5 + 0.15 })); })();
   const starPos = s => cam.toScreen(s.x * K, s.y * K);
@@ -269,7 +307,16 @@
     const size = gExt * 2 * cam.zoom;
     ctx.globalAlpha = Math.max(0.35, Math.min(1, 1.6 / Math.sqrt(zr)));
     ctx.drawImage(glow, c.x - size / 2, c.y - size / 2, size, size);
-    ctx.globalAlpha = 1;
+    // яркость облаков — по приближению (слово пользователя 2026-12-30: «сильным при увеличении, а при виде всей галактики — не таким контрастным»):
+    // вся галактика (zr = 1) — 0,25, ×8 и ближе — 0,8, между — плавно по логарифму масштаба
+    // ЧИТАЕМОСТЬ ВБЛИЗИ (слово пользователя 2026-12-30: «нужно что-то делать с читабельностью в туманностях»): пик 0,6 при ×4, к ×12 (подписи звёзд — с ×9)
+    // облако бледнеет до 0,3; точка текстуры крупнее 2 px — размытие по её размеру, иначе проступает клетка
+    { const sm = u => (u = Math.max(0, Math.min(1, u)), u * u * (3 - 2 * u)), L = Math.log(Math.max(1, zr));
+      ctx.globalAlpha = 0.25 + 0.35 * sm(L / Math.log(4)) - 0.3 * sm((L - Math.log(4)) / Math.log(3));
+      const texel = size / GS; if (texel > 2) ctx.filter = 'blur(' + Math.min(40, texel * 0.8).toFixed(1) + 'px)'; }
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(nebTex, c.x - size / 2, c.y - size / 2, size, size);   // туманности — над свечением, под звёздами
+    ctx.filter = 'none'; ctx.globalAlpha = 1;
 
     // Звёзды за краем: декорация, без имён и без выбора.
     const hs = Math.min(4, Math.max(1, Math.sqrt(zr)));
@@ -325,11 +372,12 @@
     // Подписи при сильном приближении.
     if (zr > 9) {
       ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(200,215,240,0.7)';
+      // тёмная обводка — подпись читается и на светлой туманности (жалоба пользователя 2026-12-30)
+      ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(4,7,16,0.85)'; ctx.fillStyle = 'rgba(215,228,248,0.92)';
       for (const s of gal.stars) {
         const p = starPos(s);
         if (p.x < 0 || p.y < 0 || p.x > cam.W || p.y > cam.H) continue;
-        ctx.fillText(s.name, p.x, p.y + 14);
+        ctx.strokeText(s.name, p.x, p.y + 14); ctx.fillText(s.name, p.x, p.y + 14);
       }
     }
 

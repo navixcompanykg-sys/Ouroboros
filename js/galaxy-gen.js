@@ -141,7 +141,58 @@ function generateGalaxy(seed) {
 
   const sectors = {};
   for (const s of stars) (sectors[s.sectorKey] ||= { key: s.sectorKey, zone: s.zone, sector: s.sector, stars: [] }).stars.push(s);
-  return { seed, stars, sectors };
+  // Туманности — СВОИМ rng после всего (мир звёзд не сдвигается): звезда внутри облака помнит его (s.neb = { i, k }, k — глубина 0…1).
+  const nebulae = generateNebulae(seed);
+  for (const s of stars) { const n = nebulaAt(nebulae, s.x, s.y); if (n) s.neb = n; }
+  return { seed, stars, sectors, nebulae };
+}
+
+// ТУМАННОСТИ ГАЛАКТИКИ (слово пользователя 2026-12-30: «туманности на карте галактики, которые занимают большие области в кольцах галактики, разных цветов
+// по аналогии с реально распространёнными; если звезда выходит в туманность, это меняет её фон и горизонт»). Только вид: ресурсов и полёта не меняют.
+// Виды и цвета — как у настоящих: эмиссионная (водород, красно-розовая — Орион, Лагуна), отражательная (голубая — Плеяды), пылевая (золотисто-бурая,
+// по образцу пользователя), остаток сверхновой (кислород, бирюзовая — Вуаль, Краб). Облако — гроздь пятен вдоль рукава в кольцах 2–4.
+// Число, размеры, доли видов и порог «звезда в облаке» — ДОПУЩЕНИЯ под цель пользователя «больше, но мельче, ≈30 % звёзд в них».
+const NEBULA_KINDS = [
+  { key: 'emission',   name: 'Эмиссионная туманность',  color: '#ff5a7e', glow: '#ffb0c0', w: 40 },
+  { key: 'reflection', name: 'Отражательная туманность', color: '#5f8fff', glow: '#b8d0ff', w: 20 },
+  { key: 'dust',       name: 'Пылевая туманность',       color: '#c08a3e', glow: '#f0d090', w: 25 },
+  { key: 'remnant',    name: 'Остаток сверхновой',       color: '#3fd6c4', glow: '#b0fff0', w: 15 },
+];
+const NEBULA = { count: 42, rMin: 0.6, rMax: 1.45, blobs: [5, 9], inside: 0.35, gap: 0.25, gapK: 0.8 };   // ≈30 % звёзд в облаках (слово пользователя), галактика #1 — 30,3 %, 8 облаков без звёзд
+function generateNebulae(seed) {
+  const rng = mulberry32(hashSeed(seed) ^ 0x4e3b1a), R = GALAXY_RADIUS_KPC, out = [];
+  const total = NEBULA_KINDS.reduce((a, k) => a + k.w, 0);
+  for (let i = 0; i < NEBULA.count; i++) {
+    let roll = rng() * total, kind = NEBULA_KINDS[0];
+    for (const k of NEBULA_KINDS) { if ((roll -= k.w) < 0) { kind = k; break; } }
+    // центр — на рукаве, в кольцах 2–4 (между 3 и 12 кпк от центра); доля NEBULA.gap — между рукавами, где звёзд мало или нет вовсе (слово пользователя
+    // 2026-12-30: «некоторые туманности могут вообще не включать звёзд»)
+    // Пустые — на внешней кромке (гало за кругом настоящих звёзд): звёзды стоят густо (~9 на кпк²), и в любом облаке внутри круга они найдутся
+    const ur = rng(), arm = Math.floor(rng() * (GALAXY.arms + GALAXY.secondaryArms)), gap = rng() < NEBULA.gap;
+    const r = gap ? R * (1.04 + ur * 0.22) : R * (0.2 + ur * 0.6);
+    const width = GALAXY.armWidth + r * GALAXY.armWidthGrow, th = armAngle(r, arm) + gauss(rng) * 0.4 * width / r;
+    const size = (NEBULA.rMin + rng() * (NEBULA.rMax - NEBULA.rMin)) * (gap ? NEBULA.gapK : 1);
+    const cx = Math.cos(th) * r, cy = Math.sin(th) * r;
+    const tx = -Math.sin(th), ty = Math.cos(th);   // касательная — облако вытянуто вдоль кольца
+    const n = NEBULA.blobs[0] + Math.floor(rng() * (NEBULA.blobs[1] - NEBULA.blobs[0] + 1)), blobs = [];
+    for (let b = 0; b < n; b++) {
+      const along = gauss(rng) * size * 0.8, across = gauss(rng) * size * 0.35;
+      blobs.push({ x: cx + tx * along + Math.cos(th) * across, y: cy + ty * along + Math.sin(th) * across, r: size * (0.35 + rng() * 0.45) });
+    }
+    out.push({ i, kind: kind.key, name: kind.name, color: kind.color, glow: kind.glow, x: cx, y: cy, size, blobs, seed: (rng() * 4294967296) >>> 0 });
+  }
+  return out;
+}
+// Глубина точки в туманности: 1 — в гуще пятна, спадает к краю; null — вне облаков. Самое плотное облако — его.
+function nebulaAt(nebulae, x, y) {
+  let best = null;
+  for (const N of nebulae || []) {
+    if (Math.hypot(x - N.x, y - N.y) > N.size * 3) continue;
+    let k = 0;
+    for (const b of N.blobs) k = Math.max(k, Math.exp(-((Math.hypot(x - b.x, y - b.y) / b.r) ** 2)));
+    if (k >= NEBULA.inside && (!best || k > best.k)) best = { i: N.i, k: Math.round(k * 100) / 100 };
+  }
+  return best;
 }
 
 function uniqueStarName(rng, used) {

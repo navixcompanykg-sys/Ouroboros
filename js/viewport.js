@@ -166,6 +166,62 @@ function drawBackdrop(ctx, vp, stars) {
   ctx.globalAlpha = 1;
 }
 
+// ФОН ТУМАННОСТИ ЗВЕЗДЫ (слово пользователя 2026-12-30: «если звезда выходит в туманность, это меняет её фон и горизонт», образец — облака по краям
+// экрана): туманность и глубина звезды в ней — gstar.neb = { i, k } (galaxy-gen.js nebulaAt), облако — World.galaxy().nebulae[i]. Рисуется ОДИН раз
+// во внеэкранный canvas своим rng от звезды. mode 'flat' — плоская карта: клубы по краям, середина чистая; 'sphere' — развёртка купола неба для 3D:
+// гуще у горизонта (плоскости системы), по горизонтали замыкается. Гуща — от глубины k; числа — ДОПУЩЕНИЯ.
+function starNebula(gstar) {
+  if (!gstar || !gstar.neb || typeof World === 'undefined' || !World.galaxy) return null;
+  const N = (World.galaxy().nebulae || [])[gstar.neb.i];
+  return N ? { N, k: gstar.neb.k } : null;
+}
+function paintNebulaSky(gstar, mode) {
+  const S = starNebula(gstar); if (!S) return null;
+  const { N } = S, dust = N.kind === 'dust', W = mode === 'sphere' ? 2048 : 1024, H = mode === 'sphere' ? 1024 : 1024;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'), rng = mulberry32(hashSeed((gstar.seed ^ 0x6e6562) >>> 0));
+  const dens = 0.55 + 0.45 * Math.max(0, Math.min(1, (S.k - 0.35) / 0.65));   // глубже в облаке — гуще
+  const g2 = () => Math.sqrt(-2 * Math.log(rng() || 1e-9)) * Math.cos(2 * Math.PI * rng());
+  const puff = (x, y, r, col, a) => {
+    for (const dx of mode === 'sphere' ? [-W, 0, W] : [0]) {   // купол замыкается по горизонтали
+      if (x + dx + r < 0 || x + dx - r > W) continue;
+      const gr = g.createRadialGradient(x + dx, y, 0, x + dx, y, r); gr.addColorStop(0, hexA(col, a)); gr.addColorStop(0.5, hexA(col, a * 0.4)); gr.addColorStop(1, hexA(col, 0));
+      g.fillStyle = gr; g.fillRect(x + dx - r, y - r, r * 2, r * 2);
+    }
+  };
+  // место клуба: плоско — у края (расстояние от середины 0,55…1,1 полудиагонали), купол — у горизонта (широта ~ гаусс)
+  const spot = () => {
+    if (mode === 'sphere') return [rng() * W, H / 2 + g2() * H * (rng() < 0.6 ? 0.1 : 0.26)];
+    const a = rng() * Math.PI * 2, d = 0.55 + Math.pow(rng(), 0.7) * 0.55;
+    return [W / 2 + Math.cos(a) * d * W * 0.62, H / 2 + Math.sin(a) * d * H * 0.62];
+  };
+  const R = Math.min(W, H) * (mode === 'sphere' ? 0.16 : 0.22);
+  g.globalCompositeOperation = dust ? 'source-over' : 'screen';
+  // клубы сгущаются гроздьями: центр грозди — место у края/горизонта, клубы — вокруг него (так облако клубится, а не ровная дымка)
+  const n = Math.round(46 * dens);
+  for (let i = 0; i < n; i++) {
+    const [cx, cy] = spot(), cr = R * (0.5 + rng() * 0.9);
+    for (let j = 0; j < 14; j++) { const a = rng() * Math.PI * 2, d = Math.abs(g2()) * cr * 0.5;
+      puff(cx + Math.cos(a) * d, cy + Math.sin(a) * d, cr * (0.25 + rng() * 0.55), N.color, (dust ? 0.1 : 0.085) * dens); }
+    for (let j = 0; j < 5; j++) { const a = rng() * Math.PI * 2, d = Math.abs(g2()) * cr * 0.35;
+      puff(cx + Math.cos(a) * d, cy + Math.sin(a) * d, cr * (0.08 + rng() * 0.18), N.glow, (dust ? 0.1 : 0.12) * dens); }
+  }
+  if (dust) { g.globalCompositeOperation = 'source-over'; for (let i = 0; i < n * 3; i++) { const [x, y] = spot(); puff(x, y, R * (0.08 + rng() * 0.22), '#120a03', 0.14 * dens); } }
+  if (N.kind === 'remnant') {                                     // волокна оболочки
+    g.globalCompositeOperation = 'screen'; g.lineCap = 'round';
+    for (let i = 0; i < 24; i++) { const [x, y] = spot(), rr = R * (0.6 + rng()), a0 = rng() * Math.PI * 2;
+      g.strokeStyle = hexA(N.glow, 0.12 * dens); g.lineWidth = 1 + rng() * 3; g.beginPath(); g.arc(x, y, rr, a0, a0 + 0.5 + rng() * 1.2); g.stroke(); }
+  }
+  g.globalCompositeOperation = 'source-over';
+  return c;
+}
+// Плоский фон туманности поверх звёздного фона: на весь экран «по большей стороне», без параллакса (как образец — неподвижная даль).
+function drawNebulaBackdrop(ctx, vp, sky) {
+  if (!sky) return;
+  const s = Math.max(vp.W, vp.H);
+  ctx.drawImage(sky, (vp.W - s) / 2, (vp.H - s) / 2, s, s);
+}
+
 // Масштабная сетка: n × n клеток по короткой стороне экрана, привязана к миру (едет при
 // перетаскивании), каждая 10-я линия ярче. Возвращает размер клетки в мировых единицах —
 // экран сам переводит его в свои единицы (св. годы, а. е.) для подписи.

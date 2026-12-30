@@ -282,6 +282,9 @@ const Scene3D = (() => {
         set(p, c, s, k) { pos.array.set(p); col.array.set(c); size.array.set(s); pos.needsUpdate = col.needsUpdate = size.needsUpdate = true; g.setDrawRange(0, k); } };
     }
     const dust = points(70000, true);
+    // купол туманности: изнутри сферы, под звёздами фона (renderOrder −11), картинку кладёт load по звезде
+    const nebDome = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.MeshBasicMaterial({ side: THREE.BackSide, transparent: true, depthWrite: false, depthTest: false }));
+    nebDome.renderOrder = -11; nebDome.frustumCulled = false; nebDome.visible = false;
     // Сетка — на слое планет: клетка 1–2–5 × 10ⁿ а. е., к краям гаснет.
     const gridMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { cell: { value: 100 }, rad: { value: 1000 } },
       vertexShader: 'varying vec2 p; uniform float rad; void main(){ p = position.xz * rad; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -325,6 +328,11 @@ const Scene3D = (() => {
       if (kind === 'protostar') { const g = new THREE.RingGeometry(2, 4, 96); g.rotateX(Math.PI / 2 - 0.15); starG.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: '#be7846', transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }))); }
       starG.add(beams); root.add(starG);
       for (const b of nebula) { const m = spr(b.color, b.r * 2, b.a * 1.6); m.position.set(b.x, -s.radius * 0.35, b.y); m.renderOrder = -8; root.add(m); }
+      // КУПОЛ ТУМАННОСТИ ГАЛАКТИКИ (viewport.js paintNebulaSky 'sphere'): звезда в облаке — его клубы на небе, гуще у горизонта; едет с камерой, как звёзды фона
+      if (nebDome.material.map) { nebDome.material.map.dispose(); nebDome.material.map = null; }
+      const neb = typeof paintNebulaSky === 'function' ? paintNebulaSky(s.gstar, 'sphere') : null;
+      if (neb) { const t = new THREE.CanvasTexture(neb); t.colorSpace = THREE.SRGBColorSpace; nebDome.material.map = t; }
+      nebDome.visible = !!neb; nebDome.material.needsUpdate = true;
       root.add(circle(s.radius, '#8caadc', 0.3));
 
       const orbits = new Map();
@@ -435,9 +443,10 @@ const Scene3D = (() => {
       dust.mat.uniforms.dpr.value = sky.mat.uniforms.dpr.value = dpr;
       dust.begin(); if (o.dust) o.dust(dust.add); dust.end();
       sky.mesh.position.set(...V.p); sky.mesh.scale.setScalar(cam3.far * 0.5);
+      nebDome.position.set(...V.p); nebDome.scale.setScalar(cam3.far * 0.49);
       R.render(scene, cam3);
     }
-    scene.add(sky.mesh, grid, dust.mesh);
+    scene.add(sky.mesh, nebDome, grid, dust.mesh);
     return { resize, setView, project, scaleAt, ground, load, render, placeGrid, view: V, shipLen: d => hull(d).len, info: () => R.info.render };
   }
 

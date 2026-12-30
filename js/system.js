@@ -160,7 +160,7 @@
     for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; pts.push({ x: x + Math.cos(a) * R, y: y + Math.sin(a) * R }); }
     polyPath(pts, h);
   }
-  let bgStars = [], belt = [], nebula = [];
+  let bgStars = [], belt = [], nebula = [], nebSky = null;
 
   // ---------- Мир ----------
   // Планета — по орбите вокруг звезды, луна — вокруг своей планеты (gen.js bodyPos/bodyVel).
@@ -185,7 +185,7 @@
       return { x: Math.cos(ang) * d, y: Math.sin(ang) * d, r: sys.radius * (0.25 + rng() * 0.45),
         color: palette[Math.floor(rng() * palette.length)], a: 0.08 + rng() * 0.1 };
     });
-
+    nebSky = paintNebulaSky(gstar, 'flat');   // своим rng от звезды — броски выше не сдвигаются; 3D-купол — Scene3D.load
     // Корабль стартует на орбите случайной планеты, где можно сесть.
     const landable = sys.planets.filter(p => PLANET_TYPES[p.type].landable);
     // Корабль — там, где его оставили (World.ship), иначе на орбите случайной планеты, где можно сесть.
@@ -2035,6 +2035,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (v3) { draw3(); return; }
     ctx.setTransform(cam.DPR, 0, 0, cam.DPR, 0, 0);
     drawBackdrop(ctx, cam, bgStars);
+    drawNebulaBackdrop(ctx, cam, nebSky);   // звезда в туманности галактики — облака по краям (viewport.js paintNebulaSky)
     if (showGrid) drawScaleGrid();
 
     const c = toScreen(0, 0);

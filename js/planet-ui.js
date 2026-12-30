@@ -46,11 +46,18 @@ const PlanetUI = (() => {
   }
 
   // ---------- такт ----------
+  let npcAt = 0; const npcSurfs = {};
+  const npcSurf = (star, planet) => { const k = star + ':' + planet; if (npcSurfs[k] !== undefined) return npcSurfs[k];
+    const g = World.galaxy().stars[star], p = g && sysBody(generateSystem(g), planet); return (npcSurfs[k] = p ? generateSurface(p, g) : null); };
   function tick() {
     const now = Date.now();
     // Авторейсы всего флота — первыми: прилёт к колонии доводит её до своей минуты и выгружается.
     Routes.tickWorld(tbl, now);
     Core.tick(now, { tbl, only: ['tasks'] });   // автозадачи кораблей игрока (js/autotask.js)
+    // ПУЛЬС МИРА NPC И НА ЭКРАНЕ ПЛАНЕТЫ (2026-12-30): прежде колонии NPC крутились только на картах (heartbeat.js) — заказ у чужой колонии стоял, пока игрок
+    // здесь. Раз в 5 с, бюджет 60 мс, как пульс карт; сетевая игра — мир считает сервер; мир ещё не прокручен (World.warm) — его прокрутят карты.
+    if (now - npcAt >= 5000 && !(typeof OURO_NET !== 'undefined' && OURO_NET) && typeof Npc !== 'undefined' && !(World.warm && World.warm())) {
+      npcAt = now; Core.tick(now, { tbl, surfaceOf: npcSurf, budget: 60, only: ['npc'] }); }
     const ship = World.active();
     Ship.rememberHull(tbl, ship);   // масса корпуса для ручного полёта с грузом (Ship.flightK)
     const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
@@ -104,7 +111,8 @@ const PlanetUI = (() => {
     // Четыре угла (эскиз пользователя 2026-12-09) и кнопки разделов внизу по центру.
     quickBar(ship); gainPop(ship);
     $('p-lt').innerHTML = panelPlanet();
-    $('p-lb').innerHTML = panelShips();
+    // Под курсором корабль — список не пересобирать: подсказка (title с отсчётом в секундах) пропадала и мигала раз в секунду (жалоба пользователя 2026-12-30)
+    if (!$('p-lb').querySelector('.shp:hover')) $('p-lb').innerHTML = panelShips();
     $('p-rt').innerHTML = panelColony();
     $('p-rm').innerHTML = panelBuildings();   // здания — свой блок, не часть сводки колонии
     if (!$('p-rb').contains(document.activeElement) || document.activeElement === $('p-rb')) $('p-rb').innerHTML = panelStock();   // поле автоуправления в работе — не сбивать ввод
@@ -364,7 +372,7 @@ const PlanetUI = (() => {
   // АВТОУПРАВЛЕНИЕ КОЛОНИЕЙ ИГРОКА (Colony.setMgmt; слово пользователя 2026-12-30): по товару — держать, минимум, цена продажи, цена покупки.
   // Продаётся всё сверх минимума, покупается недостача до «держать», производство делает компонент с наибольшей недостачей. Ноль — не задано.
   function whAuto(col) {
-    if (!Colony.isPlayerCol(col)) return '<div class="note">Автоуправление — только у своей колонии.</div>';
+    if (!Colony.isPlayerCol(col) || Colony.colOwner(col) !== Colony.me()) return '<div class="note">Автоуправление — только у своей колонии.</div>';   // колония другого игрока — не ваша
     const M = col.mgmt || {}, have = k => RAW_ALL.some(r => r.key === k) ? (col.stock || {})[k] || 0 : (col.comp || {})[k] || 0;
     const raw = RAW_ALL.map(r => r.key), comp = [];
     for (const c of COMPONENTS) for (const t of [1, 2, 3]) comp.push(c.key + t);
@@ -883,27 +891,29 @@ const PlanetUI = (() => {
   // доступные колонии, чтоб арендовать свободные мощности для своих нужд на свои ресурсы на складе планеты и в трюме корабля»): мощность и
   // цена работы — Colony.jobQuote, заказ — Colony.jobPlace (сырьё — со склада внаём, потом из трюма), готовое — на ваш склад у колонии.
   let jobMsg = '';
-  // Три здания, что принимают заказы (Colony.jobKind): производство — компоненты, кроме пищи и энергии; ферма — пища; генератор — батареи
-  const JOB_UI = [['prod', 'Производство', 'компоненты'], ['farm', 'Ферма', 'пища'], ['gen', 'Генератор', 'батареи']];
+  // Три здания, что принимают заказы (Colony.jobKind): производство — компоненты, кроме пищи, и батареи; ферма — пища; генератор — батареи
+  const JOB_UI = [['prod', 'Производство', 'компоненты и батареи'], ['farm', 'Ферма', 'пища'], ['gen', 'Генератор', 'батареи']];
+  const jobHere = (kind, mat) => Colony.jobKind(mat) === kind || kind === 'prod' && mat === 'energy';   // батареи — и производству (jobPlace via)
   function jobView(F) {
     const ship = World.active(), here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
     let h = '<h4>Заказ производствам — <span style="color:' + F.color + '">' + F.who + '</span></h4>' + (jobMsg ? '<div class="note">' + esc(jobMsg) + '</div>' : '') +
-      '<div class="note">Сырьё по рецепту — с вашего склада у этой колонии, затем из трюма ' + (here ? 'корабля' : '(корабль должен сесть здесь)') + '. Работают свободные мощности — после работы самой колонии. Работа — ' + Math.round(Colony.RENT.JOB * 100) + ' % цены. Готовое ложится на ваш склад у колонии — забрать кнопкой «→ трюм» в меню корабля.</div>';
-    const mine = (F.col.jobs || []).filter(j => j.owner === Colony.me());
-    if (mine.length) h += '<div class="sect"><div class="rg-h">Ваши заказы</div>' + mine.map(j => kv(Colony.compName(j.mat, j.tier), n0(j.done) + ' из ' + n0(j.n))).join('') + '</div>';
-    const G = ((F.col.held || {}).player || {}).goods || {}, C = here ? (ship.cargo || {}) : {};
+      '<div class="note">Сырьё по рецепту — с вашего склада у этой колонии, затем из трюма ' + (here ? 'корабля' : '(корабль должен сесть здесь)') + '. Работают свободные мощности — после работы самой колонии. Работа — ' + Math.round(Colony.RENT.JOB * 100) + ' % цены. Заказ выдаётся целиком: в трюм вашего корабля, если он стоит здесь, что не влезло — на ваш склад у колонии (забрать кнопкой «→ трюм» в меню корабля).</div>';
+    const mine = Colony.jobEta(F.col, Colony.me(), Date.now());   // выдаются целиком: готово из скольких и когда (Colony.jobEta)
+    const eta = at => !isFinite(at) ? 'ждёт свободной мощности' : (s => s <= 0 ? 'вот-вот' : 'через ' + (s < 3600 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : Math.floor(s / 3600) + ' ч ' + Math.round(s % 3600 / 60) + ' мин'))(Math.round((at - Date.now()) / 1000));
+    if (mine.length) h += '<div class="sect"><div class="rg-h">Ваши заказы — выдаются целиком на ваш склад у колонии</div>' + mine.map(j => kv(j.name, n0(j.done) + ' из ' + n0(j.n) + ' · ' + eta(j.at))).join('') + '</div>';
+    const G = ((F.col.held || {})[Colony.me()] || {}).goods || {}, C = here ? (ship.cargo || {}) : {};
     let any = false;
     for (const [kind, title, what] of JOB_UI) {
       const J = Colony.jobQuote(F.col, ctxRef.surf, kind); if (!J || !J.lvl) continue; any = true;
       h += '<div class="sect"><div class="rg-h">' + title + ' ' + J.lvl + ' ур. · ' + what + ' · свободно ' + n0(J.freePerDay) + ' шт. в сутки · в очереди ' + n0(J.queued) + '</div>';
-      for (const m of COMPONENTS) { if (Colony.jobKind(m.key) !== kind) continue;
+      for (const m of COMPONENTS) { if (!jobHere(kind, m.key)) continue;
         for (let t = 1; t <= J.lvl; t++) {
           const R = Colony.jobRecipe(F.col, kind, m.key, t, J.lvl), mix = R.mix, out = R.out;
           const can = Object.keys(mix).reduce((a, k) => Math.min(a, Math.floor(((G[k] || 0) + (C[k] || 0)) / mix[k])), Infinity) * out;
           const rec = Object.keys(mix).map(k => resName(k) + ' ' + mix[k] + ' (есть ' + n0((G[k] || 0) + (C[k] || 0)) + ')').join(', ');
           h += '<div class="trade-row' + (can > 0 ? '' : ' zero') + '"><span>' + esc(Colony.compName(m.key, t)) + ' <i style="opacity:.7">' + esc(rec) + ' → ' + out + ' шт. · работа ' + n0(Math.round(J.fee(m.key, t) * out)) + ' за партию</i></span>' +
-            '<b title="сколько выйдет из вашего сырья">' + n0(isFinite(can) ? can : 0) + '</b><input type="number" min="0" step="1" style="width:70px" value="' + Math.max(0, Math.min(isFinite(can) ? can : 0, J.freePerDay)) + '" data-q="job:' + m.key + t + '">' +
-            '<button data-job="' + m.key + ':' + t + '" ' + (can > 0 && J.freePerDay > 0 ? '' : 'disabled') + '>Заказать</button></div>';
+            '<b title="сколько выйдет из вашего сырья">' + n0(isFinite(can) ? can : 0) + '</b><input type="number" min="0" step="1" style="width:70px" value="' + Math.max(0, Math.min(isFinite(can) ? can : 0, J.freePerDay)) + '" data-q="job:' + kind + m.key + t + '">' +
+            '<button data-job="' + m.key + ':' + t + ':' + kind + '" ' + (can > 0 && J.freePerDay > 0 ? '' : 'disabled') + '>Заказать</button></div>';
         } }
       h += '</div>';
     }
@@ -1126,9 +1136,9 @@ const PlanetUI = (() => {
       if (b.dataset.task) { taskMsg = TasksUI.click(b, tbl, ship, ctxRef.surf); World.save(); render(); return; }   // сдать или взять задание банка
       if (b.dataset.job) {                      // заказ производству чужой колонии (jobView): сырьё — склад внаём, потом трюм
         const F = foreign(); if (!F) return;
-        const [m, t] = b.dataset.job.split(':'), inp = document.querySelector('#sect-body [data-q="job:' + m + t + '"]'), n = Math.max(0, Math.floor(+(inp && inp.value) || 0));
+        const [m, t, via] = b.dataset.job.split(':'), inp = document.querySelector('#sect-body [data-q="job:' + via + m + t + '"]'), n = Math.max(0, Math.floor(+(inp && inp.value) || 0));
         const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed, cash = World.crypto || 0;
-        const r = Colony.jobPlace(F.col, ctxRef.surf, here ? ship : null, m, +t, n, Colony.me());
+        const r = Colony.jobPlace(F.col, ctxRef.surf, here ? ship : null, m, +t, n, Colony.me(), null, via);
         jobMsg = r.err ? 'Не вышло: ' + r.err : 'Заказано ' + n0(r.qty) + ' шт. · за работу ' + n0(Math.round(r.fee)) + ' крипты';
         if (typeof GainPop !== 'undefined') { if (r.err) GainPop.show(jobMsg, [], true);
           else GainPop.show('Заказ производству', Object.keys(r.raw).map(k => ({ name: resName(k), was: null, d: -r.raw[k] })).concat([{ name: 'Крипта', was: cash, d: -r.fee }])); }

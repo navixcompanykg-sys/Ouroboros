@@ -71,7 +71,7 @@ const AutoTaskUI = (() => {
       switch (a) {
         case 'fleet': Ship.setFleet(s, el.value.trim()); World.save(); break;
         case 'kind': drafts[s.id] = { kind: el.value }; break;
-        case 'stop-add': (D.stops = D.stops || []).push(Object.assign(at(ctx ? ctx.star + ':' + ctx.planet : cols()[0].key), { take: {}, give: 'all' })); break;
+        case 'stop-add': (D.stops = D.stops || []).push(Object.assign(at(ctx && World.colony(ctx.star, ctx.planet) ? ctx.star + ':' + ctx.planet : cols()[0].key), { take: {}, give: 'all' })); break;
         case 'stop-del': D.stops.splice(j, 1); break;
         case 'stop-col': Object.assign(stop(), at(el.value)); break;
         case 'stop-tk': { const n = Object.values(stop().take || {})[0] || 0; stop().take = el.value ? { [el.value]: n } : {}; break; }
@@ -82,7 +82,9 @@ const AutoTaskUI = (() => {
         case 'escort': D.escort = +el.value || null; break;
         case 'pt': { const P = D.points = (D.points || []).filter(p => p.star + ':' + p.planet !== el.dataset.key); if (el.checked) P.push(at(el.dataset.key)); break; }
         case 'set': {
-          const T = Object.assign({}, D, { home: ctx ? ctx.star + ':' + ctx.planet : (s.task && s.task.home) || null });
+          // дом задачи — только ВАША колония (жалоба пользователя 2026-12-30: на планете чужой колонии задача приписывалась к ней)
+          const ownCtx = ctx && World.colony(ctx.star, ctx.planet);
+          const T = Object.assign({}, D, { home: ownCtx ? ctx.star + ':' + ctx.planet : (s.task && s.task.home) || (cols()[0] || {}).key || null });
           if (T.kind === 'mine' && !T.k) T.k = RAW_ALL[0].key;
           if (T.kind === 'guard' && !T.post) T.post = { star: s.star, planet: s.planet };
           Ship.setTask(s, T); drafts[s.id] = JSON.parse(JSON.stringify(s.task || { kind: '' })); World.save(); break; }
