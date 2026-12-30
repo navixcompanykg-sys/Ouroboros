@@ -798,9 +798,9 @@ const Colony = (() => {
   function genStep(col, L, manned) {
     const gens = L.filter(b => b.kind === 'gen' && manned.has(b) && !b.shut);
     if (!gens.length) {
-      // ВАХТА: генератора нет — здания жгут батареи со склада сами, дешёвые первыми, сколько нужно
-      // на такт (энергия в аккумулятор не копится).
-      if (!isShift(col)) return { made: 0, burned: 0, got: 0 };
+      // ГЕНЕРАТОРА НЕТ — здания жгут батареи со склада сами, дешёвые первыми, сколько нужно на такт (энергия в аккумулятор не копится).
+      // У ЛЮБОЙ колонии, не только у вахты (жалоба пользователя 2026-12-30: «есть реголит и вода, но пища не производится» — колония игрока с
+      // куполом без генератора: 49 энергоносителей на складе, ферма обесточена каждый такт).
       col.comp = col.comp || {};
       const need = L.reduce((a, b) => a + (col.station && b.kind !== 'station' && !manned.has(b) ? 0 : enOf(b, col)), 0);
       let burned = 0, got = 0, made = 0;
@@ -2201,6 +2201,10 @@ const Colony = (() => {
     const last = col.farmLast && col.farmLast.t >= (col.t || 0) - 1 ? col.farmLast : null, R = foodMix(1).raw;
     let why = null;
     if (idle.length === F.length) why = idle[0].text;
+    // сырьё ПРИВЕЗЛИ после такта (жалоба пользователя 2026-12-30: «не хватает сырья… вода 174, реголит 535» — итог прошлого такта при нынешнем складе): сейчас
+    // на сборку хватает — так и пишем, ферма возьмёт его в следующем такте
+    else if (last && last.ops > 0 && last.made === 0 && !last.full && Object.keys(R).every(k => (col.stock[k] || 0) >= R[k] + (k === 'water' ? COL.DOME_MEAL[1].water * live(col).filter(b => b.kind === 'dome').length : 0)))
+      why = 'в прошлом такте сырья не хватало; сейчас на складе есть — ферма возьмёт его в следующем такте';
     else if (last && last.ops > 0 && last.made < last.ops) why = last.full ? 'запас пищи полон — ферма ждёт расхода' :
       'не хватает сырья по рецепту: на сборку ' + Object.keys(R).map(k => (RAW_ALL.find(x => x.key === k) || { name: k }).name.toLowerCase() + ' ' + R[k] + ' (на складе ' + Math.floor(col.stock[k] || 0) + ')').join(', ') +
       (R.water ? '; вода сперва идёт на питьё куполам' : '');
@@ -8092,12 +8096,12 @@ const Colony = (() => {
     const out = new Map(); if (!col) return out;
     const L = live(col), need = L.filter(b => works(b)).sort((a, b) => COL_PRIO[a.kind] - COL_PRIO[b.kind]);
     const crew = crewPlan(col, need, surf), manned = new Set(crew.order.slice(0, crew.manned));
-    const shift = isShift(col), gens = L.some(b => b.kind === 'gen' && !b.shut), batt = [1, 2, 3].some(t => ((col.comp || {})['energy' + t] || 0) >= 1);
+    const gens = L.some(b => b.kind === 'gen' && !b.shut), batt = [1, 2, 3].some(t => ((col.comp || {})['energy' + t] || 0) >= 1);
     for (const b of L) {
       const B = COL_BUILDING[b.kind]; let s = null;
       if (b.shut) s = { icon: '⏸', text: 'выключено вами' };
       else if (B.work && !manned.has(b)) s = { icon: '👤', text: 'простаивает: нет рабочих — нужно ' + crewOf(b) + (crewOf(b) > 1 ? ' рабочих' : ' рабочий') + '; высадите колонистов (без купола — вахтой) или роботов' };
-      else if (b.off) s = { icon: '⚡', text: !gens && !batt ? 'нет энергии: ' + (shift ? 'вахта без генератора жжёт энергоносители со склада, а их нет — выгрузите энергоносители или постройте генератор' : 'нет генератора и энергоносителей') : 'не хватило энергии' };
+      else if (b.off) s = { icon: '⚡', text: !gens && !batt ? 'нет энергии: генератора нет, здания жгут энергоносители со склада, а их нет — выгрузите энергоносители или постройте генератор' : !gens ? 'не хватило энергии: генератора нет, энергоносителей на складе на такт мало — выгрузите ещё или постройте генератор' : 'не хватило энергии' };
       else if (b.unpaid > col.t) s = { icon: '📦', text: 'нечем платить содержание' };
       else if (b.kind === 'prod' && prodLvlOf(col, b) < b.lvl) s = { icon: '⬆', text: 'нечем платить за улучшение — работает как 1 уровень' };
       else if (B.todo) s = { icon: '…', text: 'ещё не работает' };
