@@ -970,7 +970,10 @@
     B.fx = B.fx.filter(f => m.bt - f.t < 2).concat(m.fx || []); B.debris = (m.debris || []).map(d => ({ x: d[0], y: d[1], h: d[2] })); B.t = m.bt;
     F.byNpc = new Map(); for (const x of B.ships) if (x && x.key && x.key[0] === 'n') F.byNpc.set(+x.key.slice(1), x);
     const a = World.active(), mine = a && B.ships.find(x => x && x.ext && x.owner === Online.net.me && x.sid === a.id);
-    if (mine && F.meId == null && !mine.dead && !mine.fled) { F.meId = mine.id; if (!F.asked) hzFeed('На вас напали — бой', true); }
+    if (mine && F.meId == null && !mine.dead && !mine.fled) { F.meId = mine.id;
+      // ВЕРНУЛСЯ В ИДУЩИЙ БОЙ (корабль без связи вёл ИИ боя — ТЗ §11.7): корабль страницы — туда, где он в бою, в ручной режим
+      if (Math.hypot(mine.x - ship.x, mine.y - ship.y) > 30) { if (ship.state !== 'manual') manualToggle(); Object.assign(ship, { x: mine.x, y: mine.y, vx: mine.vx, vy: mine.vy, heading: mine.heading }); hzFeed('Связь восстановлена — корабль снова в ваших руках', true); }
+      else if (!F.asked) hzFeed('На вас напали — бой', true); }
     F.me = mine && F.meId === mine.id && !mine.dead && !mine.fled ? mine : null;
     F.acc = 0; F.fresh = true;
     netStep(0);   // гибель и выход — сразу, даже если это последнее сообщение боя

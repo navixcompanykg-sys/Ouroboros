@@ -8801,10 +8801,11 @@ const Ship = (() => {
     // НА ЯКОРЕ — НИЧЕГО НЕ РАСХОДУЕТСЯ (слова пользователя 2026-12-17: «корабли на якоре на станциях и планетах с космодромом не
     // требуют снабжения питанием»; «ничего не расходуется; это касается всех кораблей, даже игроков»): корабль сел на станцию или
     // к колонии с космодромом (dockProbe), не копает и стоит без дела — экипаж не ест, генератор не жжёт сырьё, энергия не кончается.
-    const anchor = anchorOf(ship);
+    // ОЖИДАНИЕ (игрок ушёл, корабль без автозадачи сел у ближайшей планеты или летит к ней — game-server.js, ТЗ §11.8): как на якоре — ничего не расходуется
+    const anchor = anchorOf(ship) || !!ship.sleep || !!ship.parkTo;
     if (ticks > 0 && !anchor) eatFood(tbl, ship, st, ticks * crew(ship) * COL.FOOD_PER_POP);
     if (ship.landed) holdToLife(tbl, ship, ship);   // на любой посадке ЖО пополняется из трюма (слово пользователя 2026-12-13)
-    const wasSos = !!ship.sos; sosMark(ship, now); const sosNew = !wasSos && !!ship.sos;
+    const wasSos = !!ship.sos; if (!ship.sleep && !ship.parkTo) sosMark(ship, now); const sosNew = !wasSos && !!ship.sos;
 
     // Генератор делает энергоносители из сырья трюма и сам доливает бак — корабль может
     // пересидеть безтопливье, если есть из чего (ТЗ §7.0).

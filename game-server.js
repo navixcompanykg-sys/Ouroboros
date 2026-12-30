@@ -90,7 +90,8 @@ function foldCredit(p) { if (p.credit) { p.slice.crypto = (p.slice.crypto || 0) 
 World.purseHook = o => { const p = doc.players[String(o).slice(7)]; if (!p) return null;
   return { owner: o, get: () => (p.slice.crypto || 0) + (p.credit || 0), set: v => { p.credit = v - (p.slice.crypto || 0); } }; };
 // Флоты игроков для NPC (World.playerFleets → Npc.allShips/boxShips): все игроки, у каждого свой хозяин; останки — живущие (как World.wrecks)
-World.fleetsHook = () => Object.values(doc.players).filter(p => p.slice.fleet).map(p => ({ owner: p.slice.me, fleet: p.slice.fleet,
+const waiting = s => !!(s && (s.sleep || s.parkTo));   // ожидание (уход игрока, ТЗ §11.8): корабля не видят NPC и другие игроки
+World.fleetsHook = () => Object.values(doc.players).filter(p => p.slice.fleet).map(p => ({ owner: p.slice.me, fleet: p.slice.fleet.filter(s => !waiting(s)),
   wrecks: (p.slice.wrecks || []).filter(s => !s.scrapped && now() - (s.deadAt || 0) < World.WRECK_MS) }));
 // Колонии всех игроков (World.playerColonies → задания игроков в Npc.taskList, колонии игроков как рынок торговцев NPC)
 World.colsHook = () => Object.values(doc.players).flatMap(p => Object.entries(p.slice.col || {}).map(([k, col]) => { const [s, pl] = k.split(':').map(Number); return { star: s, planet: pl, col }; }));
@@ -241,7 +242,7 @@ const readBody = req => new Promise((ok, bad) => { let b = ''; req.on('data', c 
 function auth(q) { const p = doc.players[q.id]; return p && p.token && p.token === q.token ? p : null; }
 // других игроков — коротко: имя, в сети ли, корабли (где), колонии (где) — для карт
 function others(me) { return Object.values(doc.players).filter(p => p !== me && p.name).map(p => ({ me: p.slice.me, name: p.name, online: online(p),
-  ships: (p.slice.fleet || []).filter(s => !s.dead).map(s => ({ id: s.id, design: s.design, star: s.star, planet: s.planet, landed: !!s.landed, route: !!s.route })),
+  ships: (p.slice.fleet || []).filter(s => !s.dead && !waiting(s)).map(s => ({ id: s.id, design: s.design, star: s.star, planet: s.planet, landed: !!s.landed, route: !!s.route })),
   cols: Object.keys(p.slice.col || {}) })); }
 // ТОЛЬКО ВИДИМОЕ (слово пользователя 2026-12-29: «нет смысла передавать всю галактику, передавать только видимое»; «достаточно получать данные, где
 // игрок»): галактику, планеты и гексы клиент строит сам из сида; из живого мира он получает целиком только колонии NPC и торговцев у звёзд, где его
@@ -350,6 +351,7 @@ setInterval(() => { const T = Date.now(); for (const ws of conns) if (T - ws.las
 function wsSession(ws) {
   ws.onmsg = m => {
     if (m.t === 'hello') { const p = auth(m); if (!p) { ws.send({ t: 'err', err: 'не вошли' }); return ws.close(4003); }
+      wake(p);
       ws.p = p; ws.sess = sessOf(p, m.sid); ws.sess.have = m.have && Object.keys(m.have).length ? m.have : null; p.seen = Date.now();
       if ((m.rev || 0) < (p.rev || 0)) ws.send(ownMsg(p, m.rev || 0));   // поправки, пропущенные за обрыв
       return update(ws, true); }
@@ -461,7 +463,12 @@ function batSync(p, s, star, dead) {
     if (dead && !sh.dead) { Object.assign(sh, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою', sos: null }); const r = Ship.wreckOut(sh, star, s.x, s.y, s.heading, Date.now()); const L = battles.get(star); if (L) L.loot = (L.loot || []).concat([['p' + p.id, r.goods]]); } });
   noteFix(p, ['s' + s.sid]);
 }
+function batAI(L, s, on) {
+  if (on) { s.ext = false; s.fireReq = null; const W = { id: L.B.wings.length + 1, side: s.side, ships: [s.id] }; L.B.wings.push(W); s.wing = W.id; s.slot = 0; s.order = { kind: 'hold' }; L.B.log.push({ t: L.B.t, ev: 'ai', ship: s.id }); }
+  else { s.ext = true; for (const W of L.B.wings) W.ships = W.ships.filter(id => id !== s.id); s.wing = 0; L.B.log.push({ t: L.B.t, ev: 'player', ship: s.id }); }
+}
 function batLeave(L, pid, why) { const s = L.pl.get(pid), p = doc.players[pid]; L.pl.delete(pid); if (!s) return;
+  const k = kinOf.get(pid); kinOf.set(pid, Object.assign({}, k || {}, { star: L.star, x: s.x, y: s.y, vx: s.vx, vy: s.vy, hd: s.heading, ts: L.B.t, at: k ? k.at : 0, id: s.sid }));   // где корабль кончил бой — оттуда он сядет, если игрока нет (goneStep)
   const dead = !!s.dead; if (!dead) { s.fled = true; s.fledWhy = why; } if (p) batSync(p, s, L.star, dead); }
 function batEnd(L, why) {
   for (const pid of [...L.pl.keys()]) batLeave(L, pid, why);
@@ -477,12 +484,16 @@ function batTick() {
   const T = sysNow();
   for (const L of [...battles.values()]) { try {
     const B = L.B, alive = ctx.BattleSim.alive;
+    // ОБРЫВ СВЯЗИ — КОРАБЛЬ ПОД ИИ БОЯ (слово пользователя 2026-12-30: «передавай бой корабля игрока ИИ при обрыве связи»): движения нет BAT_STALE мс —
+    // корабль своим звеном под ИИ, как корабли NPC; движение снова пришло — опять в руках игрока. Ушёл в другую систему — выходит из боя.
     for (const [pid, s] of L.pl) { const k = kinOf.get(pid);
       if (!alive(s)) continue;
-      if (!k || k.star !== L.star || Date.now() - k.at > BAT_STALE) batLeave(L, pid, 'ушёл из системы'); }
+      if (k && k.star !== L.star) { batLeave(L, pid, 'ушёл из системы'); continue; }
+      const stale = !k || Date.now() - k.at > BAT_STALE;
+      if (stale && s.ext) batAI(L, s, true); else if (!stale && !s.ext) batAI(L, s, false); }
     if (T - B.t > 2) B.t = T - BAT_DT;   // сервер отстал (пауза) — не догонять пропущенное
     const t0 = performance.now(); let n = 0;
-    while (!B.over && B.t + BAT_DT <= T && n < 8) { for (const [pid, s] of L.pl) if (alive(s)) batPlace(s, kinOf.get(pid), B.t);
+    while (!B.over && B.t + BAT_DT <= T && n < 8) { for (const [pid, s] of L.pl) if (alive(s) && s.ext) batPlace(s, kinOf.get(pid), B.t);
       ctx.BattleSim.step(B, BAT_DT); n++; }
     L.steps += n; L.ms += performance.now() - t0;
     // гибель и отрыв игроков
@@ -496,6 +507,60 @@ function batTick() {
   } catch (e) { console.error('бой ' + L.star, e); battles.delete(L.star); } }
 }
 setInterval(batTick, BAT_DT * 1000);
+
+// ---------- УХОД ИГРОКА: КОРАБЛИ БЕЗ АВТОЗАДАЧ САДЯТСЯ И ЖДУТ (ТЗ §11.8) ----------
+// Слова пользователя 2026-12-30: «вне боя или после боя корабль, чтоб был под управлением игрока, летит к ближайшей планете и садится там, уходя в режим
+// ожидания без содержания и отображения другим игрокам и NPC»; «так же, когда игрок уходит, со всеми его кораблями, не переданными автоботам». Игрок не в
+// сети (online: нет соединения и сообщений 30 с) и не в бою — каждый его живой корабль без автозадачи (task), авторейса (route) и троса: на поверхности —
+// сразу в ожидание; в космосе — к ближайшему телу, где можно сесть (место — последнее движение или орбита своего тела), время пути — разгон до середины и
+// торможение с ускорением корабля (2·√(d/a), 2…600 с); в межзвёздном перелёте — сперва долетает (начало перелёта — p.trip, длительность PLAYER_WARP_S),
+// входит в систему с её края со стороны прежней звезды. Ожидание (sleep; в пути — parkTo): ничего не расходуется (Ship.advance — как на якоре), NPC и другие
+// игроки корабля не видят. Игрок вернулся (вход) — ожидание снято, корабль на поверхности, где сел (в пути — садится сразу).
+function landables(sys) { return sys.bodies.filter(b => !b.sector && (ctx.PLANET_TYPES[b.type] || {}).landable); }
+function nearestLand(sys, x, y, t) { let best = null, bd = Infinity;
+  for (const b of landables(sys)) { const c = ctx.bodyPos(sys, b, t), d = Math.hypot(c.x - x, c.y - y); if (d < bd) { bd = d; best = b; } }
+  return best ? { b: best, d: bd } : null; }
+function parkPlan(p, s) {
+  const now_ = Date.now(), T = sysNow(), act = s.id === p.slice.active, tr = act && p.slice.travel;
+  let star = s.star, at = now_, from = null;
+  if (tr && tr.to != null) { star = tr.to; at = Math.max(now_, ((p.trip && p.trip.t0) || now_) + ctx.PLAYER_WARP_S * 1000);   // долетает перелёт
+    const G = World.galaxy().stars, a = G[tr.from], b = G[tr.to], sys = ctx.generateSystem(b), u = a ? Math.atan2(a.y - b.y, a.x - b.x) : 0; from = { x: Math.cos(u) * sys.radius, y: Math.sin(u) * sys.radius }; }
+  const g = World.galaxy().stars[star]; if (!g) return;
+  const sys = ctx.generateSystem(g);
+  if (!from) { const k = act && kinOf.get(p.id), body = s.planet != null ? ctx.sysBody(sys, s.planet) : null;
+    if (k && k.star === star) from = { x: k.x, y: k.y };
+    else if (body && !body.sector) { if ((ctx.PLANET_TYPES[body.type] || {}).landable) { s.parkTo = { star, planet: s.planet, at: now_, travel: false }; return; } from = ctx.bodyPos(sys, body, T); }
+    else from = { x: 0, y: sys.radius * 0.5 }; }
+  const L = nearestLand(sys, from.x, from.y, T + (at - now_) / 1000); if (!L) return;
+  const a = Math.max(1e-6, (withView(playerView(p), p, () => Ship.stats(tbl, s)) || {}).accel || 1), t = Math.max(2, Math.min(600, 2 * Math.sqrt(L.d / a)));
+  s.parkTo = { star, planet: L.b.index, at: at + t * 1000, travel: !!tr };
+  s.mine = null;
+}
+function parkDone(p, s) {
+  const P = s.parkTo; if (!P) return;
+  withView(playerView(p), p, () => { const sl = World.raw(), sh = (sl.fleet || []).find(x => x.id === s.id) || s;
+    if (P.travel && sl.active === sh.id) { World.setCurrent(P.star); World.setTravel(null); p.trip = null; }
+    if (sl.active === sh.id) World.setShip(P.planet, true);
+    Object.assign(sh, { star: P.star, planet: P.planet, landed: true, mine: null, sleep: true }); delete sh.parkTo; delete sh.sx; delete sh.sy;
+    console.log('ожидание: ' + p.name + ' #' + sh.id + ' сел на тело ' + P.planet + ' у звезды ' + P.star + ' (активный: ' + (sl.active === sh.id) + ', место: ' + JSON.stringify(sl.ship) + ')'); });
+  noteFix(p, ['s' + s.id]);
+}
+const parkStat = { planned: 0, landed: 0, woke: 0 };
+function goneStep() {
+  for (const p of Object.values(doc.players)) { if (!p.slice.fleet) continue;
+    if (online(p)) continue;
+    const inBat = [...battles.values()].some(L => L.pl.has(p.id));
+    for (const s of p.slice.fleet) { if (s.dead || s.task || s.route || s.towedBy || s.sleep) continue;
+      if (s.parkTo) { if (Date.now() >= s.parkTo.at) { parkDone(p, s); parkStat.landed++; } continue; }
+      if (inBat && s.id === p.slice.active) continue;   // в бою — ИИ боя; после боя — сюда
+      if (s.landed && !(s.id === p.slice.active && p.slice.travel)) { s.sleep = true; s.mine = null; parkStat.planned++; noteFix(p, ['s' + s.id]); continue; }
+      parkPlan(p, s); if (s.parkTo) parkStat.planned++; } }
+}
+setInterval(() => { try { goneStep(); } catch (e) { console.error('уход игрока', e); } }, 1000);
+// игрок вернулся — ожидание снято (в пути на посадку — садится сразу)
+function wake(p) { let n = 0;
+  for (const s of p.slice.fleet || []) { if (s.parkTo) { parkDone(p, s); n++; } if (s.sleep) { delete s.sleep; n++; } }
+  if (n) { parkStat.woke += n; noteFix(p, (p.slice.fleet || []).map(s => 's' + s.id)); } }
 // Состояние боя странице: описание корабля (один раз на соединение), строка шага — [id, x, y, vx, vy, курс, высота, уклон, флаги (1 погиб, 2 ушёл,
 // 4 в ангаре), урон палуб (−1 — палуба разрушена), заряд щитов (−1 — щит разрушен), сторона (меняется: перешёл на другую)]; у кораблей игроков ещё орудия [id, готов к B.t, заряд луча, луч горит, наводка, разрушено] и боезапас.
 const rd = v => Math.round(v * 10) / 10;
@@ -577,7 +642,7 @@ async function api(req, res, url) {
   const q = Object.fromEntries(url.searchParams), P = url.pathname;
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
-      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat,
+      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat, park: parkStat,
       battles: [...battles.values()].map(L => ({ star: L.star, bid: L.bid, t: Math.round(L.B.t - L.t0), ships: L.B.ships.filter(s => !s.craft).length, players: L.pl.size, stepMs: +(L.ms / Math.max(1, L.steps)).toFixed(2) })), bat: batStat });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
@@ -594,7 +659,7 @@ async function api(req, res, url) {
     if (!p) return send(req, res, 403, { err: 'не вошли' });
     const body = req.method === 'POST' ? await readBody(req) : {};
     const sid = req.headers['x-ouro-sid'];
-    if (P === '/api/state') { p.seen = Date.now(); foldCredit(p); p.pending = 0; const S = sessOf(p, sid), sh = sharedFor(p, S, null); S.have = sh.vers; S.keep = sh.keep.join(',');
+    if (P === '/api/state') { wake(p); p.seen = Date.now(); foldCredit(p); p.pending = 0; const S = sessOf(p, sid), sh = sharedFor(p, S, null); S.have = sh.vers; S.keep = sh.keep.join(',');
       return send(req, res, 200, { shared: sh, slice: p.slice, designs: p.designs, rev: p.rev || 0, ack: p.ordAck || 0, at: now() }); }
     if (P === '/api/shared') { p.seen = Date.now(); const S = sessOf(p, sid), sh = sharedFor(p, S, body.have || null); S.have = sh.vers; return send(req, res, 200, { shared: sh, at: now() }); }
     if (P === '/api/push') { cmds(p, body.cmds); if (body.designs !== undefined) p.designs = body.designs; p.seen = Date.now();
