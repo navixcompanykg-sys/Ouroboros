@@ -103,8 +103,9 @@
 <script src="js/tasks-ui.js"></script>
 <script src="js/exchange-ui.js"></script>
 <script src="js/gain-pop.js"></script>
+<script src="js/keys.js"></script>
 <script src="js/ship-screen.js"></script>
 <script src="js/saves.js"></script>
-<script>Saves.autosave();   // автосохранение раз в 10 минут поверх data/save-auto.json (js/saves.js)</script>
+<script>if (!/[?&]embed=1/.test(location.search)) Saves.autosave();   // автосохранение раз в 10 минут поверх data/save-auto.json (js/saves.js)</script>
 </body>
 </html>

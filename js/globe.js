@@ -270,6 +270,16 @@ const Globe = (() => {
         if (!F.f.a) { c.strokeStyle = 'rgba(0,0,0,0.28)'; c.lineWidth = 0.6; c.stroke(); }   // стекло (купол) — без сетки рёбер
       }
     }
+    // ЗНАЧОК «ЧЕГО-ТО НЕ ХВАТАЕТ» над зданием (m.badge: { icon, warn } — Colony.bldStatus): стоит — красный круг, скоро встанет — жёлтый
+    for (const M0 of models) {
+      const B = M0.m.badge; if (!B) continue;
+      const top = toScreen(spin(M0.P0.map(v => v * (1 + M0.k * 2.6)), view.yaw, view.pitch), view), r = Math.max(10, Math.min(14, view.rad * M0.k * 0.55));
+      c.beginPath(); c.arc(top.x, top.y - r, r, 0, Math.PI * 2);
+      c.fillStyle = B.warn ? 'rgba(70,52,8,0.92)' : 'rgba(80,14,14,0.92)'; c.fill();
+      c.strokeStyle = B.warn ? '#ffcd5a' : '#ff6a5a'; c.lineWidth = 1.6; c.stroke();
+      c.font = Math.round(r * 1.15) + 'px system-ui, "Segoe UI Emoji", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillStyle = '#ffffff'; c.fillText(B.icon, top.x, top.y - r + 0.5);
+    }
     if (o.fly) flyShip(c, L, view, o.fly);
     for (const m of (o.marks || [])) {
       if (m.model) continue;

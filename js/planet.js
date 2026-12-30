@@ -176,7 +176,7 @@
     // пока идёт сцена, статичный корабль активного на гексе не рисуем — его рисует сцена
     const marks = marksNow().filter(m => !(pose && m.sid === digAnim.id)).map(m => ({
       q: m.q, r: m.r, span: m.span, text: m.text, ring: m.ring,   // ring — доля готовности стройки, globe.js рисует кружок
-      model: m.model, label: m.label, color: m.color,   // постройка — моделька (js/bmodels.js), подпись при наведении и выделении
+      model: m.model, label: m.label, color: m.color, badge: m.badge,   // постройка — моделька (js/bmodels.js), подпись при наведении и выделении; badge — значок «не хватает»
       fill: m.kind === 'ship' ? 'rgba(255,205,120,0.92)' : m.kind === 'site' ? 'rgba(130,160,210,0.75)' : 'rgba(14,22,40,0.88)',
       stroke: m.color || (m.ring != null ? '#ffb454' : m.kind === 'ship' ? '#ffd48a' : '#8fb4ff'),   // color — хозяин (колония NPC)
       ink: m.kind === 'ship' ? '#2a1c04' : '#dce7ff',
@@ -327,7 +327,8 @@
     // кнопкой», отдельной кнопки со числом свободных гексов не надо). Кнопка делает сразу две вещи:
     // красит шар по этому ресурсу и доворачивает планету к лучшему свободному гексу; ещё раз — к
     // следующему. Сколько их всего, видно в подсказке и на самой кнопке, когда ресурс выбран.
-    box.innerHTML =
+    // пересборка только при смене (как панели planet-ui put): иначе щелчок, попавший на перерисовку раз в секунду, терялся
+    const html =
       `<button class="chip wide${layer === 'terrain' ? ' on' : ''}" data-l="terrain">Местность</button>` +
       '<div class="rlist">' + RESOURCES.map(r => {
         const sum = resSum(r.key), free = sum > 0 ? freeHexes(r.key) : [];
@@ -339,6 +340,7 @@
           `data-j="${r.key}" title="${tip}"><span>${r.name}</span>` +
           `<i>${here ? (jump.idx + 1) + '/' + free.length : sum > 0 ? f2(sum) : 'нет'}</i></button>`;
       }).join('') + '</div>';
+    if (box._h !== html) { box._h = html; box.innerHTML = html; }
   }
   // Слушаем на документе: контейнер списка пересоздаётся вместе с панелью планеты.
   document.addEventListener('click', e => {
@@ -394,8 +396,10 @@
       const mine = RESOURCES.filter(r => b.mine[r.key] > 0)
         .map(r => `<div class="rr"><span class="rn">${r.name}</span>` +
           `<span class="rv">${n(b.mine[r.key])}</span><span class="rv">${n(b.mine[r.key] * b.dayK)}</span></div>`).join('');
+      // «на складе N» — содержание платится раз в сутки со склада; не хватает — красным (жалоба пользователя 2026-12-30)
       const up = b.upkeep.filter(u => u.day > 0)
-        .map(u => `<span>${u.name} ${n(u.day)}</span>`).join(', ');
+        .map(u => `<span${u.have != null && u.have < u.day ? ' style="color:#ff7a6a"' : ''}>${u.name} ${n(u.day)}${u.have != null ? ' (на складе ' + n(u.have) + ')' : ''}</span>`).join(', ');
+      const short = b.upkeep.some(u => u.day > 0 && u.have != null && u.have < u.day);
       return `<div class="bli">` +
         `<div class="blh"><b>${b.name}${b.lvl > 1 ? ' · ур. ' + b.lvl : ''}</b>` +
         `<i class="${b.working ? 'ok' : 'no'}">${b.working ? 'работает' : b.why}</i></div>` +
@@ -405,6 +409,7 @@
         (b.miner && !mine ? `<div class="blf">Добыча: ${b.working ? 'на этом гексе брать нечего' : 'нет — здание стоит'}</div>` : '') +
         `<div class="blf">Энергия ${n(b.en)} за такт` + (b.h2 > 0 ? `, водород ${n(b.h2)} за такт` : '') + '</div>' +
         (up ? `<div class="blf">Содержание за сутки: ${up}</div>` : '') +
+        (short ? '<div class="note bad">Содержания на сутки на складе нет: выгрузите его из трюма. Трое суток без оплаты — здание разберут (вернётся половина).</div>' : '') +
         (b.desc ? `<div class="note">${b.desc}</div>` : '') +
         '</div>';
     }).join('') + '</div>';

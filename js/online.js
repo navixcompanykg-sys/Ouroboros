@@ -127,8 +127,8 @@
     return r.ret;
   }
   // Действия, которые всегда меняют общий мир (биржа, задания банка, груз в космосе), и действия над чужим предметом (колония NPC, станция)
-  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy'], World: ['lootTake', 'lootAdd', 'amTake'] };
-  const WHEN_SHARED = { Colony: ['trade', 'taskPost', 'taskCancel', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder'],
+  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'shipLotList', 'shipLotBuy', 'shipLotBack'], World: ['lootTake', 'lootAdd', 'amTake'] };
+  const WHEN_SHARED = { Colony: ['trade', 'taskPost', 'taskCancel', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder', 'yardTake'],
     Ship: ['refuel', 'recharge', 'load', 'unload', 'unloadOne', 'tpFill'] };
   function wrap() {
     // Colony, Ship, Npc, World — объявлены const в своих файлах: на window их нет, берём по имени

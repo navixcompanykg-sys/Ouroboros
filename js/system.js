@@ -202,6 +202,13 @@
     };
     // Запрет после попадания (ТЗ §5.5) живёт у корабля флота в настоящих миллисекундах, а экран
     // считает свои секунды от нуля: переносим ОСТАТОК, чтобы уход на карту и обратно его не снимал.
+    // ВЕРНУЛИСЬ ИЗНУТРИ КОРАБЛЯ (goInside): в открытом космосе — та же точка, скорость и курс; движется — по инерции (adrift), стоял — стоит
+    { const a = World.active(), sp = a && a.space;
+      if (sp && sp.star === gstar.id && !(saved && saved.planet != null)) {
+        Object.assign(ship, { x: sp.x, y: sp.y, vx: sp.vx, vy: sp.vy, heading: sp.heading, planet: null, target: null, orbitAng: 0 });
+        ship.state = Math.hypot(sp.vx, sp.vy) > 1 ? 'adrift' : 'idle';
+      }
+      if (a) delete a.space; }
     const left = World.hitLeft();
     if (left > 0) ship.hitT = simT - (COMBAT_LOCK_T - left);
     selected = home;
@@ -1585,6 +1592,7 @@
     return t;
   }
   let nbSel = null, nbHover = null;
+  const NB_EDGE_DEG = 20;   // щелчок у края системы в пределах стольких градусов от направления на звезду — её карточка (ДОПУЩЕНИЕ)
   function openNear(o) {
     nbSel = o.s.id; selected = null; pt = null; renderPt(); renderCard(true);
     const E = nbEstimate(o);
@@ -1673,7 +1681,7 @@
     ship.eco = null;
     if (ship.state === 'orbit') World.setShip(null);
     ship.state = 'warpout'; ship.planet = null; ship.target = null; ship.capturing = false;
-    ship.warp = { id, dest, dx, dy, name: to.name, p: est.p, fuelK: est.fuelK, jumpU: est.jumpU };
+    ship.warp = { id, dest, dx, dy, name: to.name, p: est.p, fuelK: est.fuelK, jumpU: est.jumpU }; ship.warpWait = false;
     setFollow(true);
     renderCard(true);
   }
@@ -1766,15 +1774,13 @@
       if (!cruise) useFuel(s.accel * (w.p || 1) * w.fuelK * dt); // по времени тяги
       s.x += s.vx * dt; s.y += s.vy * dt;
       s.thrust = !cruise;
-      // Попали, когда корабль уже разгонялся на выход, — скачок срывается: уйти из системы нельзя,
-      // пока идёт запрет. Иначе правило обходилось бы разгоном заранее.
-      if (Combat.locked(s, simT)) {
-        // 'adrift' — полёт по инерции под притяжением звезды с ручной тягой, без маршрута
-        // (см. updateShip): именно то, чем становится сорванный разгон.
-        s.warp = null; s.state = 'adrift'; s.planet = null; s.target = null; s.capturing = false;
-        say('Под обстрелом: скачок сорван');
-        renderCard(true);
-      } else if (Math.hypot(s.x, s.y) > sys.radius) leaveSystem();
+      // ПОПАЛИ НА РАЗГОНЕ — СКАЧОК ЖДЁТ, А НЕ СРЫВАЕТСЯ (жалоба пользователя 2026-12-30 «полетел к звезде, но прыжка не произошло»: удар камня или потока на разгоне
+      // переводил корабль в дрейф, и приказ пропадал): из системы не уйти, пока идёт запрет COMBAT_LOCK_T (правило держится: под огнём — бьют снова и снова),
+      // корабль разгоняется дальше и уходит в скачок у края, как только запрет кончится.
+      if (Math.hypot(s.x, s.y) > sys.radius) {
+        if (!Combat.locked(s, simT)) leaveSystem();
+        else if (!s.warpWait) { s.warpWait = true; say('После попадания скачок — через ' + Math.ceil(Combat.lockLeft(s, simT)) + ' с'); }
+      }
     }
     else if (s.state === 'coast') updateCoast(dt);
     else if (s.state === 'manual') {                 // ручное управление клавишами (R)
@@ -2954,6 +2960,16 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       markShape(s.x, s.y, R, o.color, false);
       pill(s.x, s.y - R - 10, '👤 ' + Math.round(o.pop), o.color);
     }
+    // СВОИ КОЛОНИИ — кольцо и плашка «★ ваша · жители» цвета игрока (PLAYER_COLOR, viewport.js)
+    for (const e of (typeof World.colonyList === 'function' ? World.colonyList() : [])) {
+      if (e.star !== here) continue;
+      const b = sysBody(sys, e.planet), c = e.col || World.colony(e.star, e.planet) || {}; if (!b) continue;
+      const bp = planetPos(b, simT), s = toScreen(bp.x, bp.y), r = Math.max(4, planetScreenR(b));
+      if (s.x < -60 || s.y < -60 || s.x > cam.W + 60 || s.y > cam.H + 60) continue;
+      const R = (isStationIndex(e.planet) || isFarStationIndex(e.planet)) ? (v3 ? stationPx(b) * 2.1 + 3 : Math.max(14, r * 2)) : r + 7;
+      markShape(s.x, s.y, R, PLAYER_COLOR, false);
+      pill(s.x, s.y - R - 10, '★ ваша · 👤 ' + Math.round((c.pop || 0) + (c.robots || 0)), PLAYER_COLOR);
+    }
     for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) {
       const S = t.station; if (!S || S.star !== here) continue;
       const b = sysBody(sys, S.planet), c = Npc.traderColor(t); if (!b || !c) continue;
@@ -3253,6 +3269,12 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     // Точку внутри звезды выносим на границу запретной зоны.
     const wd = Math.hypot(w.x, w.y), ex = sys.star.excl * 1.6; // не зависать в сильной гравитации у звезды
     if (wd < ex) { w.x *= ex / (wd || 1); w.y *= ex / (wd || 1); if (!wd) w.x = ex; }
+    // ЩЕЛЧОК У КРАЯ В СТОРОНУ СОСЕДНЕЙ ЗВЕЗДЫ — ЕЁ КАРТОЧКА, А НЕ ТОЧКА (жалоба пользователя 2026-12-30: «полетел к звезде, но прыжка не произошло»; «видимо, есть
+    // разница между выбором точки на окраине системы и звезды на горизонте»): мимо метки «→ звезда» щелчок ставил точку на границе — корабль долетал и вставал.
+    // У края (≥ 95 % радиуса) и направление не дальше NB_EDGE_DEG от звезды — карточка звезды (скачок, как по её метке).
+    if (wd >= sys.radius * 0.95) { const a = Math.atan2(w.y, w.x); let o0 = null, best = NB_EDGE_DEG * Math.PI / 180;
+      for (const o of nearStars()) { const d = Math.abs(Math.atan2(Math.sin(Math.atan2(o.dy, o.dx) - a), Math.cos(Math.atan2(o.dy, o.dx) - a))); if (d < best) { best = d; o0 = o; } }
+      if (o0) return { key: 'nb' + o0.s.id, name: o0.s.name, at: () => ({ x: o0.dx * sys.radius, y: o0.dy * sys.radius }), open: () => openNear(o0) }; }
     // За границу системы не летаем — точку снаружи ставим на границу.
     if (wd > sys.radius) { w.x *= sys.radius / wd; w.y *= sys.radius / wd; }
     return { key: 'pt', name: 'Точка', at: () => w,
@@ -3399,7 +3421,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   addEventListener('keydown', e => {
     if (typing(e.target) || e.metaKey || e.altKey) return;
     const war = ship.state === 'manual', a = Keys.actionOf(e.code, war ? 'war' : 'fly'); if (!a) return;
-    if (/^(Arrow|Space|Page|Home|End|Slash|Quote)/.test(e.code)) e.preventDefault();   // не прокручивать страницу и не нажимать кнопку в фокусе
+    if (/^(Arrow|Space|Page|Home|End|Slash|Quote|Tab)/.test(e.code)) e.preventDefault();   // не прокручивать страницу, не нажимать кнопку в фокусе, Tab — не переход фокуса
+    if (a === 'inside') { if (!e.repeat) goInside(); return; }
     if (a === 'mode') { if (!e.repeat) { for (const k in camKeys) delete camKeys[k]; manualToggle(); } return; }
     if (a === 'dodge') { dodgeKey = e.code; return; }
     if (a === 'fire') { if (!e.repeat) camBack(); return; }   // Пробел — камера снова за нос корабля (огнём больше не служит: в бою стреляет левая кнопка)
@@ -3420,6 +3443,34 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     $('b-brake').title = `Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша ${K('brake')})`;
     $('g-mode').title = `Режим: полёт или бой (клавиша ${K('mode')}). Бой — ручное управление ${K('turnL')}/${K('turnR')}, ${K('gas')}/${K('brake')}, ${K('left')}/${K('right')}, щелчок по объекту — огонь`;
     $('hint-keys').textContent = `${K('camL')}/${K('camR')} — вращать камеру, ${K('camUp')}/${K('camDown')} — выше и ниже · ${K('mode')} — ручное управление · ${K('gas')}/${K('brake')} — газ и тормоз`; }
+  // ВНУТРЬ КОРАБЛЯ (слово пользователя 2026-12-30: «в открытом космосе нужна кнопка перехода внутрь корабля, чтоб посмотреть трюм и палубы, и сделать
+  // её по кнопке Tab»): меню корабля (ship.html). В открытом космосе место, скорость и курс сохраняются у корабля (a.space) — loadSystem вернёт его
+  // туда же; на орбите и посадке место и так хранит World.ship. Не во время скачка, посадки и взлёта и не после попадания (COMBAT_LOCK_T).
+  function goInside() {
+    const st = ship.state, a = World.active(); if (!a) return;
+    // ПОПАП (слова пользователя: «автопилот продолжает приказ, бой тоже продолжается; если так проще, можно сделать попапом»): меню корабля окном поверх
+    // карты — карта живёт дальше (автопилот, бой, скачок), мир у окна общий (world.js WORLD_SHARED). Сетевая игра — прежний переход ниже
+    // (второе соединение с сервером из окна не открываем).
+    if (!(typeof OURO_NET !== 'undefined' && OURO_NET)) {
+      if (!$('inside').hidden) { closeInside(); return; }
+      keysUp(); $('inside-f').src = 'ship.html?ship=' + a.id + '&embed=1'; $('inside').hidden = false; $('inside-f').focus(); return;
+    }
+    if (['warpout', 'jumping', 'landing', 'takeoff'].includes(st) || ship.tp) { say('Сейчас нельзя: корабль ' + ({ warpout: 'уходит в скачок', jumping: 'в скачке', landing: 'садится', takeoff: 'взлетает' }[st] || 'готовится к телепорту')); return; }
+    if (combatLocked('переход внутрь корабля')) return;
+    if (!['orbit', 'landed'].includes(st)) a.space = { star: sys.gstar.id, x: ship.x, y: ship.y, vx: ship.vx || 0, vy: ship.vy || 0, heading: ship.heading || 0 };
+    else delete a.space;
+    World.save();
+    location.href = 'ship.html?ship=' + a.id;
+  }
+  // закрыть попап: трюм и палубы могли смениться — разгон, бак и карточку пересчитать по кораблю мира
+  function closeInside() {
+    $('inside').hidden = true; $('inside-f').src = 'about:blank';
+    Object.assign(ship, shipFromDesign()); renderCard(true); try { $('h-ship').textContent = shipStatus(); } catch (_) { /* нет шапки */ }
+  }
+  window.OURO_INSIDE_CLOSE = closeInside;
+  $('inside').addEventListener('click', e => { if (e.target.id === 'inside') closeInside(); });   // щелчок по затемнению вокруг окна
+  $('b-inside').onclick = goInside;
+  $('b-inside').textContent = 'Внутрь (' + Keys.of('inside') + ')'; $('b-inside').title = 'Внутрь корабля: трюм и палубы (клавиша ' + Keys.of('inside') + ')';
   $('g-mode').onclick = () => manualToggle();
   $('b-menu').onclick = () => $('tools').classList.toggle('open');
   // Орудие вверху: левый щелчок — вкл/выкл, правый (и долгое нажатие на телефоне — contextmenu) — меню орудия.

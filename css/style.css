@@ -145,6 +145,11 @@ body.planet #layers, body.planet #layers[id] { position: static; max-width: none
 
 /* Подгазовка — крупная кнопка внизу справа, удобная для пальца. */
 /* Внизу по центру — не наезжает на карточку справа и строку состояния слева. */
+/* «Внутрь корабля» — меню корабля окном поверх карты системы: карта под ним живёт (автопилот, бой) */
+#inside { position: fixed; inset: 0; z-index: 1000; background: rgba(4,7,14,0.55); }
+#inside[hidden] { display: none; }
+#inside iframe { position: absolute; inset: 2vh 2vw; width: 96vw; height: 96vh; border: 1px solid #2a3858; border-radius: 10px; background: #05080f; }
+@media (max-width: 760px) { #inside iframe { inset: 0; width: 100vw; height: 100vh; border-radius: 0; } }
 #thr { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 1; display: flex; gap: 6px; }
 #thr button { min-width: 96px; min-height: 52px; font-weight: 600; touch-action: none; }
 #b-gas.on { background: #c8641e; border-color: #ffb070; }

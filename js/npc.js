@@ -1365,6 +1365,7 @@ const Npc = (() => {
   function exTaskStep(now, surfaceOf, tbl) {
     const X = exch(); X.now = now; if (now - (X.taskAt || -Infinity) < 3600000) return; X.taskAt = now;
     stageTidy(now); if (surfaceOf) taskAudit(now, surfaceOf);
+    shipLotExpire(now);   // лоты кораблей старше 7 суток — назад владельцам
     haulRefresh(tbl, now, surfaceOf);
     foodTask(now);
     // ЗАЯВКИ БАНКА (2026-12-22, «если чего нет — даёт задания на сбор»): чего не хватило покупателям за двое суток, и постоянный запас — сырьё на сутки буров
@@ -1793,6 +1794,23 @@ const Npc = (() => {
     M.log.push({ t: now, who, name: ship.design, price, why }); if (M.log.length > 100) M.log.shift();
     return true;
   }
+  // КОРАБЛЬ У БАНКА СТАНЦИИ — ИГРОКУ (слова пользователя 2026-12-30: «на станциях ещё и корабли продаются уже собранные от банка, это тоже надо учесть»):
+  // та же цена и оплата, что у колонии NPC (shipQuote/shipPay): состав по бирже станции, бак, ЖО и экипаж; добытчику — буры 1 ур. на сутки съёмов.
+  // Корабль встаёт во флот игрока у станции. Ответ { name, price } или { err, miss }.
+  function bankShipQuote(tbl, name, S, now) {
+    const d = findDesign(name); if (!d || d.name !== name || !S) return { err: 'нет такой сборки' };
+    const sh = { id: -1, design: name, star: S.star, planet: S.planet, landed: true, at: now || Date.now(), fuel: 1, cargo: {}, pax: 0, seeded: true };
+    if (Ship.hasMiner(sh)) sh.cargo[Ship.drillKey(1)] = COL.DAY_TICKS * Ship.miners(sh).length;
+    const P = shipQuote(tbl, sh); return { sh, P, price: P.price, miss: missing(P) ? P.miss : null };
+  }
+  function bankShipBuy(tbl, name, S, purse, now) {
+    const q = bankShipQuote(tbl, name, S, now); if (q.err) return q;
+    if (q.miss) return { err: 'на бирже станции нет: ' + Object.keys(q.miss).map(r => r + ' ' + Math.ceil(q.miss[r])).join(', '), miss: q.miss };
+    if (!(purse.get() >= q.price)) return { err: 'не хватает денег: нужно ' + q.price.toLocaleString('ru') };
+    if (!shipPay(q.sh, q.P, purse, 'player', 'покупка игрока', now || Date.now())) return { err: 'банк не продал' };
+    const s0 = World.addShip(name, S.star, S.planet), id = s0.id; Object.assign(s0, q.sh, { id }); delete s0.seeded;
+    return { name, price: q.price, ship: s0 };
+  }
   const nearStation = star => { const gs = World.galaxy().stars, a = gs[star]; let b = null;
     for (const t of World.traderList()) { const g = t.station && gs[t.station.star]; if (!g || !a) continue; const d = Math.hypot(g.x - a.x, g.y - a.y); if (!b || d < b.d) b = { d, S: t.station }; } return b && b.S; };
   // КОЛОНИЯ ПОКУПАЕТ КОРАБЛЬ ПОД ЗАДАЧУ: что нужно — её план флота (fleetPlan: дальний, добытчик на маршрут, поселенческий, спасатель); военные — нет: боя
@@ -1827,6 +1845,11 @@ const Npc = (() => {
       const P = shipQuote(tbl, sh), price = P.price, wid = 'ship:' + col.star + ':' + name; if (price > cash) { col.buyWhy = name + ': нужно ' + price + ', свободно ' + Math.round(cash); continue; }
       // под нехватку сырья — только если по цене станции всё ещё выгоднее шахты и вернёт цену за срок службы
       if (p.want && (p.want.V * COL.LIFE_DAYS <= price || (p.want.mineDays != null && p.want.mineDays <= price / p.want.V))) { col.buyWhy = name + ': за ' + price + ' не окупится — везёт на ' + p.want.V + ' в сутки'; continue; }
+      // ЛОТ ДЕШЕВЛЕ БАНКА — ЛОТ (корабли лотами, «торгуют все»): готовый корабль той же сборки у станции лота, свой лот не берём
+      { const me = col.owner || 'npc:' + col.star, L = shipLotFor(name, Math.min(price, cash), me);
+        if (L) { const r = shipLotBuy(me, { get: () => col.crypto || 0, set: v => { col.crypto = v; } }, L.id, now);
+          if (r.ship) { (col.shipsBought = col.shipsBought || []).push({ t: col.t, name, price: r.price, lot: true }); col.buyWhy = null;
+            Colony.note(col, 'Куплен корабль лотом на бирже: ' + name + ' за ' + r.price.toLocaleString('ru') + ' — ' + p.why); return name; } } }
       if (missing(P)) { bankWant(wid, P.miss); col.buyWhy = name + ': на бирже нет ' + Object.keys(P.miss).map(r => r + ' ' + Math.ceil(P.miss[r])).join(', '); continue; }
       bankWant(wid, null);
       if (!shipPay(sh, P, { get: () => col.crypto || 0, set: v => { col.crypto = v; } }, 'col', p.why, now)) continue;
@@ -1885,6 +1908,83 @@ const Npc = (() => {
     const X = exch(); X.lots = exLots().filter(L => L.qty >= 1); if (got) exStats().take += got;
     return got;
   }
+  // ---------- КОРАБЛИ ЛОТАМИ НА БИРЖЕ СТАНЦИЙ (слова пользователя 2026-12-30) ----------
+  // «там же можно выставить корабль на продажу как лот и видеть чужие корабли на продажу»; «уходит покупателю: экипаж (без колонистов), бак; груз
+  // выкладывается на склад или в трюм другого корабля»; «нельзя продать последний корабль игрока»; «комиссия биржи 10 процентов (владельцу верфи)»;
+  // «лот живёт 7 суток, потом возвращается владельцу за вычетом комиссии биржи»; «торгуют все». Лот — { id, owner, tid (торговец станции), star, planet,
+  // price, t, ship } — корабль целиком в лоте, стоит у станции выставления; видно все лоты всех станций; покупатель получает его там же. Комиссия
+  // (SHIP_LOT.FEE от цены) — владельцу станции ВПЕРЁД, при выставлении (слово пользователя: «10 процентов комиссии платится вперёд при выставлении лота»);
+  // продано — продавцу вся цена, снят или срок вышел — корабль назад без доплаты.
+  const SHIP_LOT = { FEE: 0.10, DAYS: 7 };
+  const shipLots = () => { const X = exch(); return (X.shipLots = X.shipLots || []); };
+  function shipLotList(owner, ship, tid, price, now, purse) {
+    const t = World.traderList().find(x => x.id === tid), S = t && t.station; if (!S) return { err: 'нет станции' };
+    if (owner !== Colony.me()) return { err: 'выставить можно только свой корабль' };
+    const F = World.fleet(); if (!F.includes(ship)) return { err: 'это не ваш корабль' };
+    if (F.filter(s => !s.dead).length <= 1) return { err: 'последний корабль продать нельзя' };
+    if (ship.dead) return { err: 'корабль погиб' };
+    if (ship.star !== S.star || ship.planet !== S.planet || !ship.landed) return { err: 'корабль должен стоять у этой станции' };
+    if (ship.route || ship.task || ship.leg) return { err: 'корабль занят — снимите рейс или задачу' };
+    if ((ship.pax || 0) > 0 || (ship.bots || 0) > 0) return { err: 'сначала высадите колонистов и роботов' };
+    price = Math.floor(+price || 0); if (!(price >= 1)) return { err: 'укажите цену' };
+    purse = purse || ownerPurse(owner); const fee0 = Math.round(price * SHIP_LOT.FEE);
+    if (!purse || !(purse.get() >= fee0)) return { err: 'не хватает на комиссию биржи: ' + fee0.toLocaleString('ru') + ' (10 % цены, вперёд)' };
+    // груз — в трюмы своих кораблей у станции, остаток — на ваш склад у станции (аренда)
+    const tbl = typeof partsTable === 'function' ? partsTable() : null, C = ship.cargo = ship.cargo || {};
+    const others = F.filter(s => s !== ship && !s.dead && s.star === S.star && s.planet === S.planet && s.landed);
+    for (const k of Object.keys(C)) {
+      for (const o of others) { if (!(C[k] >= 1) || !tbl) break;
+        const n = Math.floor(Math.min(C[k], Ship.cargoFree(tbl, o, Ship.stats(tbl, o)) / Math.max(1e-9, Colony.volOf(k)))); if (!(n >= 1)) continue;
+        C[k] -= n; Colony.add(o.cargo = o.cargo || {}, k, n); }
+      if (C[k] >= 1) Colony.rentPut(S, ship, k, C[k], owner);
+      if (!(C[k] >= 1)) delete C[k];
+    }
+    if (Object.keys(C).some(k => C[k] >= 1)) return { err: 'груз некуда выложить: трюмы своих кораблей и склад станции полны' };
+    purse.set(purse.get() - fee0); { const sp = stOwnerPurse(tid); if (sp) sp.set(sp.get() + fee0); } exStats().fee += fee0;   // комиссия — вперёд
+    F.splice(F.indexOf(ship), 1);
+    if (World.activeId() === ship.id) { const nx = F.find(s => !s.dead); if (nx) World.setActive(nx.id); }
+    const L = { id: 'S' + (now || Date.now()).toString(36) + Math.random().toString(36).slice(2, 5), owner, tid, star: S.star, planet: S.planet, price, fee: fee0, t: now || Date.now(), ship };
+    shipLots().push(L); const Z = exStats(); Z.shipLots = (Z.shipLots || 0) + 1; World.save();
+    return L;
+  }
+  // Корабль — новому хозяину у станции лота. Игрок — во флот (новый номер); торговец — во второй слот или во флот станции; колония NPC — во флот.
+  function shipLotDeliver(owner, sh, L) {
+    Object.assign(sh, { star: L.star, planet: L.planet, landed: true, route: null, mine: null }); delete sh.task; delete sh.leg;
+    if (owner === Colony.me()) { const F = World.fleet(); sh.id = F.reduce((a, s) => Math.max(a, s.id), 0) + 1; delete sh.home; F.push(sh); return sh; }
+    for (const t of World.traderList()) if (trOwner(t) === owner) {
+      sh.id = 7000000 + (t.id - TRADER_ID) * 1000 + (t.orderN = (t.orderN || 0) + 1);
+      if (!t.ship2 || t.ship2.dead) { t.ship2 = sh; t.job2 = null; } else if (t.station) { sh.home = { star: t.station.star, planet: t.station.planet }; (t.station.fleet = t.station.fleet || []).push(sh); } else t.ship2 = sh;
+      return sh; }
+    for (const e of World.npcList()) if ((e.col.owner || 'npc:' + e.star) === owner) { const c = e.col;
+      sh.id = 1000000 + e.star * 100 + 50 + ((c.lotN = (c.lotN || 0) + 1) % 50); sh.home = { star: e.star, planet: e.planet }; (c.fleet = c.fleet || []).push(sh); return sh; }
+    return null;
+  }
+  function shipLotBuy(buyer, purse, id, now) {
+    const L = shipLots().find(x => x.id === id); if (!L) return { err: 'лота уже нет' };
+    if (L.owner === buyer) return { err: 'это ваш лот — его можно снять' };
+    if (!(purse.get() >= L.price)) return { err: 'не хватает денег: нужно ' + L.price.toLocaleString('ru') };
+    purse.set(purse.get() - L.price);
+    const seller = ownerPurse(L.owner); if (seller) seller.set(seller.get() + L.price);   // комиссия уже заплачена при выставлении
+    exch().shipLots = shipLots().filter(x => x !== L);
+    const Z = exStats(); Z.shipDeals = (Z.shipDeals || 0) + 1; Z.shipSum = (Z.shipSum || 0) + L.price;
+    const sh = shipLotDeliver(buyer, L.ship, L); World.save();
+    return { ship: sh, price: L.price, name: L.ship.design };
+  }
+  // Снять свой лот (или срок вышел): корабль — владельцу у станции; комиссия заплачена при выставлении и не возвращается
+  function shipLotBack(owner, id, now) {
+    const L = shipLots().find(x => x.id === id); if (!L) return { err: 'лота уже нет' };
+    if (L.owner !== owner) return { err: 'это не ваш лот' };
+    const fee = L.fee || 0;
+    exch().shipLots = shipLots().filter(x => x !== L);
+    const sh = shipLotDeliver(owner, L.ship, L); World.save();
+    return { ship: sh, fee };
+  }
+  // Срок лота вышел — назад владельцу (раз в час, exTaskStep)
+  function shipLotExpire(now) {
+    for (const L of shipLots().slice()) if (now - L.t >= SHIP_LOT.DAYS * DAY) shipLotBack(L.owner, L.id, now);
+  }
+  // Лот под сборку name, не дороже cap и не свой — для покупателей NPC (дешевле банка и верфи — берут лот)
+  const shipLotFor = (name, cap, notOwner) => shipLots().filter(L => L.ship.design === name && L.owner !== notOwner && L.price <= cap).sort((a, b) => a.price - b.price)[0] || null;
   // ЗАКАЗ КОЛОНИИ «ЗАБРАТЬ НА БИРЖУ» (слово пользователя 2026-12-16: «научить колонии размещать заказы на забор товаров с колоний на
   // биржу с целью продажи»): то, что колония продаёт (котировка act 'sell'), корабль торговца со станцией забирает, везёт на
   // станцию и выставляет лотом от имени колонии по её цене (ask, усреднённой с биржей); деньги колонии — при выкупе. Перевозку
@@ -3792,6 +3892,9 @@ const Npc = (() => {
         if (w.role === 'trade' && !(w.perDay > 0 && q.price / w.perDay <= ORDER.PAYBACK)) continue;
         if (t.crypto - price < keepOf(t)) continue;
         if (!best || price < best.price) best = { y, price, q }; }
+      // ЛОТ ДЕШЕВЛЕ ВЕРФИ — ЛОТ (корабли лотами, «торгуют все»): не спасатель (у него своё место — t.rescue); деньги — сверх пайка keepOf
+      if (w.role !== 'rescue') { const L = shipLotFor(w.name, Math.min(best ? best.price : Infinity, t.crypto - keepOf(t)), me);
+        if (L) { const r = shipLotBuy(me, { get: () => t.crypto, set: v => { t.crypto = v; } }, L.id, now); if (r.ship) { (t.stats = t.stats || {}).lotShips = (t.stats.lotShips || 0) + 1; t.order = null; return; } } }
       if (!best) {
         // НИ ОДНА ВЕРФЬ НЕ МОЖЕТ — БАНК СТАНЦИИ (2026-12-22): сразу, дороже (сырьё × MAKE_K). Те же пределы: пайковые деньги keepOf и окупаемость.
         const S = t.station || nearStation(t.ship ? t.ship.star : t.colStar); if (!S) continue;
@@ -3999,9 +4102,9 @@ const Npc = (() => {
     Colony.add(C, hk, r.qty); P[hk] = { n: o.n + r.qty, v: (o.n * o.v + r.sum) / (o.n + r.qty) };
     return r;
   }
-  return { exShipSell, exShipBack, exShipBuy, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  return { exShipSell, exShipBack, exShipBuy, bankShipQuote, bankShipBuy, shipLots, shipLotList, shipLotBuy, shipLotBack, SHIP_LOT, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();
 // КОЛОНИИ NPC, ВАХТЫ, СТАНЦИИ И ТОРГОВЦЫ — ШАГ ТАКТА ЯДРА (План «Ядро игры», шаг 3): тот же Npc.beat, бюджет — env.budget (0 — без предела)
 Core.stage('npc', (t, env) => Npc.beat(env.tbl, env.surfaceOf, t, env.budget || 0), 10);
 // КОМАНДЫ ЯДРА: биржа и задания банка (План «Ядро игры», шаг 4)
-Core.wrap(Npc, 'Npc', ['exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'stagePick', 'stageDrop', 'stageBack']);
+Core.wrap(Npc, 'Npc', ['exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'shipLotList', 'shipLotBuy', 'shipLotBack', 'stagePick', 'stageDrop', 'stageBack']);

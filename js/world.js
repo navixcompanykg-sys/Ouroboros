@@ -4,7 +4,11 @@
 //
 // Корабль игрока — это АКТИВНЫЙ корабль флота. Старые обращения (World.design/fuel/ship) читают
 // и пишут именно его, поэтому экраны галактики и системы о флоте знать не обязаны.
-const World = (() => {
+// ОДИН МИР НА ЭКРАН И ЕГО ПОПАП (слова пользователя 2026-12-30: «автопилот продолжает приказ, бой тоже продолжается; если так проще, можно сделать
+// попапом»): меню корабля, открытое окном поверх карты системы (system.html → iframe ship.html?embed=1), берёт мир СТРАНИЦЫ-ХОЗЯИНА (window.OURO_WORLD),
+// а не свою копию из хранилища: иначе две копии затирали бы друг друга при сохранении. Своё у попапа — только код и таблицы; команды мира — хозяина.
+const WORLD_SHARED = (() => { try { return window.parent !== window && /[?&]embed=1/.test(location.search) && window.parent.OURO_WORLD || null; } catch (_) { return null; } })();
+const World = WORLD_SHARED || (() => {
   // СЕТЕВАЯ ИГРА (js/online.js, game-server.js): мир живёт на сервере, страница хранит его копию под своим ключом — одиночная игра
   // в 'ouro.v3' не трогается. OURO_KEY ставит online.js до загрузки этого файла.
   const KEY = (typeof OURO_KEY === 'string' && OURO_KEY) || 'ouro.v3';
@@ -422,7 +426,9 @@ const World = (() => {
   };
 })();
 // КОМАНДЫ ЯДРА (План «Ядро игры», шаг 1): место корабля, перелёт, топливо, флот, груз в космосе, вражда — Core.do('World.…')
-Core.wrap(World, 'World', ['setShip', 'setCurrent', 'setTravel', 'setArrival', 'takeArrival', 'setFuel', 'setActive', 'addShip', 'setHitAt',
+// Мир хозяина (попап) уже обёрнут его ядром — второй раз не оборачиваем
+if (!WORLD_SHARED) Core.wrap(World, 'World', ['setShip', 'setCurrent', 'setTravel', 'setArrival', 'takeArrival', 'setFuel', 'setActive', 'addShip', 'setHitAt',
   'setDesign', 'restart', 'lootAdd', 'lootTake', 'amTake', 'setHostile', 'towSync', 'setCrypto']);
 // Сетевая игра (js/online.js): смена места корабля уходит серверу приказом — обёртки ставятся до того, как экраны начнут звать World
-if (typeof OURO_WORLD_HOOK === 'function') OURO_WORLD_HOOK(World);
+if (!WORLD_SHARED && typeof OURO_WORLD_HOOK === 'function') OURO_WORLD_HOOK(World);
+if (!WORLD_SHARED && typeof window !== 'undefined') window.OURO_WORLD = World;   // попап меню корабля берёт этот мир (см. WORLD_SHARED)

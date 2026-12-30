@@ -13,6 +13,19 @@
 (() => {
   const $ = id => document.getElementById(id);
   const qs = new URLSearchParams(location.search);
+  // ПОПАП ПОВЕРХ КАРТЫ СИСТЕМЫ (?embed=1, мир — хозяина: world.js WORLD_SHARED): переходы — во всём окне (своя страница со своим миром внутри окошка
+  // затирала бы общий), «Назад», Tab и Esc — закрыть попап; автосохранение и пульс мира ведёт хозяин
+  const EMBED = typeof WORLD_SHARED !== 'undefined' && !!WORLD_SHARED;
+  const close = () => { try { parent.OURO_INSIDE_CLOSE(); } catch (_) { /* хозяина нет */ } };
+  const go = url => { if (EMBED) parent.location.href = url; else location.href = url; };
+  if (EMBED) {
+    const base = document.createElement('base'); base.target = '_top'; document.head.appendChild(base);   // ссылки страницы — во всём окне
+    addEventListener('keydown', e => {
+      if (e.target && e.target.matches && e.target.matches('input:not([type=range]), textarea, select')) return;
+      const k = typeof Keys !== 'undefined' && Keys.actionOf ? Keys.actionOf(e.code, 'fly') : null;
+      if (e.code === 'Escape' || k === 'inside') { e.preventDefault(); close(); }
+    });
+  }
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const n0 = v => Math.round(v).toLocaleString('ru');
   // до выдачи заказа: мм:сс, дольше часа — ч и мин; нет мощности — ждёт
@@ -345,7 +358,9 @@
       bar(used / Math.max(1, st.capacity), Ship.cargoFree(tbl, ship, st) <= 0);
     const ncH = !col ? npcHere() : null;   // у колонии NPC «→ склад» кладёт на её склад внаём (renderRent)
     html += '<div class="list">' +
-      rows.map(e => moveRow('hold', e[0], e[1], 'put', '→ склад', !(col || ncH) || e[1] <= 0)).join('') + '</div>';
+      // рядом ни своей колонии, ни колонии NPC (открытый космос, чужая планета) — «Выбросить»: контейнер с грузом на месте корабля (Ship.jettison)
+      rows.map(e => (col || ncH) ? moveRow('hold', e[0], e[1], 'put', '→ склад', e[1] <= 0) : moveRow('hold', e[0], e[1], 'jet', 'Выбросить', e[1] < 1)).join('') + '</div>';
+    if (!col && !ncH) html += '<div class="note">«Выбросить» — груз уходит за борт контейнером на месте корабля: его можно подобрать захватом, через час он пропадает.</div>';
     if (!col && ncH) html += '<div class="note">«→ склад» — на склад колонии внаём: ' + Math.round(Colony.RENT.DAY * 100) + ' % ценности в сутки, платится при выдаче.</div>';
     else if (!col) html += '<div class="note">Колонии под рукой нет: выгружать можно, только когда корабль сел на планету с колонией.</div>';
     else html += '<div class="row" style="margin-top:8px"><button data-act="unloadall" ' +
@@ -356,17 +371,28 @@
     // высаживать некуда, и кнопка об этом говорит прямо, а не молчит.
     const domes = col && Colony.domeLoad ? Colony.domeLoad(col) : [];
     const roomPax = domes.reduce((a, d) => a + Math.max(0, d.cap - d.n), 0);
+    // без купола, но со зданиями — колонисты сходят ВАХТОЙ (Colony.landPax): купол не нужен, каждый ест 1 пищу за такт со склада
+    const shiftOk = !!col && !domes.length && (col.buildings || []).some(b => !b.dead);
     html += '<div class="ph">Колонисты</div>' +
       `<div class="sub">На борту ${ship.pax || 0} из ${capPax}` +
-      (col ? ' · мест в куполах ' + roomPax : '') + '</div>' +
+      (col ? (shiftOk ? ' · куполов нет — сойдут вахтой' : ' · мест в куполах ' + roomPax) : '') + '</div>' +
       (capPax > 0
-        ? '<div class="row"><button data-act="paxdown" ' + ((ship.pax > 0 && col && roomPax > 0) ? '' : 'disabled') + '>Высадить</button>' +
+        ? '<div class="row"><button data-act="paxdown" ' + ((ship.pax > 0 && col && (roomPax > 0 || shiftOk)) ? '' : 'disabled') + '>' + (shiftOk ? 'Высадить вахту' : 'Высадить') + '</button>' +
           '<button data-act="paxup" ' + ((col && col.pop > 0 && (ship.pax || 0) < capPax) ? '' : 'disabled') + '>Взять на борт</button></div>' +
           (!col && npcHere() ? '<div class="list">' + paxRow(npcHere()) + '</div>' : '') +   // купить и продать у колонии NPC
-          (col && ship.pax > 0 && roomPax <= 0
+          (col && ship.pax > 0 && roomPax <= 0 && !shiftOk
             ? '<div class="note bad">Высаживать некуда: в куполах нет свободных мест. Постройте купол — колонисты сойдут сами.</div>' : '') +
+          (shiftOk ? '<div class="note">Вахта живёт без купола: каждый вахтовик ест 1 пищу за такт со склада колонии — выгрузите пищу из трюма. Без пищи вахтовик гибнет.</div>' : '') +
           '<div class="note">Высаженные расселяются по свободным местам в куполах сами; взять на борт можно только тех, кто не занят на стройке.</div>'
         : '<div class="note">Нет колониального модуля — везти колонистов не в чем.</div>');
+    // РОБОТЫ — на местах колонистов, в пути выключены (не едят, тарифа не платят); взять и высадить — у своей колонии (Ship.boardBots/landBots)
+    if (capPax > 0 && ((ship.bots || 0) > 0 || (col && (col.robots || 0) > 0))) {
+      const room = capPax - (ship.pax || 0) - (ship.bots || 0);
+      html += '<div class="ph">Роботы</div>' + `<div class="sub">На борту ${ship.bots || 0} (выключены)` + (col ? ' · в колонии ' + (col.robots || 0) : '') + '</div>' +
+        '<div class="row"><button data-act="botdown" ' + (col && ship.bots > 0 ? '' : 'disabled') + '>Высадить роботов</button>' +
+        '<button data-act="botup" ' + (col && col.robots > 0 && room > 0 ? '' : 'disabled') + '>Взять роботов</button></div>' +
+        '<div class="note">Робот занимает место колониста. В пути выключен: пищи не ест, тарифа не платит. В колонии — 10 реголита и 20 водорода за такт.</div>';
+    }
     $('sh-hold').innerHTML = html;
   }
 
@@ -444,11 +470,13 @@
   // РЕМОНТ (слово пользователя 2026-12-25: «механика починки корабля кнопкой в меню космодрома и в меню самого корабля, там же, где
   // взлёт»): смета — Colony.repairQuote (компоненты модулей повреждённых палуб в доле урона), в подсказке кнопки — цена или почему нельзя.
   // Ремонт выбранной палубы (слово пользователя 2026-12-26: «нет кнопки ремонта палубы при её выделении»): та же смета, только эта палуба.
+  // откуда компоненты ремонта: из трюма, со склада колонии (Colony.repairQuote fromHold/fromCol)
+  const repWhere = q => [Object.keys(q.fromHold || {}).length ? 'из трюма: ' + compList(q.fromHold) : '', Object.keys(q.fromCol || {}).length ? 'со склада колонии: ' + compList(q.fromCol) : ''].filter(Boolean).join(' · ') || compList(q.cost);
   function deckRepairBtn(key) {
     const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null, key);
-    const tip = q.ok ? 'Компоненты: ' + compList(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err;
+    const tip = q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err;
     return '<div class="row"><button data-act="repairdeck" data-deck="' + key + '" ' + (q.ok ? 'class="primary"' : 'disabled') + ' title="' + esc(tip) + '">Отремонтировать палубу</button>' +
-      '<span class="note">' + esc(q.ok ? compList(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : '') : q.err) + '</span></div>';
+      '<span class="note">' + esc(q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : '') : q.err) + '</span></div>';
   }
   // ПОГИБШИЙ КОРАБЛЬ (слова пользователя 2026-12-26: «с сообщением, конечно, о смерти»; «если у игрока несколько кораблей, с погибшего можно
   // было бы выбрать новый корабль из списка доступных»): вместо действий — причина гибели и живые корабли флота, переход к любому из них.
@@ -462,7 +490,7 @@
   }
   function repairBtn() {
     const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null);
-    const tip = !(q.dmg > 0) ? 'Повреждений нет' : (q.ok ? 'Компоненты: ' + compList(q.cost) + (q.price ? ' · ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err);
+    const tip = !(q.dmg > 0) ? 'Повреждений нет' : (q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err);
     return '<button data-act="repair" ' + (q.ok ? 'class="primary"' : 'disabled') + ' title="' + esc(tip) + '">Ремонт' + (q.dmg > 0 ? ' · ' + Math.round(100 * (1 - q.dmg / q.total)) + ' %' : '') + '</button>';
   }
   // ---------- ВЕРХНЯЯ ЛЕНТА ДЕЙСТВИЙ (решение пользователя 2026-12-09: кнопки наверх) ----------
@@ -494,7 +522,7 @@
   // ---------- действия ----------
   ExchangeUI.bind(() => ({ tbl, ship }));
   document.addEventListener('click', e => {
-    const b = e.target.closest('button[data-act],button[data-put],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job],button[data-task],button[data-ex]');
+    const b = e.target.closest('button[data-act],button[data-put],button[data-jet],button[data-take],button[data-tsell],button[data-tbuy],button[data-rtake],button[data-rput],button[data-job],button[data-task],button[data-ex]');
     if (!b || RO) return;   // чужой корабль (просмотр) — действий нет
     if (b.dataset.ex) { const m = ExchangeUI.click(b, tbl, ship); if (m) note(m); return save(); }
     if (b.dataset.task) { note(TasksUI.click(b, tbl, ship, surfOf())); return save(); }
@@ -527,6 +555,7 @@
       GainPop.trade(r, side, resName(key), was);
       return save();
     }
+    if (b.dataset.jet) { const key = b.dataset.jet, n = Ship.jettison(ship, key, amount('hold', key, (ship.cargo || {})[key] || 0)); note(n ? 'За борт: ' + resName(key) + ' ' + n + ' — контейнер рядом с кораблём' : 'Нечего выбросить'); return save(); }
     if (b.dataset.put) {
       const key = b.dataset.put, q = amount('hold', key, (ship.cargo || {})[key] || 0);
       if (q > 0 && col) { const r = Ship.unloadOne(ship, col, key, q); if (r.left > 0) note('Склад принял не всё: ' + n0(r.left) + ' осталось в трюме.'); }
@@ -544,9 +573,9 @@
       if (q > 0) { const got = Ship.load(tbl, ship, col, key, q); if (got < q) note('В трюм вошло ' + n0(got) + ' из ' + n0(q) + '.'); }
       return save();
     }
-    if (act === 'planet') { location.href = World.planetUrl(ship.star, ship.planet); return; }
-    if (act === 'takeoff') { location.href = World.systemUrl(ship.star) + '&takeoff=1'; return; }
-    if (act === 'routes') { location.href = World.planetUrl(ship.star, ship.planet) + '&sect=route'; return; }
+    if (act === 'planet') { go(World.planetUrl(ship.star, ship.planet)); return; }
+    if (act === 'takeoff') { go(World.systemUrl(ship.star) + '&takeoff=1'); return; }
+    if (act === 'routes') { go(World.planetUrl(ship.star, ship.planet) + '&sect=route'); return; }
     if (act === 'unloadall') { Ship.unload(ship, col); return save(); }
     if (act === 'refitcancel') { Ship.setDraft(ship, null); note('Черновик перестройки отменён.'); saveShip(); return render(); }
     if (act === 'refit') {                       // перестройка по смете (Colony.refitStart); деньги — общий кошелёк игрока
@@ -559,11 +588,11 @@
     }
     if (act === 'restart') {                     // живых кораблей нет — старт с нуля у случайной колонии NPC (World.restart)
       if (World.fleet().some(s => !s.dead)) return;
-      const r = World.restart(); location.href = World.systemUrl(r.star); return;
+      const r = World.restart(); go(World.systemUrl(r.star)); return;
     }
     if (act === 'takeship') {                    // с погибшего — на другой корабль флота
       const s = World.fleet().find(x => String(x.id) === b.dataset.id); if (!s) return;
-      World.setActive(s.id); World.save(); location.href = Notify.shipUrl(s); return;
+      World.setActive(s.id); World.save(); go(Notify.shipUrl(s)); return;
     }
     if (act === 'repairdeck') {
       const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W, b.dataset.deck);
@@ -578,6 +607,8 @@
     if (act === 'refuel') { Ship.refuel(ship, col); return save(); }
     if (act === 'recharge') { Ship.recharge(tbl, ship, col); return save(); }
     if (act === 'paxdown') { const r = Colony.landPax(col, ship); if (r.err) note(r.err); return save(); }
+    if (act === 'botdown') { const n = Ship.landBots(ship, col); note(n ? 'Высажено роботов: ' + n : 'Высаживать некого'); return save(); }
+    if (act === 'botup') { const n = Ship.boardBots(ship, col, Infinity); note(n ? 'На борт взято роботов: ' + n : 'Брать некого или нет места'); return save(); }
     if (act === 'paxup') {
       // ОБРАТНАЯ ПОСАДКА (План §0д, пункт 7). Берём только свободных жителей: занятые на стройке
       // остаются — иначе площадка встанет. Расселение плотное, раскладку не храним (ТЗ §5.6),
@@ -674,7 +705,9 @@
       for (const c of ['col-hold', 'col-store']) { const p = document.querySelector('.' + c); if (p) p.hidden = true; }
       $('sh-acts').innerHTML = '<div class="note">Чужой корабль — ' + esc(RO.owner) + '. Можно смотреть сборку и характеристики; трюм скрыт.</div>';
     } else { renderHold(); renderStore(); renderActs(); }
-    $('b-back').href = ship.planet != null ? World.planetUrl(ship.star, ship.planet) + (RO ? '&view=1' : '') : World.systemUrl(ship.star);
+    // назад: сел — на поверхность, на орбите или в открытом космосе — в систему (туда, откуда «Внутрь (Tab)»); чужой — к планете, где смотрели
+    if (EMBED) { $('b-back').textContent = '← Назад (' + (typeof Keys !== 'undefined' ? Keys.of('inside') : 'Tab') + ')'; $('b-back').onclick = e => { e.preventDefault(); close(); }; }
+    $('b-back').href = ship.planet != null && (ship.landed || RO) ? World.planetUrl(ship.star, ship.planet) + (RO ? '&view=1' : '') : World.systemUrl(ship.star);
   }
 
   (async () => {
@@ -704,7 +737,8 @@
     const sig = () => { const nc = !col && npcHere(); return nc ? JSON.stringify([(nc.jobs || []).map(j => [j.owner, j.done, j.n]), ((nc.held || {})[Colony.me()] || {}).goods]) : ''; };
     let was = sig();
     setInterval(() => {
-      if (!NET && typeof Npc !== 'undefined' && !(World.warm && World.warm())) { Core.tick(Date.now(), { tbl, surfaceOf, budget: 60, only: ['npc'] }); World.save(); }
+      // попап — мир крутит хозяин (system.html)
+      if (!NET && !EMBED && typeof Npc !== 'undefined' && !(World.warm && World.warm())) { Core.tick(Date.now(), { tbl, surfaceOf, budget: 60, only: ['npc'] }); World.save(); }
       const s = sig(); if (s !== was) { was = s; renderStore(); }
     }, 5000);
   })();

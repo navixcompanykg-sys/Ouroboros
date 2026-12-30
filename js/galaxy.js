@@ -424,6 +424,23 @@
       }
       ctx.restore();
     }
+    // СВОИ КОЛОНИИ — кольцо и плашка «★ жители» цвета игрока (PLAYER_COLOR, viewport.js), поверх меток NPC
+    if (typeof World.colonyList === 'function') {
+      ctx.save(); ctx.font = 'bold 10px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const byStar = new Map();
+      for (const e of World.colonyList()) { const c = e.col || World.colony(e.star, e.planet) || {}; byStar.set(e.star, (byStar.get(e.star) || 0) + (c.pop || 0) + (c.robots || 0)); }
+      for (const [star, pop] of byStar) {
+        if (!S[star]) continue;
+        const p = starPos(S[star]);
+        if (p.x < -40 || p.y < -40 || p.x > cam.W + 40 || p.y > cam.H + 40) continue;
+        ctx.strokeStyle = PLAYER_COLOR; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y, 10, 0, Math.PI * 2); ctx.stroke();
+        const txt = '★ ' + Math.round(pop), w = ctx.measureText(txt).width + 8;
+        ctx.fillStyle = PLAYER_COLOR; ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(p.x - w / 2, p.y - 27, w, 13, 6); else ctx.rect(p.x - w / 2, p.y - 27, w, 13);
+        ctx.fill(); ctx.fillStyle = '#0b1020'; ctx.fillText(txt, p.x, p.y - 20.5);
+      }
+      ctx.restore();
+    }
     // сетевая игра: станции всей галактики — сводка сервера (у страницы только видимые торговцы)
     const NETV = typeof Online !== 'undefined' && Online.views, STL = NETV ? (NETV.stations || []).map(x => ({ station: { star: x.star }, color: x.color })) : (typeof World.traderList === 'function' ? World.traderList() : []);
     for (const t of STL) {

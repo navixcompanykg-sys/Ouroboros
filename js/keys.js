@@ -17,9 +17,11 @@ const Keys = (() => {
     { id: 'mode', mode: 'all', name: 'Полёт / бой', def: 'KeyR' },
     { id: 'fire', mode: 'all', name: 'Камера за нос корабля', def: 'Space' },
     { id: 'dodge', mode: 'all', name: 'Манёвр уклонения по высоте (держать)', def: 'KeyF' },
+    // слово пользователя 2026-12-30: «в открытом космосе нужна кнопка перехода внутрь корабля, чтоб посмотреть трюм и палубы, и сделать её по кнопке Tab»
+    { id: 'inside', mode: 'all', name: 'Внутрь корабля: трюм и палубы', def: 'Tab' },
   ];
   const byId = id => ACTIONS.find(a => a.id === id);
-  const FREE = ['Escape', 'Tab', 'F5', 'F11', 'F12'];   // заняты меню и браузером
+  const FREE = ['Escape', 'F5', 'F11', 'F12'];   // заняты меню и браузером (Tab — игре: «внутрь корабля», переход фокуса гасит экран системы)
   const allowed = c => !!c && !FREE.includes(c) && !/^(Control|Shift|Alt|Meta|OS)/.test(c);
   const meet = (a, b) => a.mode === b.mode || a.mode === 'all' || b.mode === 'all';
   const clash = M => { for (const a of ACTIONS) for (const b of ACTIONS) if (a !== b && meet(a, b) && M[a.id] === M[b.id]) return [a, b]; return null; };

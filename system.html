@@ -50,7 +50,7 @@
 </div>
 <div id="bot-c">
 <div id="hint">Щелчок по планете, станции или кораблю — открыть окно · двойной щелчок по пустому месту — сразу лететь с последней скоростью · <span id="hint-keys"></span> · колесо — расстояние · Ctrl + перетаскивание — вращать камеру · перетаскивание — обзор · «Корабль» — камера по умолчанию</div>
-<div id="thr"><button id="b-brake" title="Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша S)">Тормоз (S)</button><button id="b-gas" title="Газ: пока зажато — двигатель тянет по носу корабля (клавиша W)">Газ (W)</button></div>
+<div id="thr"><button id="b-inside" title="Внутрь корабля: трюм и палубы (клавиша Tab)">Внутрь (Tab)</button><button id="b-brake" title="Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша S)">Тормоз (S)</button><button id="b-gas" title="Газ: пока зажато — двигатель тянет по носу корабля (клавиша W)">Газ (W)</button></div>
 </div>
 <div id="bot-r"><div id="cpanel" class="glass" hidden title="Боевая панель: палубы, щиты, орудия, боезапас, цель (щелчок — свернуть)"><canvas id="cp-cv"></canvas></div></div>
 </div>
@@ -110,6 +110,8 @@
     <button id="nb-tp" hidden>Телепорт</button>
   </div>
 </div>
+<!-- «Внутрь корабля» (Tab): меню корабля окном поверх всего экрана, карта под ним живёт (system.js goInside) -->
+<div id="inside" hidden><iframe id="inside-f" title="Внутри корабля"></iframe></div>
 
 <script src="js/serve-guard.js"></script>
 <script src="js/online.js"></script>
