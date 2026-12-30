@@ -18,6 +18,26 @@ const Streams = (() => {
       o.perimeter = per + Math.hypot(tab[0] - tab[2 * ORB_K - 2], tab[1] - tab[2 * ORB_K - 1]);
       return (o.tab = tab);
     }
+    // ДЛИНА ПОТОКА — ПО ПУТИ, А НЕ ПО ВРЕМЕНИ (слово пользователя 2026-12-30: выбрал «длина по пути и не за край» — у дальней точки вытянутой орбиты поток
+    // сжимался в комок: по Кеплеру та же доля оборота там в (1 + e) ÷ (1 − e) раз короче, при e = 0,8 — в 9 раз). Путевая аномалия u — место на орбите долей
+    // длины пути (0…2π на периметр); голова потока движется по Кеплеру (средняя аномалия Mh), лента от неё — по u: дуга lo…hi, частицы, плотность, течение.
+    function pathTable(o) {
+      if (o.cum) return o.cum; const tab = orbitTable(o), c = new Float64Array(ORB_K + 1);
+      for (let k = 1; k <= ORB_K; k++) { const a = k - 1, b = k % ORB_K; c[k] = c[k - 1] + Math.hypot(tab[2 * b] - tab[2 * a], tab[2 * b + 1] - tab[2 * a + 1]); }
+      return (o.cum = c);
+    }
+    const TAU = 2 * Math.PI;
+    function uOfM(o, M) {   // средняя аномалия → путевая
+      const c = pathTable(o); let f = (M / TAU) % 1; if (f < 0) f += 1; const x = f * ORB_K, k = Math.floor(x) % ORB_K, t = x - Math.floor(x);
+      return (c[k] + (c[k + 1] - c[k]) * t) / c[ORB_K] * TAU;
+    }
+    // путевая аномалия головы — одна на мгновение для всех запросов (ядро боя спрашивает плотность сотни раз за шаг)
+    const headU = (o, simT) => o._ut === simT ? o._uh : (o._ut = simT, o._uh = uOfM(o, o.m0 + o.dir * o.n * simT));
+    function mOfU(o, u) {   // путевая → средняя аномалия (двоичный поиск по длине пути)
+      const c = pathTable(o); let f = (u / TAU) % 1; if (f < 0) f += 1; const s = f * c[ORB_K];
+      let lo = 0, hi = ORB_K; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c[m] <= s) lo = m; else hi = m; }
+      const d = c[lo + 1] - c[lo]; return (lo + (d > 0 ? (s - c[lo]) / d : 0)) / ORB_K * TAU;
+    }
     // Точка и касательная орбиты при средней аномалии M.
     function orbitAt(tab, M) {
       let f = (M / (2 * Math.PI)) % 1; if (f < 0) f += 1;
@@ -58,13 +78,13 @@ const Streams = (() => {
     // Частицы метеорного потока: fn(x, y, прозрачность, частица) — один расчёт на оба вида.
     function each(o, simT, skip, fn) {
       const parts = o.parts || (o.parts = streamParts(o)), tab = o.tab;
-      const Mh = o.m0 + o.dir * o.n * simT, span = o.hi - o.lo;
+      const Uh = uOfM(o, o.m0 + o.dir * o.n * simT), span = o.hi - o.lo;   // голова — по Кеплеру, лента — по длине пути
       for (let i = 0; i < parts.length; i += skip) {
         const q = parts[i];
         // Сдвиг от головы течёт вдоль ленты и переносится в начало дуги.
         let dM = q.dM + q.rate * simT;
         dM = o.lo + (((dM - o.lo) % span) + span) % span;
-        const P = orbitAt(tab, Mh - o.dir * dM);                  // позади головы — против движения
+        const P = orbitAt(tab, mOfU(o, Uh - o.dir * dM));        // позади головы — против движения (по пути)
         const widen = 0.6 + 0.8 * Math.min(1, Math.abs(dM) / (span * 0.5)); // к хвосту ленты шире
         const edge = Math.min(1, (dM - o.lo) / (span * 0.08), (o.hi - dM) / (span * 0.05)); // концы дуги гаснут
         const tw = 0.55 + 0.45 * Math.sin(simT * 2 + q.ph);                                   // мерцание
@@ -102,14 +122,14 @@ const Streams = (() => {
       arcOf(o); const rr = rangeOf(o), r = Math.hypot(x, y);
       if (r < rr.lo - R || r > rr.hi + R) return null;
       const L = locate(o, x, y); if (!L || Math.abs(L.lat) > rr.W * 1.4 + R * 2) return null;
-      const span = o.hi - o.lo, Mh = o.m0 + o.dir * o.n * simT;
-      let dM = o.dir * (Mh - L.M); dM = o.lo + (((dM - o.lo) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      const span = o.hi - o.lo, Uh = headU(o, simT);
+      let dM = o.dir * (Uh - uOfM(o, L.M)); dM = o.lo + (((dM - o.lo) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
       if (dM > o.hi) return null;                                                     // вне дуги ленты
       const widen = 0.6 + 0.8 * Math.min(1, Math.abs(dM) / (span * 0.5)), S = o.strands > 1 ? o.strands : 1;
       const sd = (S > 1 ? 0.18 : 0.6) * o.width * widen / 3, se = Math.sqrt(sd * sd + (R / 2) * (R / 2));
       let pdf = 0; for (let k = 0; k < S; k++) { const c = S > 1 ? (k - (S - 1) / 2) * o.width * 0.7 * widen : 0, z = (L.lat - c) / se; pdf += Math.exp(-0.5 * z * z) / (se * SQ2PI); }
       pdf /= S;
-      const rho = o.count / span / Math.max(1e-9, L.dlM) * pdf;
+      const rho = o.count / span / (o.perimeter / TAU) * pdf;   // вдоль ленты частицы лежат ровно по длине пути
       return rho > 0 ? { rho, L } : null;
     }
     // РАМКИ ЛЕНТ НА МГНОВЕНИЕ (для частых запросов одного мгновения — ядро боя): field не ноль, только если ближайшая найденная точка орбиты P лежит
@@ -125,7 +145,8 @@ const Streams = (() => {
     }
     function boxes(streams, simT, R) {
       return (streams || []).map(o => { arcOf(o); const rr = rangeOf(o), d = turnMax(o); if (d > Math.PI / 3) return null;
-        const tab = o.tab, Mh = o.m0 + o.dir * o.n * simT, K = ORB_K / (2 * Math.PI), ka = (Mh - o.dir * o.lo) * K, kb = (Mh - o.dir * o.hi) * K;
+        const tab = o.tab, Uh = uOfM(o, o.m0 + o.dir * o.n * simT), K = ORB_K / (2 * Math.PI), u0 = Math.min(Uh - o.dir * o.lo, Uh - o.dir * o.hi), u1 = Math.max(Uh - o.dir * o.lo, Uh - o.dir * o.hi);
+        let ka = mOfU(o, u0) * K, kb = mOfU(o, u1) * K; if (u1 - u0 >= TAU - 1e-9) { ka = 0; kb = ORB_K; } else if (kb < ka) kb += ORB_K;   // путь вперёд по u — вперёд и по M
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (let k = Math.floor(Math.min(ka, kb)) - 1, e = Math.ceil(Math.max(ka, kb)) + 1; k <= e; k++) { const kk = ((k % ORB_K) + ORB_K) % ORB_K, x = tab[2 * kk], y = tab[2 * kk + 1];
           if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
@@ -145,7 +166,9 @@ const Streams = (() => {
     function flow(streams, simT, x0, y0, R, bx) {
       let n = 0, vx = 0, vy = 0, i = -1;
       for (const o of streams || []) { i++; if (bx && outBox(bx[i], x0, y0)) continue; const f = field(o, simT, x0, y0, R); if (!f) continue;
-        const v = f.L.dlM * o.dir * o.n * 1.75, w = f.rho * Math.PI * R * R; n += w; vx += f.L.tx * v * w; vy += f.L.ty * v * w; }
+        if (o._vt !== simT) { const Mh = o.m0 + o.dir * o.n * simT, hd = orbitAt(o.tab, Mh), hd2 = orbitAt(o.tab, Mh + 1e-3); o._vt = simT; o._dlh = Math.hypot(hd2.x - hd.x, hd2.y - hd.y) / 1e-3; }
+        const dlh = o._dlh;
+        const v = o.dir * o.n * (dlh + 0.75 * o.perimeter / TAU), w = f.rho * Math.PI * R * R; n += w; vx += f.L.tx * v * w; vy += f.L.ty * v * w; }
       return n > 0 ? { n, vx: vx / n, vy: vy / n } : { n: 0, vx: 0, vy: 0 };
     }
     // Прежний счёт по частицам (для проверки модели объекта: tools, отладка) — плотность в круге R

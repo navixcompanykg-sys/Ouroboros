@@ -440,6 +440,10 @@ function generateSmallBodies(gstar, star) {
       parent = free.splice(Math.floor(rng() * free.length), 1)[0];
       const c = comets[parent];
       o = { a: c.a, e: c.e, w: c.w, m0: c.m0, dir: c.dir, n: c.n };
+      // ПОТОК НЕ ЗА КРАЙ СИСТЕМЫ (слово пользователя 2026-12-30: «длина по пути и не за край»): комете можно уходить за край на SMALL_BODIES.over, её потоку — нет:
+      // перицентр тот же, апоцентр — не дальше края (средняя скорость — по новой орбите)
+      const q0 = c.a * (1 - c.e), Q0 = c.a * (1 + c.e);
+      if (Q0 > R) { const A = (q0 + R) / 2; Object.assign(o, { a: A, e: (R - q0) / (R + q0), n: Math.sqrt(mu / (A * A * A)) * SB.timeK }); }
     } else {
       // ДЛИННЫЕ ОРБИТЫ ПО ВСЕЙ СИСТЕМЕ (слова пользователя 2026-12-26: «потоки… сильно концентрированы у планет и звезды, при этом большая
       // часть системы пустая»; «задай потокам длинные орбиты»): перицентр — от 0,4 а. е. до STREAM_ORBIT.qMax радиуса, равномерно по площади
@@ -456,6 +460,10 @@ function generateSmallBodies(gstar, star) {
       strands: age < 0.5 ? 2 + Math.floor(rng() * 3) : 1,
       seed: Math.floor(rng() * 4294967296),
     });
+    // и лентой целиком внутри края: апоцентр — не дальше края минус размах ленты поперёк (нити и разброс, расширение к хвосту × 1,4 — как rangeOf в
+    // streams.js), перицентр тот же
+    { const S = streams[streams.length - 1], q0 = S.a * (1 - S.e), Qc = R - S.width * ((S.strands > 1 ? (S.strands - 1) / 2 * 0.7 + 0.18 : 0.6) * 1.4 + 0.5);
+      if (S.a * (1 + S.e) > Qc && Qc > q0) { const A = (q0 + Qc) / 2; Object.assign(S, { a: A, e: (Qc - q0) / (Qc + q0), n: Math.sqrt(mu / (A * A * A)) * SB.timeK }); } }
   }
   return { comets, streams };
 }
