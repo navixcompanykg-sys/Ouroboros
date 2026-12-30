@@ -139,33 +139,33 @@ const SHIP_PART_GROUPS = [
 const SHIP_PARTS = [
   { key: 'engine',       group: 'drive',   grade: 4,  name: 'Двигатель',
     comp: { struct: 9, equip: 5, compute: 2 },  tiers: ['химический', 'ионный', 'термоядерный'] },
-  { key: 'generator',    group: 'power',   grade: 8,  name: 'Генератор',
+  { key: 'generator',    group: 'power',   grade: 5,  name: 'Генератор',
     comp: { struct: 5, equip: 7, compute: 1, energy: 2 },
     tiers: ['1 энергоноситель/с', '3 в секунду', '8 в секунду'] },
-  { key: 'reactor_atomic', group: 'power',   grade: 3,  name: 'Атомный реактор',
+  { key: 'reactor_atomic', group: 'power',   grade: 4,  name: 'Атомный реактор',
     comp: { struct: 120, equip: 102, compute: 50, energy: 50 },
     tiers: ['мини: 50 энергии/с', '200 в секунду', '800 в секунду'] },
   { key: 'battery',      group: 'power',   grade: 4,  name: 'Аккумулятор',
     comp: { energy: 12, struct: 3, equip: 2 } },
-  { key: 'gun_kinetic',  group: 'guns',    grade: 6,  name: 'Кинетическое орудие',
+  { key: 'gun_kinetic',  group: 'guns',    grade: 7,  name: 'Кинетическое орудие',
     comp: { weapon: 10, struct: 6, equip: 3, compute: 1 },
     tiers: ['автопушка', 'рельсотрон', 'гаусс-пушка'] },
-  { key: 'gun_energy',   group: 'guns',    grade: 3,  name: 'Энергетическое орудие',
+  { key: 'gun_energy',   group: 'guns',    grade: 7,  name: 'Энергетическое орудие',
     comp: { weapon: 4, compute: 3, equip: 4, energy: 4, struct: 3 },
     tiers: ['лазер', 'плазмапушка', 'пучковое орудие'] },
-  { key: 'gun_missile',  group: 'guns',    grade: 6,  name: 'Ракеты',
+  { key: 'gun_missile',  group: 'guns',    grade: 7,  name: 'Ракеты',
     // 2 уровень пользователь обозначил «…» — название ДОПУЩЕНИЕ, механика по уровню задана (§5.4).
     comp: { weapon: 12, compute: 3, struct: 4, equip: 1 },
     tiers: ['ракеты', 'тяжёлые ракеты', 'торпеды'] },
   { key: 'ecm',          group: 'systems', grade: 1,  name: 'Модуль РЭБ',
     comp: { compute: 8, equip: 4, struct: 2 } },
-  { key: 'radar',        group: 'systems', grade: 1,  name: 'Радар',
+  { key: 'radar',        group: 'systems', grade: 2,  name: 'Радар',
     comp: { compute: 6, equip: 5, struct: 3 } },
-  { key: 'shield',       group: 'systems', grade: 8,  name: 'Щит',
+  { key: 'shield',       group: 'systems', grade: 6,  name: 'Щит',
     comp: { energy: 7, compute: 3, equip: 4, struct: 2 } },
-  { key: 'armor',        group: 'systems', grade: 10, name: 'Броня', durT: { 3: 100 },   // прочность 3 ур. — 100 (слово пользователя 2026-12-30: «броню 3 уровня подними до 100, остальное не меняется»; по шкале было 90)
+  { key: 'armor',        group: 'systems', grade: 12, name: 'Броня',
     comp: { struct: 20, weapon: 12, equip: 7, compute: 3 } },
-  { key: 'life_support', group: 'service', grade: 9,  name: 'Жизнеобеспечение',
+  { key: 'life_support', group: 'service', grade: 8,  name: 'Жизнеобеспечение',
     comp: { food: 7, equip: 5, struct: 5, compute: 1 } },
   { key: 'colonist',     group: 'service', grade: 5,  name: 'Колониальный модуль',
     comp: { food: 10, equip: 4, struct: 6, compute: 1 } },
@@ -173,9 +173,9 @@ const SHIP_PARTS = [
     comp: { struct: 7, equip: 7, compute: 1 } },
   { key: 'repair',       group: 'service', grade: 2,  name: 'Ремонтный модуль',
     comp: { equip: 8, struct: 3, compute: 2 } },
-  { key: 'cargo',        group: 'service', grade: 7,  name: 'Трюм',
+  { key: 'cargo',        group: 'service', grade: 3,  name: 'Трюм',
     comp: { struct: 20, equip: 1 } },
-  { key: 'hangar',       group: 'service', grade: 7,  name: 'Ангар',
+  { key: 'hangar',       group: 'service', grade: 9,  name: 'Ангар',
     comp: { struct: 14, equip: 4, compute: 1 } },
   { key: 'teleport',     group: 'service', grade: 2,  name: 'Телепорт',
     comp: { struct: 95, equip: 42, compute: 25, energy: 5 } },
@@ -666,11 +666,11 @@ const DUR_GRADES = 10;
 const DUR_RANGE = [[2, 10], [8, 40], [18, 90]];
 function partDur(grade, tier) {
   const [lo, hi] = DUR_RANGE[Math.max(1, Math.min(3, tier || 1)) - 1];
-  const g = Math.max(1, Math.min(DUR_GRADES, grade || 1));
+  // выше 10 степени — по той же прямой дальше (слово пользователя 2026-12-30: «броня — 12»; ручное число брони 3 ур. убрано)
+  const g = Math.max(1, grade || 1);
   return Math.round(lo + (g - 1) * (hi - lo) / (DUR_GRADES - 1));
 }
-// durT — своё число прочности модуля на уровне поверх шкалы степени (броня 3 ур.), прочие уровни и модули — по шкале
-const partDurability = (key, tier) => { const P = SHIP_PART[key] || {}, t = Math.max(1, Math.min(3, tier || 1)); return P.durT && P.durT[t] != null ? P.durT[t] : partDur(P.grade, tier); };
+const partDurability = (key, tier) => partDur((SHIP_PART[key] || {}).grade, tier);
 
 // ---------- СЛОТЫ И РАЗМЕР МОДУЛЯ (ТЗ §7.0, решение 2026-12-06) ----------
 // Слоты ФИКСИРОВАННЫЕ: цитадель 6, любая другая палуба 4 (раньше число модулей на палубу падало
