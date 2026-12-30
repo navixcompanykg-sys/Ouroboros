@@ -992,7 +992,7 @@
     const P = gunPrefs(), mode = {}; for (const g of me.guns) mode[g.id] = gunMode(g, P);
     const prio = prioList.map(simIdOf).filter(x => x != null); if (prio.length) me.target = prio[0];
     const A = me.manualAim && me.manualAim.until >= B.t ? me.manualAim : null;
-    F.ctlT += dt; if (F.ctlT >= (A ? 0.15 : 0.5)) { F.ctlT = 0; Online.send({ t: 'bctl', star: sys.gstar.id, mode, prio, aim: A ? { id: A.id, x: A.x, y: A.y, h: A.h } : null }); }
+    F.ctlT += dt; if (F.ctlT >= (A ? 0.15 : 0.5) || !!A !== !!F.aimSent) { F.ctlT = 0; F.aimSent = !!A; Online.send({ t: 'bctl', star: sys.gstar.id, mode, prio, aim: A ? { id: A.id, x: A.x, y: A.y, h: A.h } : null }); }   // нажали или отпустили кнопку — серверу сразу
     if (!F.fresh) return; F.fresh = false;
     const dmg = {}, shields = {}; for (const d of me.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of me.shields) shields[h.id] = h.charge;
     const lost = Ship.battleSync(a, { dmg, dead: me.decks.filter(d => d.dead).map(d => d.key), shields, ammo: me.ammo });
@@ -3901,7 +3901,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     if (fight && fight.me) { const me = fight.me;
       if (!hold) { me.manualAim = null; return; }
       const T = tapTarget(curX, curY), id = simIdOf(T), w = T && T.key !== 'pt' ? null : toWorld(curX, curY, shipH());
-      me.manualAim = id != null ? { id, until: fight.B.t + 0.25 } : { x: (w || T.at()).x, y: (w || T.at()).y, h: shipH(), until: fight.B.t + 0.25 };
+      me.manualAim = id != null ? { id, until: fight.B.t + 0.25, at: fight.B.t } : { x: (w || T.at()).x, y: (w || T.at()).y, h: shipH(), until: fight.B.t + 0.25, at: fight.B.t };   // at — когда прицел обновлён: кнопку держат (обойма кинетики, battle-sim.js)
       takeHit(); return; }
     if (!hold) return;
     const P = gunPrefs(), T = tapTarget(curX, curY); if (!T) return;

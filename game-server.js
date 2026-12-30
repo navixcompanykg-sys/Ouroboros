@@ -453,7 +453,7 @@ function batFire(p, m) { const q = batMine(p, m.star); if (!q || !m.fire) return
 function batCtl(p, m) { const q = batMine(p, m.star); if (!q) return; const { L, s } = q;
   if (m.mode && typeof m.mode === 'object') s.gunMode = m.mode;
   if (Array.isArray(m.prio)) { s.prio = m.prio.map(Number).filter(isFinite); if (s.prio.length) s.target = s.prio[0]; }
-  s.manualAim = m.aim ? Object.assign({}, m.aim, { until: L.B.t + 0.3 }) : null; }
+  s.manualAim = m.aim ? Object.assign({}, m.aim, { until: L.B.t + 0.3, at: L.B.t }) : null; }   // at — прицел обновлён (кнопку держат: обойма кинетики)
 // корабль игрока — из его движения на мгновение t (не дальше 1,5 с досчёта)
 function batPlace(s, k, t) { const d = Math.max(0, Math.min(1.5, t - k.ts)); Object.assign(s, { x: k.x + k.vx * d, y: k.y + k.vy * d, vx: k.vx, vy: k.vy, heading: k.hd, h: k.h, thrust: k.th }); }
 function batSync(p, s, star, dead) {

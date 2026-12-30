@@ -395,9 +395,15 @@ const BattleSim = (() => {
     if (g.key === 'gun_energy' && T.kind === 'missile' && gunDamage(g.key, g.tier) * falloff(GUN_RULES.gun_energy.dmg, Math.hypot(Tp.x - P.x, Tp.y - P.y, Tp.h - P.h) / g.range) < T.hp) { statW(s, g.key, 'aaWait', 0.05); return false; }
     if (g.key === 'gun_energy') { if ((g.q ?? 1) < 1) return false; g.q = 0; }
     if (g.key === 'gun_kinetic') {
-      if ((s.ammo['weapon' + g.tier] || 0) < GUN_AMMO[g.key]) return false;
-      s.ammo['weapon' + g.tier] -= GUN_AMMO[g.key]; stat(s, 'ammoUsed', GUN_AMMO[g.key]);
-      g.burst = { n: g.shots || A.shots, i: 0, next: B.t, gap: (g.shots || A.shots) > 1 ? A.time / ((g.shots || A.shots) - 1) : 0, T: T.id, Tm: T.kind === 'missile' ? T : null, Tg: T.ghost ? T : null };
+      // ОБОЙМА (слово пользователя 2026-12-30: «надо иметь возможность выпускать кинетический снаряд по одному одиночным нажатием и очередь зажатием кнопки
+      // огня (авторежим — всегда очередь); перезарядка после последнего заряда в обойме из 12 зарядов»): в обойме GUN_ANIM.shots снарядов; боезапас трюма
+      // (GUN_AMMO) — при заряжании обоймы; ручной огонь корабля игрока (hold) — снаряд за снарядом, пока прицел обновляется после каждого (кнопку держат),
+      // отпустили — очередь встала, остаток обоймы ждёт следующего нажатия; авто и ИИ — очередь на всю обойму; перезарядка gunReload — после последнего снаряда.
+      const full = g.shots || A.shots;
+      if (!(g.mag > 0)) { if ((s.ammo['weapon' + g.tier] || 0) < GUN_AMMO[g.key]) return false;
+        s.ammo['weapon' + g.tier] -= GUN_AMMO[g.key]; stat(s, 'ammoUsed', GUN_AMMO[g.key]); g.mag = full; }
+      g.burst = { n: g.mag, i: 0, next: B.t, gap: full > 1 ? A.time / (full - 1) : 0, T: T.id, Tm: T.kind === 'missile' ? T : null, Tg: T.ghost ? T : null,
+        hold: !!(s.ext && s.gunMode && s.gunMode[g.id] === 'manual'), lastT: -1e9 };
     } else if (g.key === 'gun_missile') {
       // НЕ ЗАЛПОМ (слова пользователя 2026-12-26: «1 ракета в секунду, потом 5 секунд перезарядка»; «это на одно орудие ракетное, т. е. не залпом
       // запуски»): пусковые корабля пускают по очереди — не чаще одной ракеты за GUN_ANIM.time (1 с) на корабль; каждая пусковая после своего пуска
@@ -418,7 +424,7 @@ const BattleSim = (() => {
       if (T.kind === 'missile') statW(s, g.key, 'aaFire');
       g.beam = { T: T.id, Tm: T.kind === 'missile' ? T : null, Tg: T.ghost ? T : null, until: B.t + A.time, next: B.t + (T.kind === 'missile' || T.ghost ? 0 : 1), n: A.hits };
     }
-    statW(s, g.key, 'shots'); g.ready = g.key === 'gun_energy' ? B.t : B.t + gunCycle(g.key); s.shotT = B.t;   // перезарядка — после выстрела (gunCycle); луч — по заряду (gunCharge)
+    statW(s, g.key, 'shots'); g.ready = g.key === 'gun_energy' || g.key === 'gun_kinetic' ? B.t : B.t + gunCycle(g.key); s.shotT = B.t;   // кинетика — по обойме (конец очереди)   // перезарядка — после выстрела (gunCycle); луч — по заряду (gunCharge)
     return true;
   }
   function launchShell(B, s, g) {
@@ -520,7 +526,10 @@ const BattleSim = (() => {
     const quiet = B.ai && s.mode === 'flee';                                    // отходящий молчит: свой выстрел — тоже запрет выхода (5 с)
     for (const g of s.guns) {
       if (g.dead) continue;
-      if (g.burst) { while (g.burst && g.burst.i < g.burst.n && B.t >= g.burst.next) { launchShell(B, s, g); if (!g.burst) break; g.burst.i++; g.burst.next += g.burst.gap; } if (g.burst && g.burst.i >= g.burst.n) g.burst = null; }
+      if (g.burst) { while (g.burst && g.burst.i < g.burst.n && B.t >= g.burst.next) {
+          const Bu = g.burst; if (Bu.hold && Bu.i > 0 && !(s.manualAim && s.manualAim.at > Bu.lastT)) { g.burst = null; g.ready = Bu.lastT + Bu.gap; break; }   // отпустили кнопку
+          launchShell(B, s, g); if (!g.burst) break; g.burst.i++; g.mag--; g.burst.lastT = B.t; g.burst.next += g.burst.gap; }
+        if (g.burst && (g.burst.i >= g.burst.n || !(g.mag > 0))) { const Bu = g.burst; g.burst = null; g.ready = g.mag > 0 ? Bu.lastT + Bu.gap : Bu.lastT + gunReload(g.key); } }   // обойма пуста — перезарядка
       if (g.beam) { if (B.t >= g.beam.next && g.beam.n > 0) { beamHit(B, s, g); if (g.beam) { g.beam.n--; g.beam.next += 1; } } if (g.beam && (B.t >= g.beam.until && !(g.beam.n > 0))) g.beam = null; }
       // РЕЖИМЫ ОРУДИЙ КОРАБЛЯ ИГРОКА (слова пользователя 2026-12-27: «каждое из орудий по умолчанию стоит в режиме автоматического огня, игрок лишь
       // управляет траекторией; нажатие по орудию переводит его в ручной режим, ещё нажатие вовсе отключает»; «орудия на ручном режиме стреляют, когда игрок
@@ -584,7 +593,41 @@ const BattleSim = (() => {
       } else if (p.kind === 'missile') missileStep(B, p, dt);
       else if (p.kind === 'pulse') pulseStep(B, p, dt);
     }
+    shellClash(B, dt);
     B.shots = B.shots.filter(p => !p.dead);
+  }
+  // СНАРЯДЫ ГАСЯТ ДРУГ ДРУГА (слова пользователя 2026-12-30: «делай по взрывателю 5, уровень ничего не решает, гаснут оба; принадлежность игроку тоже не
+  // решает; вспышка столкновения с разорвавшимся снарядом должна существовать какое-то время, и если за это время там будет ещё проходить снаряд, он
+  // погасится»; «вспышку делать как при автоподрыве между двумя зарядами»): два снаряда кинетики, чьи пути за шаг сошлись ближе SHELL_FUSE, рвутся оба —
+  // вспышка подрыва (flak) посередине; облако подрыва живёт SHELL_CLOUD_T с (столько же горит вспышка flak в BattleDraw), снаряд, прошедший ближе SHELL_FUSE
+  // к облаку, рвётся тоже и оставляет своё. Сходятся под углом больше SHELL_CLASH_ARC — встречно или на пересечении (ДОПУЩЕНИЕ: снаряды одной очереди и
+  // соседних орудий летят почти параллельно и рядом — иначе рвали бы друг друга у ствола).
+  const SHELL_CLOUD_T = 0.8, SHELL_CLASH_COS = Math.cos(Math.PI / 6);
+  function segSegPts(ax, ay, ah, bx, by, bh, cx, cy, ch, dx, dy, dh) {   // ближайшие точки отрезков AB и CD (3D)
+    const ux = bx - ax, uy = by - ay, uz = bh - ah, vx = dx - cx, vy = dy - cy, vz = dh - ch, wx = ax - cx, wy = ay - cy, wz = ah - ch;
+    const a = ux * ux + uy * uy + uz * uz, b = ux * vx + uy * vy + uz * vz, c = vx * vx + vy * vy + vz * vz, d = ux * wx + uy * wy + uz * wz, e = vx * wx + vy * wy + vz * wz, D = a * c - b * b;
+    let s = D > 1e-12 ? (b * e - c * d) / D : 0; s = Math.max(0, Math.min(1, s));
+    let t = c > 1e-12 ? (b * s + e) / c : 0; if (t < 0) { t = 0; s = a > 1e-12 ? Math.max(0, Math.min(1, -d / a)) : 0; } else if (t > 1) { t = 1; s = a > 1e-12 ? Math.max(0, Math.min(1, (b - d) / a)) : 0; }
+    const px = ax + ux * s, py = ay + uy * s, ph = ah + uz * s, qx = cx + vx * t, qy = cy + vy * t, qh = ch + vz * t;
+    return { d: Math.hypot(px - qx, py - qy, ph - qh), x: (px + qx) / 2, y: (py + qy) / 2, h: (ph + qh) / 2 };
+  }
+  function shellClash(B, dt) {
+    const L = B.shots.filter(p => p.kind === 'shell' && !p.dead); if (!L.length && !(B.clouds && B.clouds.length)) return;
+    const seg = L.map(p => ({ p, ax: p.x - p.vx * dt, ay: p.y - p.vy * dt, ah: p.h - p.vh * dt, v: Math.hypot(p.vx, p.vy, p.vh) || 1 }));
+    const C = B.clouds = (B.clouds || []).filter(c => B.t - c.t <= SHELL_CLOUD_T), F = SHELL_FUSE;
+    const pop = (q, x, y, h) => { q.p.dead = true; const sh = ship(B, q.p.by); if (sh) statW(sh, q.p.gun, 'clash'); C.push({ x, y, h, t: B.t }); };
+    for (let i = 0; i < seg.length; i++) { const A = seg[i]; if (A.p.dead) continue;
+      const x0 = Math.min(A.ax, A.p.x) - F, x1 = Math.max(A.ax, A.p.x) + F, y0 = Math.min(A.ay, A.p.y) - F, y1 = Math.max(A.ay, A.p.y) + F;
+      for (let j = i + 1; j < seg.length; j++) { const Q = seg[j]; if (Q.p.dead) continue;
+        if (Math.max(Q.ax, Q.p.x) < x0 || Math.min(Q.ax, Q.p.x) > x1 || Math.max(Q.ay, Q.p.y) < y0 || Math.min(Q.ay, Q.p.y) > y1) continue;
+        if ((A.p.vx * Q.p.vx + A.p.vy * Q.p.vy + A.p.vh * Q.p.vh) / (A.v * Q.v) > SHELL_CLASH_COS) continue;   // летят одним курсом
+        const r = segSegPts(A.ax, A.ay, A.ah, A.p.x, A.p.y, A.p.h, Q.ax, Q.ay, Q.ah, Q.p.x, Q.p.y, Q.p.h); if (r.d > F) continue;
+        fx(B, 'flak', r.x, r.y, r.h); pop(A, r.x, r.y, r.h); pop(Q, r.x, r.y, r.h); break; } }
+    // облако подрыва гасит снаряд, прошедший сквозь него за шаг
+    for (const A of seg) { if (A.p.dead) continue;
+      for (const c of C) { if (c.t === B.t && c.from === A.p) continue;
+        const r = segHit(A.ax, A.ay, A.ah, A.p.x, A.p.y, A.p.h, null, c.x, c.y, c.h, 0, 1); if (r.d > F) continue;
+        fx(B, 'flak', r.x, r.y, r.h); pop(A, r.x, r.y, r.h); break; } }
   }
   // Ракета: курс и разгон — missileSteer (data.js, одно правило с выстрелом в полёте), по высоте — к точке встречи. Взрыватель: прошла через корпус — прямое попадание (полный урон, щит не гасит); ближе MISSILE_FUSE и начала удаляться —
   // взрыв рядом, урон × (1 − расстояние ÷ радиус), его гасит щит. Дальность — по прямой от места пуска.
