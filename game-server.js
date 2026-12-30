@@ -673,7 +673,7 @@ async function api(req, res, url) {
 
 // ---------- запуск ----------
 console.log('догоняю мир до настоящего времени…');
-{ const end = now(); let t = Math.max(doc.at || end, end - 7 * 86400000), n = 0; const T0 = Date.now();   // не больше недели
+{ const end = now(); let t = Math.max(doc.at || end, end - 86400000), n = 0; const T0 = Date.now();   // не больше суток (слово пользователя 2026-12-30: «поставь границу сутки, неделя много»)
   while (t < end) { t = Math.min(end, t + ctx.COL.TICK_MS); withView(beatView(), null, () => Core.tick(t, { tbl, surfaceOf, budget: 0, only: ['npc'] })); n++; }
   console.log('догнано тактов: ' + n + ' за ' + ((Date.now() - T0) / 1000).toFixed(1) + ' с'); }
 setInterval(tick, TICK_MS);
