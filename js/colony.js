@@ -242,6 +242,8 @@ const COL_GROUP_NAME = { s: 'Твёрдые', c: 'Твёрдые со дна', e
 // ресурсы из-под моря и будет, как было, 4». Море — водный гекс и водородное море. Шахта берёт с гекса
 // всё своё сырьё сразу, по числу на гексе (§5.3).
 const SEA_HEX = h => !!h && (h.type === 'water' || h.type === 'hsea' || h.type === 'msea');
+// что строят на море (слово пользователя 2026-12-30): морские культиватор (mine_e) и шахта (mine_c), очистные и купол — остальное только на суше
+const SEA_BUILD = new Set(['mine_e', 'mine_c', 'eco', 'dome']);
 const SOLID_RAW = ['regolith', 'cryo', 'osmirid', 'rhodium'];
 const COL_MINES = {
   mine_e: { sea: true,  keys: ['water', 'hydrogen', 'biomass'] },   // жидкостная
@@ -1815,7 +1817,7 @@ const Colony = (() => {
     // встаёт за минуты, и следующее ставилось тут же. Мощность сменилась — прошлый выпуск пересчитан на новую.
     { const P = prs.reduce((a, b) => a + (COL.PROD_RATE[b.lvl] || COL.PROD_RATE[1]), 0); if (P > 0) { if (col.prodCap > 0 && col.prodCap !== P) col.prodLoad = Math.min(1, (col.prodLoad || 0) * col.prodCap / P); col.prodCap = P; } }
     const pr = prs[0];
-    if (pr && isPlayerCol(col) && col.mgmt) mgmtOrder(col, Math.max(...prs.map(b => b.lvl || 1)));
+    if (pr && isPlayerCol(col)) mgmtOrder(col, Math.max(...prs.map(b => b.lvl || 1)));
     if (pr) {
       const order = col.order || { kind: 'idle' };   // заказа нет — производство стоит, сырьё не ест
       if (order.kind !== 'comp') {                   // своего заказа нет — вся мощность свободна под заказы со стороны
@@ -2191,6 +2193,19 @@ const Colony = (() => {
     const capBound = fr.ops > 0 && fr.made >= fr.ops - 1e-9;   // сборки кончились раньше, чем запас вахты и пайков
     col.farmCap = (col.farmCap || 0) * (1 - 1 / COL.DAY_TICKS) + (capBound ? 1 / COL.DAY_TICKS : 0);
   }
+  // СОСТОЯНИЕ ФЕРМ ДЛЯ ЭКРАНА: фермы и уровни, итог прошлого такта (col.farmLast), почему стоит или делает меньше — простой здания (bldStatus: рабочие,
+  // энергия, содержание), запас пищи полон, или сырья по рецепту сборки нет (foodMix: сколько нужно на сборку и сколько на складе)
+  function farmStatus(col, surf) {
+    const F = live(col).filter(b => b.kind === 'farm'); if (!F.length) return null;
+    const ST = bldStatus(col, surf), idle = F.map(b => ST.get(b)).filter(s => s && !s.warn);
+    const last = col.farmLast && col.farmLast.t >= (col.t || 0) - 1 ? col.farmLast : null, R = foodMix(1).raw;
+    let why = null;
+    if (idle.length === F.length) why = idle[0].text;
+    else if (last && last.ops > 0 && last.made < last.ops) why = last.full ? 'запас пищи полон — ферма ждёт расхода' :
+      'не хватает сырья по рецепту: на сборку ' + Object.keys(R).map(k => (RAW_ALL.find(x => x.key === k) || { name: k }).name.toLowerCase() + ' ' + R[k] + ' (на складе ' + Math.floor(col.stock[k] || 0) + ')').join(', ') +
+      (R.water ? '; вода сперва идёт на питьё куполам' : '');
+    return { farms: F.length, lvl: F.map(b => b.lvl || 1), last, why, recipe: R, idle: idle.length };
+  }
   function farmFood(col, L, manned, domes) {
     const ops0 = L.reduce((a, b) => a + (b.kind === 'farm' && manned.has(b) && !b.off ? COL.FARM_OPS * b.lvl : 0), 0);
     col.comp = col.comp || {};
@@ -2198,7 +2213,7 @@ const Colony = (() => {
     const M = { get 1() { return col.comp.food1 || 0; }, set 1(v) { col.comp.food1 = v; },
                 get 2() { return col.comp.food2 || 0; }, set 2(v) { col.comp.food2 = v; },
                 get 3() { return col.comp.food3 || 0; }, set 3(v) { col.comp.food3 = v; } };
-    const S = col.stock;
+    const S = col.stock, farm0 = [M[1] || 0, M[2] || 0, M[3] || 0];   // пища до такта — итог фермы (col.farmLast)
     const keep = domes * COL.DOME_MEAL[1].water;                       // питьё на такт
     // Запас в «купол-тактах» ПЛЮС пища кораблю (SHIP_FOOD_KEEP): корабль берёт пищу только сверх
     // запаса куполов (Ship.recharge), и без этой добавки ферма останавливалась ровно на запасе
@@ -2235,7 +2250,9 @@ const Colony = (() => {
     // питья не осталось, купол вымер за 0,5 суток). Пока у куполов есть пища на сутки, ферма не трогает воду на
     // UPKEEP_RESERVE_DAYS + 1 суток питья; пищи меньше суток — бережём только питьё на такт, как раньше.
     const allT = () => (M[3] || 0) + (M[2] || 0) / COL.DOME_MEAL[2].food + (M[1] || 0) / COL.DOME_MEAL[1].food;   // вся пища, с запасом вахтам
-    const drinkKeep = () => allT() >= Math.max(1, domes) * COL.DAY_TICKS ? domes * COL.DOME_MEAL[1].water * COL.DAY_TICKS * (1 + keepDays(col, 'water')) : keep;   // срок — по риску
+    // пищи меньше суток — воды на питьё держим на столько тактов, на сколько есть пищи (не на один такт): иначе ферма переводила всю воду в пищу при запасе
+    // пищи на 12 тактов, и купол погибал от жажды через такт (колония игрока 2026-12-30: вода 31 → 1 за такт, «пищи 101», жители 1 → 0)
+    const drinkKeep = () => allT() >= Math.max(1, domes) * COL.DAY_TICKS ? domes * COL.DOME_MEAL[1].water * COL.DAY_TICKS * (1 + keepDays(col, 'water')) : keep * Math.max(1, Math.floor(allT() / Math.max(1, domes)));   // срок — по риску
     const water = () => avail('water') - drinkKeep(), waterF = () => availF('water') - drinkKeep();
     const drinkFull = drinkNeed(col, domes);
     const usePU = (k, v) => { if (PU && PU[k] != null) PU[k] = Math.max(0, PU[k] - v); };
@@ -2350,6 +2367,9 @@ const Colony = (() => {
     col.farmTight = (col.farmTight == null ? 1 : col.farmTight) * (1 - 1 / COL.DAY_TICKS) + (full ? 0 : 1 / COL.DAY_TICKS);   // без истории — «тесно»
     // ЗАКАЗЫ ФЕРМЕ (2026-12-25): оставшиеся за такт сборки — заказам со стороны (jobsRun), выход — по старшей ферме
     { const lv = L.filter(b => b.kind === 'farm' && manned.has(b) && !b.off).reduce((a, b) => Math.max(a, b.lvl || 1), 0); if (lv) jobsRun(col, 'farm', ops, lv); }
+    // ИТОГ ФЕРМЫ ЗА ТАКТ — экрану (слово пользователя 2026-12-30: «не вижу фермы, производит она или нет, какое число продукции, а если не производит — чего
+    // ей не хватает»): сборок могла и сделала, пищи вышло по уровням, запас полон
+    col.farmLast = { t: col.t, ops: ops0, made, out: [1, 2, 3].map(l => Math.max(0, (M[l] || 0) - farm0[l - 1])), full, raw: rawOps };
     return { ops: ops0, made, rawOps, sets, stock: stockT(), full, wasteOps };
   }
   // Такт куполов: ферма, кормление по очереди, голод, рост. Состояние для интерфейса — col.domes.
@@ -2377,8 +2397,47 @@ const Colony = (() => {
     if (hungry > 0) { col.pop = Math.max(0, col.pop - 1); note(col, 'Вахта без пищи: житель погиб, осталось ' + col.pop); }
     col.domes = null;
   }
+  // Прирост за такт от сытых куполов в плюсе (plus — Σ рост × жители): GROW_K × plus × (свободно ÷ мест)² — одна формула на такт (domeStep) и прикидку (popNext)
+  const growTerm = (col, plus, slots) => plus > 0 && slots > 0 ? COL.GROW_K * plus * Math.pow(Math.max(0, slots - (col.pop || 0)) / slots, 2) : 0;
+  // КОГДА НАСЕЛЕНИЕ ИЗМЕНИТСЯ НА ±1 (слово пользователя 2026-12-30: «показать, через сколько будет прирост с учётом текущих значений, +1 зелёным, −1 красным»):
+  // при нынешних запасах и условиях, по тем же правилам, что такт. Вахта (без купола) — не растёт; пищи меньше, чем едоков, — −1 в этот такт, иначе
+  // −1, когда кончится нынешний запас (своей фермы прикидка не ждёт). Купола: какому-то куполу не хватает полного набора — −1 в этот такт; иначе темп как у
+  // сытых куполов (domeG, growTerm) против накопленной дроби col.grow. Ответ { d: +1 | −1 | 0, ticks, at (мс) } или null — без перемен.
+  function popNext(col, surf, now) {
+    if (!col || col.station) return null;
+    const at = n => (Colony.tickAt(now) + n) * COL.TICK_MS;
+    if (isShift(col)) {
+      const pop = col.pop || 0; if (!(pop > 0)) return null;
+      const food = [1, 2, 3].reduce((a, l) => a + ((col.comp || {})['food' + l] || 0), 0) + (col.food || 0), n = Math.floor(food / pop) + 1;
+      return { d: -1, ticks: n, at: at(n), why: 'вахта не растёт; пища на складе на ' + (n - 1) + ' тактов' };
+    }
+    const load = domeLoad(col), slots = load.reduce((a, d) => a + d.cap, 0), lived = load.filter(d => d.n > 0);
+    if (!lived.length) return null;
+    // ПРИЧИНА — С ЧИСЛАМИ (жалоба пользователя 2026-12-30: «пишет, что житель умрёт, но почему — узнать невозможно»): сколько едят купола за такт (набор
+    // DOME_MEAL × уровень, пищей 1 ур. в пересчёте) и пьют, сколько есть (пища 1–3 ур. и паёк col.food — купол съедает его как 1 ур.), что дала ферма
+    const C = col.comp || {}, F1 = l => COL.DOME_MEAL[1].food / COL.DOME_MEAL[l].food;
+    const food = (C.food1 || 0) + (col.food || 0) + (C.food2 || 0) * F1(2) + (C.food3 || 0) * F1(3), water = (col.stock || {}).water || 0;
+    const eatF = lived.reduce((a, d) => a + d.lvl * COL.DOME_MEAL[1].food, 0), eatW = lived.reduce((a, d) => a + d.lvl * COL.DOME_MEAL[1].water, 0);
+    const FL = col.farmLast && col.farmLast.t >= (col.t || 0) - 1 ? col.farmLast.out : [0, 0, 0], made = FL[0] + FL[1] * F1(2) + FL[2] * F1(3);
+    const W = (summary(col, surf).rate || {}).water || 0;
+    const nums = 'купола едят за такт ' + Math.round(eatF) + ' пищи 1 ур. (или 2–3 ур. меньше) и пьют ' + eatW + ' воды; есть пищи ' + Math.floor(food) + ', воды ' + Math.floor(water) +
+      '; ферма дала ' + Math.round(made) + ', шахты воды — ' + Math.round(W) + ' за такт';
+    if (food < eatF - 1e-9 || water < eatW - 1e-9) return { d: -1, ticks: 1, at: at(1), why: 'не хватает ' + (food < eatF ? 'пищи' : 'воды') + ': ' + nums };
+    // запас кончится раньше, чем вырастет житель: такты до конца пищи и воды при нынешнем расходе и приходе
+    const left = Math.min(eatF > made ? Math.floor(food / (eatF - made)) : Infinity, eatW > W ? Math.floor(water / (eatW - W)) : Infinity);
+    const Q = birthEnv(col, surf).all; let plus = 0, r = 0;
+    for (const d of lived) { const g = domeG(Q, d.lvl); if (g < 0) r += g; else plus += g * d.n; }
+    r += growTerm(col, plus, slots);
+    const g0 = col.grow || 0, grow = r > 1e-9 ? Math.max(1, Math.ceil((1 - g0) / r)) : Infinity;
+    if (isFinite(left) && left + 1 < grow) return { d: -1, ticks: left + 1, at: at(left + 1), why: 'кончится ' + (eatF > made && Math.floor(food / (eatF - made)) === left ? 'пища' : 'вода') + ' через ' + left + ' тактов: ' + nums };
+    if (r > 1e-9) { if ((col.pop || 0) >= slots) return { d: 0, why: 'мест нет — нужен купол' }; const n = grow; return { d: 1, ticks: n, at: at(n), why: 'рост при нынешних условиях; ' + nums }; }
+    if (r < -1e-9) { const n = Math.max(1, Math.ceil((g0 + 1) / -r)); return { d: -1, ticks: n, at: at(n), why: 'плохие условия планеты' }; }
+    return null;
+  }
   function domeStep(col, surf, L, manned) {
     col.comp = col.comp || {};
+    // прежний паёк колонии (col.food, выгружен до 2026-12-30) — в пищу 1 ур.: купола его не ели (Ship.unload кладёт паёк пищей 1 ур.)
+    if ((col.food || 0) >= 1) { col.comp.food1 = (col.comp.food1 || 0) + col.food; col.food = 0; }
     const load = domeLoad(col), slots = load.reduce((a, d) => a + d.cap, 0);
     const lived = load.filter(d => d.n > 0);
     const farm = farmFood(col, L, manned, lived.reduce((a, d) => a + d.lvl, 0));
@@ -2414,7 +2473,7 @@ const Colony = (() => {
     // за такт, пустой купол заполнялся за два такта. GROW_K = 0,4 подобран так, что при половине пустых мест (купола наперёд)
     // темп прежний; почти полные купола (свободно 10–15 %) растут в 12–25 раз медленнее.
     // Купола разного уровня: каждый сытый добавляет свой рост × своих жителей (2026-12-28), минус одних и плюс других складываются.
-    if (plus > 0 && slots > 0) dPop += COL.GROW_K * plus * Math.pow(Math.max(0, slots - (col.pop || 0)) / slots, 2);
+    dPop += growTerm(col, plus, slots);
     // Дробная часть роста копится; рост — только пока есть свободные места (ДОПУЩЕНИЕ: полные
     // купола не растут, ТЗ §5.6 — вопрос пользователю открыт).
     col.grow = (col.grow || 0) + dPop;
@@ -4290,7 +4349,7 @@ const Colony = (() => {
   // Сырьё 8 видов и компоненты (батареи, пища, буры…) — цены в Colony.prices.
   function tradeQuote(col, surf) {
     if (!col) return null;
-    if (!col.npc) return mgmtQuote(col);   // колония игрока — по его автоуправлению (или ничего)
+    if (!col.npc) return mgmtQuote(col, surf);   // колония игрока — по его автоуправлению (или ничего)
     const P = prices(col, null, surf), out = [], room = roomLeft(col);
     // ЦЕНЫ СДЕЛКИ С ТОРГОВЦЕМ — СВОИ У КОЛОНИИ (слово пользователя 2026-12-13: «у колоний своя цена продажи и покупки»):
     // торговец ПРОДАЁТ колонии по её цене покупки (bid), ПОКУПАЕТ по её цене продажи (ask). Средняя между заявками — только
@@ -4382,14 +4441,42 @@ const Colony = (() => {
   // ТОЛЬКО СВОЯ КОЛОНИЯ (слово пользователя 2026-12-30: «все имеют права только на своё»): isPlayerCol — «колония какого-то игрока», а не «ваша»; через
   // неё чужой игрок ставил вашей колонии цену продажи 1 и выкупал склад
   const myCol = col => !!col && isPlayerCol(col) && colOwner(col) === ME();
+  const myColAny = col => !!col && isPlayerCol(col);   // колония какого-то игрока — рынок по его автоуправлению (поля по умолчанию торгуют сами)
+  // ПО УМОЛЧАНИЮ (слова пользователя 2026-12-30: «держать по умолчанию сразу содержание»; «цены по умолчанию — как их посчитал бы NPC, пока игрок не
+  // введёт своё»): поле, которого игрок не вводил, берёт значение mgmtDefaults — держать и минимум — бронь содержания (reserveRaw/reserveComp), цены —
+  // цены продажи и покупки колонии по правилам NPC (prices; продажа не ниже себестоимости с наценкой). Введённое игроком (и 0 — «не торговать») — его воля;
+  // пустое поле (v === '' или null) — снова по умолчанию; field 'reset' — вся строка товара (key '*' — вся таблица) по умолчанию.
   function setMgmt(col, key, field, v) {
-    if (!myCol(col) || !MGMT_F.includes(field)) return null;
-    const M = col.mgmt = col.mgmt || {}, m = M[key] = M[key] || { keep: 0, min: 0, sell: 0, buy: 0 };
-    m[field] = Math.max(0, +v || 0);
-    if (MGMT_F.every(f => !(m[f] > 0))) delete M[key];
+    if (!myCol(col)) return null;
+    const M = col.mgmt = col.mgmt || {};
+    if (field === 'reset') { if (key === '*') delete col.mgmt; else { delete M[key]; if (!Object.keys(M).length) delete col.mgmt; } return true; }
+    if (!MGMT_F.includes(field)) return null;
+    const m = M[key] = M[key] || {};
+    if (v === '' || v == null) delete m[field]; else m[field] = Math.max(0, +v || 0);
+    if (!Object.keys(m).length) delete M[key];
     if (!Object.keys(M).length) delete col.mgmt;
     return m;
   }
+  const MGMT_KEYS = () => RESOURCES.map(r => r.key).concat(...COMPONENTS.map(c => [1, 2, 3].map(t => c.key + t)));
+  function mgmtDefaults(col, surf) {
+    let P = {}; try { P = prices(col, null, surf) || {}; } catch (e) { P = {}; }
+    const out = {};
+    for (const k of MGMT_KEYS()) {
+      // пища — общим запасом (foodRes1, в штуках 1 ур.): бронь ложится на старшую первой (compFree), недостачу держит пища 1 ур.
+      const C = col.comp || {}, food = /^food[123]$/.test(k);
+      const res = food ? (k === 'food1' ? Math.max(0, foodRes1(col) - (C.food2 || 0) * FV1(2) - (C.food3 || 0) * FV1(3)) : (C[k] || 0) - compFree(col, k)) : 0;
+      const raw = isRawKey(k), keep = Math.ceil(food ? Math.max(res, k === 'food1' ? (C.food1 || 0) - compFree(col, k) : 0) : raw ? reserveRaw(col, k) : reserveComp(col, k)), p = P[k] || {};
+      const V = p.V || (raw ? RESOURCE_VALUE[k] || 0 : valueOfComp(k.slice(0, -1), +k.slice(-1)) || 0);
+      let sell = p.ask > 0 ? p.ask : V * (1 + TRADE.MARGIN);
+      if (!(raw && dumpSell(col, k))) sell = Math.max(sell, saleFloor(col, k) * (1 + TRADE.MARGIN));
+      const buy = p.bid > 0 ? p.bid : V;
+      out[k] = { keep, min: keep, sell: Math.round(sell * 100) / 100, buy: Math.round(buy * 100) / 100 };
+    }
+    return out;
+  }
+  // действующее значение поля: введённое игроком или по умолчанию
+  const mgmtEff = (col, k, D) => { const m = (col.mgmt || {})[k] || {}, d = D[k] || {}, o = {};
+    for (const f of MGMT_F) o[f] = m[f] != null ? +m[f] || 0 : d[f] || 0; return o; };
   const mgmtHave = (col, k) => isRawKey(k) ? (col.stock || {})[k] || 0 : (col.comp || {})[k] || 0;
   function colPurse(col) {
     if (isPlayerCol(col)) { const o = colOwner(col);
@@ -4417,11 +4504,11 @@ const Colony = (() => {
     note(col, 'Задание снято: ' + L[i].k + ', осталось ' + L[i].left); L.splice(i, 1); if (!L.length) delete col.ptasks;
     return true;
   }
-  function mgmtQuote(col) {
-    if (!isPlayerCol(col) || !(col.mgmt || col.ptasks)) return null;
-    const out = [], free = roomLeft(col), w = colPurse(col).get();
-    for (const k in col.mgmt || {}) {
-      const m = col.mgmt[k], have = mgmtHave(col, k), keep = +m.keep || 0, min = +m.min || 0, sell = +m.sell || 0, buy = +m.buy || 0;
+  function mgmtQuote(col, surf) {
+    if (!myColAny(col)) return null;
+    const out = [], free = roomLeft(col), w = colPurse(col).get(), D = mgmtDefaults(col, surf);
+    for (const k of MGMT_KEYS()) {
+      const m = mgmtEff(col, k, D), have = mgmtHave(col, k), keep = m.keep, min = m.min, sell = m.sell, buy = m.buy;
       const sellQty = sell > 0 ? Math.floor(Math.max(0, have - min)) : 0;
       const buyQty = buy > 0 ? Math.floor(Math.max(0, Math.min(keep - have, free / Math.max(1e-9, volOf(k)), w / buy))) : 0;
       if (!(sellQty >= 1) && !(buyQty >= 1)) continue;
@@ -4440,9 +4527,9 @@ const Colony = (() => {
     return out;
   }
   function mgmtOrder(col, maxTier) {
-    let best = null;
-    for (const k in col.mgmt) {
-      if (isRawKey(k)) continue; const keep = +col.mgmt[k].keep || 0; if (!(keep > 0)) continue;
+    let best = null; const D = mgmtDefaults(col);
+    for (const k of MGMT_KEYS()) {
+      if (isRawKey(k)) continue; const keep = mgmtEff(col, k, D).keep; if (!(keep > 0)) continue;
       const mat = k.slice(0, -1), tier = +k.slice(-1); if (!(tier >= 1 && tier <= maxTier) || !COMPONENTS.some(c => c.key === mat)) continue;
       const lack = (keep - mgmtHave(col, k)) / keep; if (lack > 0 && (!best || lack > best.lack)) best = { mat, tier, lack };
     }
@@ -4458,7 +4545,7 @@ const Colony = (() => {
     D[k] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n), t: o.t != null ? o.t : col.t || 0 }; }
   function trade(col, surf, ship, key, qty, side, room, purse) {
     purse = purse || playerPurse;
-    if (!col || !(col.npc || isPlayerCol(col) && (col.mgmt || col.ptasks))) return { err: 'торговать можно только с чужой колонией' };
+    if (!col || !(col.npc || myColAny(col))) return { err: 'торговать можно только с чужой колонией' };
     const cw = colPurse(col);   // деньги колонии: у NPC — её крипта, у колонии игрока — кошелёк игрока
     const q = (tradeQuote(col, surf) || []).find(x => x.key === key);
     const lim = q ? (side === 'sell' ? q.buyQty : q.sellQty) : 0;
@@ -7151,6 +7238,9 @@ const Colony = (() => {
       if (B.group && !mineKeys(key, hex).some(k => (hex.res[k] || 0) > 0)) return 'шахта станции не нацелена на гекс гиганта';
       return '';
     }
+    // НА МОРЕ — ТОЛЬКО МОРСКОЕ (слово пользователя 2026-12-30: «на гексах с морем можно строить только культиватор и шахту, специальные под морские клетки;
+    // разреши ещё очистные и купола на воде, остальное на море строить нельзя»)
+    if (!hex.deck && SEA_HEX(hex) && !SEA_BUILD.has(key)) return 'на море строят только морские культиватор и шахту, очистные и купол';
     if (hexCells(col, hex) + B.cells > cellsOf(hex))
       return 'на ' + (hex.deck ? 'палубе' : 'гексе') + ' нет места: занято ' + hexCells(col, hex) + ' из ' + cellsOf(hex) + ' секций, нужно ' + B.cells;
     // На гексе может стоять несколько зданий; нельзя только ДВЕ ШАХТЫ ОДНОГО ТИПА (решение
@@ -8656,9 +8746,9 @@ const Colony = (() => {
     note(col, 'Космодром начал сборку: ' + d.name);
     return null;
   }
-  return { setOrder, setAuto, yardStart, setMgmt, mgmtQuote, taskPost, taskCancel, isPlayerCol, colPurse, reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
+  return { setOrder, setAuto, yardStart, setMgmt, mgmtQuote, mgmtDefaults, taskPost, taskCancel, isPlayerCol, colPurse, reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
     me: ME, isHuman, shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind, jobEta, setBotWant, yardTake,
-    blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, bldStatus, dashboard, upkeepGap, demolish, landPax, live, has,
+    blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, bldStatus, popNext, farmStatus, dashboard, upkeepGap, demolish, landPax, live, has,
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeG, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
     spillSoon, capacity, used, roomLeft, store, setHoldUnit, setPrices, setMasses, massOf, massSum, volOf, volSum, energyPerUnit,
     compKey, compName, compCost, compTotal,
@@ -9195,7 +9285,9 @@ const Ship = (() => {
       got = Math.min(want, Colony.roomLeft(col));
       // СТАНЦИЯ — ПИЩА ОДНИМ ЗАПАСОМ (2026-12-18): паёк корабля = пища 1 ур., ложится туда же, куда пища фермы. Отдельный счёт
       // (col.food) не видели ни ферма, ни нехватка пищи, ни паёк кораблей: на 12 станциях лежало 93 тыс. при голодных экипажах
-      if (col.station) { col.comp = col.comp || {}; col.comp.food1 = (col.comp.food1 || 0) + got; } else col.food += got;
+      // И КОЛОНИЯ — ТАК ЖЕ (жалоба пользователя 2026-12-30: «еда есть на складе, а житель умрёт»): купола едят пищу 1–3 ур., паёк «Пища» (col.food) не видели —
+      // купол голодал при 94 пайках на складе. Паёк корабля = пища 1 ур. и у колонии.
+      col.comp = col.comp || {}; col.comp.food1 = (col.comp.food1 || 0) + got;
     } else if (/^meal\d$/.test(k)) {                 // пища куполов — в их запас
       got = Math.min(want, Colony.roomLeft(col));
       col.comp = col.comp || {};

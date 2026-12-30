@@ -2332,7 +2332,7 @@ const Npc = (() => {
   }
   // КОЛОНИИ ИГРОКОВ С АВТОУПРАВЛЕНИЕМ — РЫНОК ТОРГОВЦЕВ (слово пользователя 2026-12-30): цены и количества — col.mgmt (Colony.tradeQuote); товар
   // торговец на биржу у них не забирает и свой склад там не держит — это порядок колоний NPC
-  const playerMarkets = () => (World.playerColonies ? World.playerColonies() : World.colonyList ? World.colonyList() : []).filter(x => x.col && (x.col.mgmt || x.col.ptasks) && Colony.isPlayerCol(x.col))
+  const playerMarkets = () => (World.playerColonies ? World.playerColonies() : World.colonyList ? World.colonyList() : []).filter(x => x.col && Colony.isPlayerCol(x.col))
     .map(x => ({ star: x.star, planet: x.planet, col: x.col, main: false, player: true }));
   const npcAt = (star, planet) => (marketAt(star, planet) || {}).col || null;
   // ВСЕ РЫНКИ ДЛЯ РАЗВЕДКИ — КОЛОНИИ И ИХ СУБКОЛОНИИ (2026-12-15): разведка ходила только по World.npcList(), субколоний

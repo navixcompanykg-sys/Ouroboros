@@ -354,7 +354,8 @@
       .filter(e => e[1] > 0.5 && !RESOURCES.some(r => r.key === e[0]))
       .sort((a, b) => b[1] - a[1]);
     const rows = rawRows(k => cargo[k]).concat(extra);
-    let html = `<div class="sub">${n0(used)} / ${n0(st.capacity)} объёма · ${n0(Ship.cargoMass(ship))} т</div>` +
+    // ДЕНЬГИ — ПЕРВОЙ СТРОКОЙ ОБОИХ СКЛАДОВ (слово пользователя 2026-12-30: «в своём — своих, в колонии — колонии»): кошелёк игрока; чужой корабль — скрыто
+    let html = (RO ? '' : moneyRow('Ваши деньги', World.crypto)) + `<div class="sub">${n0(used)} / ${n0(st.capacity)} объёма · ${n0(Ship.cargoMass(ship))} т</div>` +
       bar(used / Math.max(1, st.capacity), Ship.cargoFree(tbl, ship, st) <= 0);
     const ncH = !col ? npcHere() : null;   // у колонии NPC «→ склад» кладёт на её склад внаём (renderRent)
     html += '<div class="list">' +
@@ -419,10 +420,14 @@
   // игрока на этой колонии, а не биржу; это меню перегрузки с корабля на планету и с планеты на корабль, а не альтернативный доступ
   // к бирже»): аренда склада (Colony.rentPut/rentTake: 1 % ценности в сутки, платится при выдаче) — «→ трюм» здесь, «→ склад» в
   // колонке трюма; ниже — заказ производству (готовое ложится сюда же). Биржа и задания — на экране планеты, раздел «Биржа».
+  const moneyRow = (t, v) => `<div class="money"><span>${t}</span><b>${n0(Math.floor(v || 0))} крипты</b></div>`;
+  // деньги колонии: у NPC и станции — её кошелёк, у своей колонии — ваш (общий кошелёк игрока), у колонии другого игрока — не показываем
+  const colMoney = c => Colony.isPlayerCol(c) && Colony.colOwner(c) !== Colony.me() ? '' :
+    moneyRow(Colony.isPlayerCol(c) ? 'Деньги колонии (ваш кошелёк)' : 'Деньги колонии', Colony.colPurse(c).get());
   function renderRent(nc) {
     const gs = World.galaxy().stars[nc.star], H = (nc.held || {})[Colony.me()], st = Ship.stats(tbl, ship), free = Ship.cargoFree(tbl, ship, st);
     const goods = H ? Object.keys(H.goods).filter(k => H.goods[k] >= 1).sort((a, b) => H.goods[b] - H.goods[a]) : [];
-    let html = `<div class="sub">Ваш склад у ${nc.station ? esc(nc.name || 'станции') : 'колонии ' + esc(gs ? gs.name : 'NPC')} · хранение ${Math.round(Colony.RENT.DAY * 100)} % ценности в сутки, платится при выдаче</div>`;
+    let html = colMoney(nc) + `<div class="sub">Ваш склад у ${nc.station ? esc(nc.name || 'станции') : 'колонии ' + esc(gs ? gs.name : 'NPC')} · хранение ${Math.round(Colony.RENT.DAY * 100)} % ценности в сутки, платится при выдаче</div>`;
     html += '<div class="list">' + (goods.length ? goods.map(k => moveRow('rent', k, H.goods[k], 'rtake', '→ трюм', free <= 0)).join('')
       : '<div class="note">Вашего добра здесь нет. Положить — кнопкой «→ склад» в колонке трюма.</div>') + '</div>';
     if (goods.length) html += `<div class="note">Долг за хранение: ${n0(Math.ceil(H.debt || 0))} крипты — спишется при выдаче.</div>`;
@@ -451,7 +456,7 @@
     const extra = goods.filter(g => !RESOURCES.some(r => r.key === g.key))
       .sort((a, b) => b.qty - a.qty).map(g => [g.key, g.qty]);
     const rows = rawRows(k => got[k]).concat(extra);
-    let html = `<div class="sub">${n0(sum.used)} / ${n0(sum.cap)} объёма</div>` + bar(sum.used / Math.max(1, sum.cap), sum.room <= 0);
+    let html = colMoney(col) + `<div class="sub">${n0(sum.used)} / ${n0(sum.cap)} объёма</div>` + bar(sum.used / Math.max(1, sum.cap), sum.room <= 0);
     html += '<div class="list">' +
       rows.map(e => moveRow('store', e[0], e[1], 'take', '→ трюм', free <= 0 || e[1] <= 0)).join('') + '</div>';
     if (free <= 0) html += '<div class="note bad">Трюм полон — брать некуда.</div>';
@@ -472,6 +477,16 @@
   // Ремонт выбранной палубы (слово пользователя 2026-12-26: «нет кнопки ремонта палубы при её выделении»): та же смета, только эта палуба.
   // откуда компоненты ремонта: из трюма, со склада колонии (Colony.repairQuote fromHold/fromCol)
   const repWhere = q => [Object.keys(q.fromHold || {}).length ? 'из трюма: ' + compList(q.fromHold) : '', Object.keys(q.fromCol || {}).length ? 'со склада колонии: ' + compList(q.fromCol) : ''].filter(Boolean).join(' · ') || compList(q.cost);
+  // окно списания ремонта, как при добыче (GainPop): из трюма, со склада колонии, крипта
+  function repairPop(r, W) {
+    if (typeof GainPop === 'undefined') return;
+    if (!r.ok) { GainPop.show('Ремонт не вышел: ' + r.err, [], true); return; }
+    const C = ship.cargo || {}, rows = [], nm = k => Colony.compName(k.slice(0, -1), +k.slice(-1));
+    for (const k in r.fromHold || {}) rows.push({ name: nm(k) + ' (трюм)', was: (C[k] || 0) + r.fromHold[k], d: -r.fromHold[k] });
+    for (const k in r.fromCol || (r.fromHold ? {} : r.cost)) rows.push({ name: nm(k) + ' (склад колонии)', was: null, d: -(r.fromCol || r.cost)[k] });
+    if (r.price) rows.push({ name: 'Крипта', was: W.get() + r.price, d: -r.price });
+    GainPop.show('Отремонтировано · прочность +' + n0(r.dmg), rows);
+  }
   function deckRepairBtn(key) {
     const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null, key);
     const tip = q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err;
@@ -595,12 +610,12 @@
       World.setActive(s.id); World.save(); go(Notify.shipUrl(s)); return;
     }
     if (act === 'repairdeck') {
-      const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W, b.dataset.deck);
+      const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W, b.dataset.deck); repairPop(r, W);
       note(r.ok ? 'Палуба отремонтирована' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
       saveShip(); return render();
     }
     if (act === 'repair') {
-      const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W);
+      const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W); repairPop(r, W);
       note(r.ok ? 'Корабль отремонтирован' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
       saveShip(); return render();
     }

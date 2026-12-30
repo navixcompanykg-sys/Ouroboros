@@ -702,9 +702,12 @@ body.map #gun-menu { align-self: flex-end; }
 }
 
 /* Склад → Автоуправление (planet-ui.js whAuto): товар, есть, держать, минимум, продажа, покупка */
-.mgmt { display: grid; grid-template-columns: minmax(52px, 1fr) minmax(34px, auto) repeat(4, minmax(36px, 52px)); gap: 3px 4px; align-items: center; font-size: 12px; }
+.mgmt { display: grid; grid-template-columns: minmax(52px, 1fr) minmax(34px, auto) repeat(4, minmax(36px, 52px)) 18px; gap: 3px 4px; align-items: center; font-size: 12px; }
 .mgmt b { font-weight: 600; opacity: .7; font-size: 10px; line-height: 1.1; overflow-wrap: anywhere; }
-.mgmt > span:nth-child(6n+1) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mgmt > span:nth-child(7n+1) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mgmt input.def { color: #7f8aa3; font-style: italic; }
+.mg-reset { background: none; border: 1px solid #2a3858; color: inherit; border-radius: 4px; padding: 0 4px; cursor: pointer; font-size: 11px; margin: 2px 0 4px; }
+.mgmt .mg-reset { margin: 0; padding: 0 2px; }
 .mgmt input { width: 100%; min-width: 0; box-sizing: border-box; padding: 2px 4px; font: inherit; background: #0c1426; color: inherit; border: 1px solid #2a3858; border-radius: 4px; }
 .task-form { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .task-form select, .task-form input { flex: 1 1 90px; min-width: 0; padding: 3px 5px; font: inherit; background: #0c1426; color: inherit; border: 1px solid #2a3858; border-radius: 4px; }
@@ -717,3 +720,32 @@ body.map #gun-menu { align-self: flex-end; }
 .at-row input, .at-stop input, .at-ship select { min-width: 0; max-width: 100%; padding: 2px 4px; font: inherit; background: #0c1426; color: inherit; border: 1px solid #2a3858; border-radius: 4px; }
 .at-row input { flex: 1 1 140px; } .at-stop input { width: 70px; }
 .at-pts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+
+/* ПОСМОТРЕТЬ КОРАБЛЬ (js/design-view.js) — попап поверх всего */
+#dview { position: fixed; inset: 0; z-index: 60; background: rgba(2, 5, 12, .55); display: flex; align-items: center; justify-content: center; padding: 12px; }
+#dview .dv-win { position: relative; width: min(760px, 100%); max-height: calc(100vh - 24px); overflow: auto; background: rgba(10, 16, 28, .97);
+  border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-sizing: border-box; }
+#dview h4 { margin: 0 32px 10px 0; }
+#dview .dv-x { position: absolute; right: 10px; top: 10px; width: 30px; height: 30px; padding: 0; }
+#dview .dv-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+@media (max-width: 620px) { #dview .dv-body { grid-template-columns: 1fr; } }
+#dview .nose { text-align: center; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+#dview .dv-cells { display: grid; gap: 4px; margin: 0 auto 8px; }
+#dview .cell { aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 13px; padding: 0; border-radius: 6px; }
+#dview .cell.void { visibility: hidden; }
+#dview .cell i { font-size: 10px; font-style: normal; opacity: .7; }
+#dview .cell.citadel { border-color: #c9a24a; }
+#dview .cell.sel { outline: 2px solid #6fa8ff; }
+#dview .ph { font-weight: 600; margin: 6px 0 4px; font-size: 13px; }
+#dview .dv-mod { font-size: 12px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
+#dview .dv-mod span { display: inline-block; width: 18px; opacity: .6; }
+#dview .kv { display: block; }
+#dview .kv .dv-list { display: block; font-size: 12px; line-height: 1.5; }
+#dview .kv > div { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 2px 0; }
+#dview .kv > div b { text-align: right; font-weight: 600; }
+#dview .kv .grp { display: block; margin-top: 8px; font-size: 11px; text-transform: uppercase; color: #7fb0ff; letter-spacing: .04em; }
+.trade-row button.dv-open { padding: 0 6px; font-size: 11px; margin-left: 4px; opacity: .85; }
+
+/* деньги первой строкой складов экрана корабля (js/ship-screen.js moneyRow) */
+.money { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0 6px; margin-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 14px; }
+.money b { color: #e8c86a; }
