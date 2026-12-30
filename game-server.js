@@ -68,7 +68,7 @@ function loadDoc() {
   return { v: 1, at: Date.now(), shared: Object.assign(sh, { names: {} }), players: { 1: { id: 1, name: null, token: null, slice, designs, seen: 0, credit: 0 } }, next: 2 };
 }
 function saveDoc() {
-  const tmp = FILE + '.tmp'; doc.at = Date.now();
+  const tmp = FILE + '.tmp'; doc.at = now();   // по часам мира (сдвиг — doc.shared.clock, см. «простой не больше суток»)
   fs.writeFileSync(tmp, JSON.stringify(doc)); fs.renameSync(tmp, FILE);
 }
 // в сети — открыто соединение или были сообщения последние 30 с
@@ -460,7 +460,7 @@ function batSync(p, s, star, dead) {
   withView(playerView(p), p, () => { const sh = (World.raw().fleet || []).find(x => x.id === s.sid); if (!sh) return;
     const dmg = {}, shields = {}; for (const d of s.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of s.shields) shields[h.id] = h.charge;
     Ship.battleSync(sh, { dmg, dead: s.decks.filter(d => d.dead).map(d => d.key), shields, ammo: s.ammo });
-    if (dead && !sh.dead) { Object.assign(sh, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою', sos: null }); const r = Ship.wreckOut(sh, star, s.x, s.y, s.heading, Date.now()); const L = battles.get(star); if (L) L.loot = (L.loot || []).concat([['p' + p.id, r.goods]]); } });
+    if (dead && !sh.dead) { Object.assign(sh, { dead: true, deadAt: now(), deadWhy: 'уничтожен в бою', sos: null }); const r = Ship.wreckOut(sh, star, s.x, s.y, s.heading, now()); const L = battles.get(star); if (L) L.loot = (L.loot || []).concat([['p' + p.id, r.goods]]); } });
   noteFix(p, ['s' + s.sid]);
 }
 function batAI(L, s, on) {
@@ -475,7 +475,7 @@ function batEnd(L, why) {
   withView(beatView(), null, () => { for (const [id, s] of L.npc) { const x = Npc.allShips('any').find(y => y.ship.id === id && y.ship.star === L.star && !String(y.owner).startsWith('player:')); if (!x) continue;
     const M = x.ship.deckDmg = x.ship.deckDmg || {}; for (const d of s.decks) if (d.dmg > 0) M[d.key] = d.dmg;
     x.ship.deckDead = s.decks.filter(d => d.dead).map(d => d.key);
-    if (s.dead && !x.ship.dead) { Object.assign(x.ship, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою с игроком' }); const r = Ship.wreckOut(x.ship, L.star, s.x, s.y, s.heading, Date.now()); L.loot = (L.loot || []).concat([[id, r.goods]]); } } });
+    if (s.dead && !x.ship.dead) { Object.assign(x.ship, { dead: true, deadAt: now(), deadWhy: 'уничтожен в бою с игроком' }); const r = Ship.wreckOut(x.ship, L.star, s.x, s.y, s.heading, now()); L.loot = (L.loot || []).concat([[id, r.goods]]); } } });
   batSend(L, { over: true, why, dead: [...L.npc].filter(([, s]) => s.dead).map(([id]) => id) });
   console.log('бой у звезды ' + L.star + ' окончен за ' + (L.B.t - L.t0).toFixed(1) + ' с: ' + why + '; гибель: ' + JSON.stringify(L.B.log.filter(e => e.ev === 'dead' || e.ev === 'fled').map(e => [e.ship, e.kind || e.why, Math.round(e.t - L.t0)])) + '; урон: ' + JSON.stringify(L.B.ships.filter(x => !x.craft).map(x => [x.key, Math.round(x.stats.dmgTaken || 0), Math.round((x.stats.dmgDecks || 0) + (x.stats.dmgShield || 0)), x.deadWhy || ''])) + '; груз в контейнер: ' + JSON.stringify(L.loot || []));
   battles.delete(L.star); batStat.ended++; broadcastSoon();
@@ -642,7 +642,7 @@ async function api(req, res, url) {
   const q = Object.fromEntries(url.searchParams), P = url.pathname;
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
-      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat, park: parkStat,
+      free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat, park: parkStat, npcLagMin: (L => L.length ? Math.round((now() - Math.min(...L) * ctx.COL.TICK_MS) / 60000) : 0)(Object.values(doc.shared.npc || {}).map(c => c.t).filter(Number.isFinite)),
       battles: [...battles.values()].map(L => ({ star: L.star, bid: L.bid, t: Math.round(L.B.t - L.t0), ships: L.B.ships.filter(s => !s.craft).length, players: L.pl.size, stepMs: +(L.ms / Math.max(1, L.steps)).toFixed(2) })), bat: batStat });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
@@ -672,10 +672,21 @@ async function api(req, res, url) {
 }
 
 // ---------- запуск ----------
+// ПРОСТОЙ НЕ БОЛЬШЕ СУТОК (слова пользователя 2026-12-30: «поставь границу сутки, неделя много»; «замучаюсь ждать прогона, если на неделю остановлюсь»):
+// колонии NPC и игроков догоняют пропущенное по своим часам (col.t — номер такта), сколько бы ни стоял сервер, — поэтому граница числа тактов не спасала.
+// Отстали больше чем на сутки — часы мира сдвигаются на лишнее (doc.shared.clock — тот же сдвиг, что у мира из прогона, world.js state.clock: «сейчас» мира
+// = настоящее − сдвиг; страницы получают его с общим миром): мир продолжается с отставанием ровно в сутки, лишнее время просто не прошло.
+const LAG_MAX = (+process.env.LAG_H > 0 ? +process.env.LAG_H : 24) * 3600000;   // LAG_H= — граница в часах (по умолчанию сутки)
+{ const ts = [...Object.values(doc.shared.npc || {}), ...Object.values(doc.players).flatMap(p => Object.values(p.slice.col || {}))].map(c => c && c.t).filter(t => typeof t === 'number' && isFinite(t));
+  const oldest = Math.min(doc.at || Infinity, ...ts.map(t => t * ctx.COL.TICK_MS)), lag = now() - oldest;
+  if (isFinite(lag) && lag > LAG_MAX) { doc.shared.clock = (doc.shared.clock || 0) + lag - LAG_MAX; const d = doc.shared.clock; GDate.now = () => Date.now() - d;
+    console.log('мир стоял ' + (lag / 3600000).toFixed(1) + ' ч — догоняю только последние сутки (часы мира сдвинуты на ' + ((lag - LAG_MAX) / 3600000).toFixed(1) + ' ч)'); } }
+// ЗАПУСК НЕ ЖДЁТ ДОГОНКИ: при запуске мир догоняется не дольше CATCHUP_S секунд расчёта (по умолчанию 30), остаток — обычными тактами (BEAT_BUDGET мс раз в
+// TICK_MS), пока игроки уже играют: сутки догонки — около 12 минут расчёта (замер 2026-12-30: 14 ч отставания — 422 с), их не нужно ждать у закрытой двери.
 console.log('догоняю мир до настоящего времени…');
-{ const end = now(); let t = Math.max(doc.at || end, end - 86400000), n = 0; const T0 = Date.now();   // не больше суток (слово пользователя 2026-12-30: «поставь границу сутки, неделя много»)
-  while (t < end) { t = Math.min(end, t + ctx.COL.TICK_MS); withView(beatView(), null, () => Core.tick(t, { tbl, surfaceOf, budget: 0, only: ['npc'] })); n++; }
-  console.log('догнано тактов: ' + n + ' за ' + ((Date.now() - T0) / 1000).toFixed(1) + ' с'); }
+{ const T0 = Date.now(), lim = (+process.env.CATCHUP_S > 0 ? +process.env.CATCHUP_S : 30) * 1000;
+  withView(beatView(), null, () => Core.tick(now(), { tbl, surfaceOf, budget: lim, only: ['npc'] }));
+  console.log('догонка при запуске: ' + ((Date.now() - T0) / 1000).toFixed(1) + ' с (остаток — в обычных тактах)'); }
 setInterval(tick, TICK_MS);
 setInterval(() => { try { saveDoc(); } catch (e) { console.error('запись мира', e); } }, SAVE_MS);
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { try { saveDoc(); console.log('мир записан'); } catch (_) {} process.exit(0); });
