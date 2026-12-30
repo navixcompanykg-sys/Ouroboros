@@ -92,7 +92,10 @@
     if (cam.follow) {
       if (!view3.was) { view3.dx = cam.x - ship.x; view3.dy = cam.y - ship.y; }
       const k = Math.exp(-5 * dt); view3.dx *= k; view3.dy *= k; cam.x = ship.x + view3.dx; cam.y = ship.y + view3.dy;
-      const go = view3.hold ? ship.heading : course3(), d = go == null ? 0 : Math.atan2(Math.sin(go - view3.base), Math.cos(go - view3.base));
+      // на орбите и стоянке камера не вращается и после ручного поворота (слово пользователя 2026-12-30: «убери кручение камеры, когда корабль крутится на орбите
+      // планеты, пока он не полетит куда-то»): нос там кружит с орбитой — камера за ним крутилась
+      const parked = ['orbit', 'landed', 'landing', 'takeoff'].includes(ship.state);
+      const go = parked ? null : view3.hold ? ship.heading : course3(), d = go == null ? 0 : Math.atan2(Math.sin(go - view3.base), Math.cos(go - view3.base));
       // В бою камера идёт за тягой мягче: W и D вместе или порознь меняют направление тяги сразу на 45…90°, и прежний доворот был рывком.
       const war = ship.state === 'manual', want = war ? Math.max(-CAM_WAR.turn, Math.min(CAM_WAR.turn, d * CAM_WAR.gain)) : 0;
       view3.wr = war ? (view3.wr || 0) + (want - (view3.wr || 0)) * (1 - Math.exp(-CAM_KEY.soft * dt)) : 0;
