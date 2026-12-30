@@ -40,6 +40,7 @@ const Flight = (() => {
   // f = {x, y, vx, vy, accel, maxSpeed, planet | target}. Пишет в f тягу (th, thx, thy) и
   // расход топлива fuelUsed (Δv = ∫тяга dt). Возвращает 'arrived', {jump: {x, y, h, R}} или undefined.
   const AP_TAU = 1.0, AP_ALIGN = 0.866;   // с: за сколько автопилот хочет выйти на нужную скорость (ДОПУЩЕНИЕ; меньше — резче и рыскает, больше — вялее)
+  const AP_REV_HYST = 0.2;   // тормоз без разворота: смена ориентации тяги — когда другая ближе к носу с запасом 0,2 по косинусу (ДОПУЩЕНИЕ)
   function step(W, f, t, dt) {
     let tx, ty, tvx = 0, tvy = 0, stop = 0;
     if (f.planet) {
@@ -90,9 +91,14 @@ const Flight = (() => {
     const rvx = f.vx - tvx, rvy = f.vy - tvy, rv0 = Math.hypot(rvx, rvy);
     // Упреждение разворота: пока корабль разворачивается кормой вперёд (~π/TURN_RATE), он не тормозит —
     // планируем торможение по пути, который останется ПОСЛЕ разворота, иначе догоняем график на полной тяге.
-    const lead = f.heading == null ? 0 : (1 - Math.cos(Math.atan2(Math.sin(f.heading - Math.atan2(-rvy, -rvx)), Math.cos(f.heading - Math.atan2(-rvy, -rvx))))) / 2 * (Math.PI / (f.turnW || TURN_RATE) + 2 * (f.turnSpin || 0));
+    // тормоз без разворота (ниже, f.rev): довернуть нужно лишь до ближайшей из двух ориентаций — кормой или носом против скорости
+    const dRev = f.heading == null ? 0 : Math.min(Math.abs(Math.atan2(Math.sin(f.heading - Math.atan2(-rvy, -rvx)), Math.cos(f.heading - Math.atan2(-rvy, -rvx)))), Math.abs(Math.atan2(Math.sin(f.heading - Math.atan2(rvy, rvx)), Math.cos(f.heading - Math.atan2(rvy, rvx)))));
+    const lead = f.heading == null ? 0 : (1 - Math.cos(dRev)) / 2 * (Math.PI / (f.turnW || TURN_RATE) + 2 * (f.turnSpin || 0));
     const remainAhead = Math.max(0, remain - rv0 * lead);
-    const vWant = Math.min(f.maxSpeed, f.cruise ?? Infinity, f.vSlow ?? Infinity, brakeSpeed(remainAhead, a0, AP_BRAKE), remain * 1.2 + 0.5);
+    // не быстрее, чем остаток пути пролетается за поворот носа на четверть оборота (торможение — без разворота, f.rev): иначе на коротком скачке (луна у своей
+    // планеты) корабль проскакивал цель, пока доворачивал нос (жалоба пользователя 2026-12-30: «научи лететь к луне … плавно садясь, а не летая вокруг да около»)
+    const tQuarter = Math.PI / 2 / (f.turnW || TURN_RATE) + 2 * (f.turnSpin || 0);
+    const vWant = Math.min(f.maxSpeed, f.cruise ?? Infinity, f.vSlow ?? Infinity, brakeSpeed(remainAhead, a0, AP_BRAKE), remain * 1.2 + 0.5, remain / tQuarter + 0.5);
     const aMax = accelAt(f.accel, rv0);
     // Нужная тяга: к желаемой скорости за AP_TAU секунды (а не за кадр), за вычетом гравитации. За кадр (0,05 с) любая мелкая боковая ошибка скорости
     // давала поправку полной тягой вбок — корабль на торможении бил то влево, то вправо, нос с инерцией перелетал, траектория шла зигзагом и камера
@@ -109,16 +115,28 @@ const Flight = (() => {
     if (f.apBurn) { if (need < f.accel * 0.05) f.apBurn = false; } else if (need > f.accel * 0.15) f.apBurn = true;
     // в паузе между прожигами нос держит своё положение (прежде — по скорости, то есть вперёд, а прожиг торможения — назад: нос метался туда-обратно
     // на развороте, слово пользователя 2026-12-28 «болтается влево-вправо»); нос по скорости — только пока ещё не было ни одного прожига
-    const wantHead = f.apBurn ? Math.atan2(wy, wx) : f.heading != null ? f.heading : velDir;
+    // ТОРМОЗ БЕЗ РАЗВОРОТА И У АВТОПИЛОТА (слово пользователя 2026-12-30: «корабль при торможении разворачивается задом, вроде же как разрешил передом тормозить,
+    // перенося пламя вперёд»; правило ручного тормоза 2026-12-29): тяга вдоль носа вперёд или назад (f.rev — пламя у носа) — та ориентация, к которой нос ближе
+    // (довернуть не больше ~90°); назад — только когда нужная тяга против скорости (торможение), разгон — носом вперёд. Запас AP_REV_HYST против дребезга.
+    // Прежний вариант (режим по углу тяги к скорости) на боковых поправках переключал режим и крутил нос на 180° — у луны корабль не гасил скорость
+    // (жалоба пользователя 2026-12-30 «корабль не может нормально сесть на луну»).
+    // Короткий скачок (луна у своей планеты, ближняя станция): до цели ближе, чем корабль пролетит полной тягой за разворот на 180°, — разворачиваться незачем,
+    // тяга той стороной, к которой нос ближе, и на разгоне (жалоба пользователя 2026-12-30: «научи лететь к луне с орбиты планеты с любой точки, плавно садясь,
+    // а не летая вокруг да около»).
+    const tFlip = Math.PI / (f.turnW || TURN_RATE) + 2 * (f.turnSpin || 0), shortHop = remain < aMax * tFlip * tFlip / 2;
+    if (f.heading != null && need > 1e-9) { const hn = (Math.cos(f.heading) * wx + Math.sin(f.heading) * wy) / need, brk = shortHop || rv0 > 1 && wx * rvx + wy * rvy < 0;
+      if (f.rev) { if (hn > AP_REV_HYST || !brk && hn > -AP_REV_HYST) f.rev = false; } else if (brk && hn < -AP_REV_HYST) f.rev = true; }
+    const sgn = f.rev ? -1 : 1;
+    const wantHead = f.apBurn ? Math.atan2(sgn * wy, sgn * wx) : f.heading != null ? f.heading : velDir;
     if (f.heading == null) f.heading = wantHead;
     turnStep(f, wantHead, dt, f.turnW ?? TURN_RATE, f.turnSpin ?? 0);   // поворот от разгона, инерция от массы (ships.js)
     const hx = Math.cos(f.heading), hy = Math.sin(f.heading);
     // Тяга — когда нос близок к нужному направлению (до 60°, плавно по cos²): «развернулся — потом жги»,
     // иначе тяга вбок раскручивает корабль вокруг цели.
-    const cosA = need > 1e-9 ? (wx * hx + wy * hy) / need : 0;
+    const cosA = need > 1e-9 ? sgn * (wx * hx + wy * hy) / need : 0;
     // тяга — только когда нос отклонён от нужного не больше ≈ 30° (AP_ALIGN): при 60° каждый прожиг толкал корабль вбок и раскачивал нос после разворота
     const th = cosA > AP_ALIGN ? Math.min(aMax, need) * cosA * cosA : 0;
-    const thx = hx * th, thy = hy * th;
+    const thx = sgn * hx * th, thy = sgn * hy * th;
     f.vx += (thx + g.x) * dt; f.vy += (thy + g.y) * dt;
     // Скорость света — предел (относительно цели).
     const rv = Math.hypot(f.vx - tvx, f.vy - tvy);

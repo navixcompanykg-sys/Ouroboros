@@ -572,7 +572,7 @@ function batSend(L, end) {
   const rows = B.ships.map(s => [s.id, rd(s.x), rd(s.y), rd(s.vx), rd(s.vy), r3(s.heading), rd(s.h || 0), r3(s.dodge || 0), (s.dead ? 1 : 0) | (s.fled ? 2 : 0) | (s.docked ? 4 : 0),
     s.decks.map(d => d.dead ? -1 : rd(d.dmg)), s.shields.map(h => h.dead ? -1 : rd(h.charge)), s.side]);
   const ext = B.ships.filter(s => s.ext).map(s => ({ id: s.id, ammo: s.ammo, why: s.fledWhy || null, hitT: s.hitT ?? null, shotT: s.shotT ?? null, target: s.target ?? null,
-    guns: s.guns.map(g => [g.id, r3(g.ready || 0), g.q == null ? 1 : r3(g.q), g.beam ? 1 : 0, r3(g.aim || 0), g.dead ? 1 : 0]) }));
+    guns: s.guns.map(g => [g.id, r3(g.ready || 0), g.q == null ? 1 : r3(g.q), g.beam ? 1 : 0, r3(g.aim || 0), g.dead ? 1 : 0, g.mag == null ? null : g.mag, g.burst ? 1 : 0]) }));   // обойма и идёт ли очередь — счётчик на панели орудий
   const shots = B.shots.filter(q => !q.dead).map(q => [q.kind, q.tier, rd(q.x), rd(q.y), rd(q.h || 0), rd(q.vx || 0), rd(q.vy || 0), rd(q.vh || 0), rd(q.x0 ?? q.x), rd(q.y0 ?? q.y)]);
   const fx = B.fx.filter(f => f.t >= L.fxT), debris = B.debris.map(d => [rd(d.x), rd(d.y), rd(d.h || 0)]); L.fxT = B.t;
   const base = { t: 'bat', star: L.star, bid: L.bid, bt: r3(B.t), rows, ext, shots, fx, debris };

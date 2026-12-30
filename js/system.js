@@ -30,7 +30,8 @@
   const VIEW3 = { pitch: 0.42, dist: 85, min: 0.06, max: 1.5 };   // наклон по умолчанию, рад; расстояние, мировые ед.; пределы наклона (ДОПУЩЕНИЯ)
   // off — поворот камеры игроком относительно кормы, base — курс (course3), за которым камера идёт плавно.
   const view3 = { off: 0, pitch: VIEW3.pitch, base: 0, dx: 0, dy: 0, was: false };
-  const zoom3 = () => cam.H / 2 / Math.tan(Math.PI * 25 / 180) / (VIEW3.dist * Math.max(1, 0.9 * cam.H / cam.W));
+  // холст при загрузке бывает нулевого размера (вкладка в фоне) — масштаб из него выходил NaN и не восстанавливался (экран системы пустой, сетка «не число»)
+  const zoom3 = () => Math.max(1, cam.H) / 2 / Math.tan(Math.PI * 25 / 180) / (VIEW3.dist * Math.max(1, 0.9 * Math.max(1, cam.H) / Math.max(1, cam.W)));
   function saveView3() { try { localStorage.setItem('ouro.v3.cam3', JSON.stringify({ pitch: view3.pitch, zoom: cam.zoom })); } catch (_) { /* приватный режим */ } }
   // Камера вращается с зажатым Ctrl (слово пользователя: «контрл, так как кнопки альт нет на макбуках») или правой кнопкой мыши:
   // на Mac Ctrl + щелчок и есть правая кнопка, а с Ctrl + W в ручном полёте браузер закрывает вкладку.
@@ -965,7 +966,7 @@
       r[10].forEach((v, i) => { const h = x.shields[i]; if (h) { h.dead = v < 0; h.charge = Math.max(0, v); } });
       if (r[11] != null) x.side = r[11]; }
     for (const e of m.ext || []) { const x = B.ships[e.id - 1]; if (!x) continue; Object.assign(x, { ammo: e.ammo || {}, hitT: e.hitT, shotT: e.shotT, target: e.target, fledWhy: e.why });
-      for (const g of e.guns) { const G = x.guns.find(y => y.id === g[0]); if (G) Object.assign(G, { ready: g[1], q: g[2], beam: g[3] ? {} : null, aim: g[4], dead: !!g[5] }); } }
+      for (const g of e.guns) { const G = x.guns.find(y => y.id === g[0]); if (G) Object.assign(G, { ready: g[1], q: g[2], beam: g[3] ? {} : null, aim: g[4], dead: !!g[5], mag: g[6], burst: g[7] ? {} : null }); } }
     B.shots = m.shots.map(q => ({ kind: q[0], tier: q[1], x: q[2], y: q[3], h: q[4], vx: q[5], vy: q[6], vh: q[7], x0: q[8], y0: q[9] }));
     B.fx = B.fx.filter(f => m.bt - f.t < 2).concat(m.fx || []); B.debris = (m.debris || []).map(d => ({ x: d[0], y: d[1], h: d[2] })); B.t = m.bt;
     F.byNpc = new Map(); for (const x of B.ships) if (x && x.key && x.key[0] === 'n') F.byNpc.set(+x.key.slice(1), x);
@@ -1327,6 +1328,11 @@
   // выключить автоогонь»). Состояние — готово / перезарядка / выкл; «А» — автоогонь включён.
   const GUN_SHORT = { gun_kinetic: 'Кинетика', gun_energy: 'Луч', gun_missile: 'Ракеты' };
   let gunMenu = null;   // id орудия, чьё меню открыто
+  function magOf(g) {
+    if (g.key !== 'gun_kinetic') return null; const full = GUN_ANIM.gun_kinetic.shots;
+    const c = fight && fight.me ? fight.me.guns.find(x => x.id === g.id) : null; if (!c) return { n: full, full };
+    return { n: c.mag > 0 ? c.mag : c.burst ? 0 : (c.ready || 0) > fight.B.t ? 0 : full, full };
+  }
   function renderGuns() {
     const box = $('g-guns'), on = ship.state === 'manual'; box.hidden = !on;
     if (!on) { gunMenu = null; $('gun-menu').hidden = true; return; }
@@ -1335,9 +1341,12 @@
     box.innerHTML = !G.length ? '<span class="gg-none">орудий нет</span>' : G.map(g => {
       const k = gunReadyK(g), m = gunMode(g, P), off = m === 'off', col = gunColor(g.tier).body;
       const st = off ? '' : k >= 1 ? 'готово' : 'перезарядка ' + (gunCycle(g.key) * (1 - k)).toFixed(1).replace('.', ',') + ' с';
+      // СЧЁТЧИК ОБОЙМЫ (слово пользователя 2026-12-30: «сделай счётчик обоймы на панели орудий»): кинетика — снарядов в обойме из GUN_ANIM.shots; в бою — из
+      // ядра (g.mag; пустая и перезаряжается — 0, готова к новой — полная), вне боя — полная
+      const mg = magOf(g), magTxt = mg ? ` <i class="gg-mag" title="Снарядов в обойме">обойма ${mg.n}/${mg.full}</i>` : '';
       // строка орудия: название (щелчок — меню орудия) и четыре кнопки режима (слово пользователя 2026-12-28: «напротив каждого орудия … кнопки режима»)
       return `<span class="gg m-${m}${off ? ' off' : ''}"><button data-gun="${g.id}" title="Режим: ${GUN_MODE_TIP[m]}. Щелчок — характеристики орудия; режим — кнопками справа (А авто, Р ручной, ПВО, выкл)" style="border-color:${col}">` +
-        `<em class="gm-${m}">${GUN_MODE_NAME[m]}</em> <b style="color:${col}">${GUN_SHORT[g.key] || g.key} ${g.tier}</b> <i>${st}</i></button>` +
+        `<em class="gm-${m}">${GUN_MODE_NAME[m]}</em> <b style="color:${col}">${GUN_SHORT[g.key] || g.key} ${g.tier}</b> <i>${st}</i>${magTxt}</button>` +
         GUN_MODES.map(x => `<button data-gmode="${x}" data-g="${g.id}" class="${x === m ? 'on' : ''}" title="${GUN_MODE_TIP[x]}">${GUN_MODE_NAME[x]}</button>`).join('') + '</span>';
     }).join('') + `<span class="gg-ammo" title="«Оружие» в трюме (все уровни)">боеприпас ${ammo}</span>`;
   }
@@ -1353,7 +1362,8 @@
       ['Попаданий за нажатие', A.hits],
       ['Дальность', f(g.range / AU) + ' а. е.'],
       ['Скорость', g.key === 'gun_missile' ? 'разгон до c' : f(gunSpeed(g.key, g.tier) / SHIP_LIGHT * 100, 0) + ' % c'],
-      ['Перезарядка', gunReload(g.key) + ' с после выстрела'],
+      ['Перезарядка', g.key === 'gun_kinetic' ? gunReload(g.key) + ' с после последнего снаряда обоймы (' + A.shots + ')' : gunReload(g.key) + ' с после выстрела'],
+      ...(g.key === 'gun_kinetic' ? [['Огонь', 'ручной: нажатие — один снаряд, удержание — очередь; авто — очередь']] : []),
       ['Сектор', side + (g.full ? '' : ', 180°')],
       ['Расход', [GUN_AMMO[g.key] ? GUN_AMMO[g.key] + ' «Оружие»' : '', GUN_CELL[g.key] ? GUN_CELL[g.key] + ' энергоблок ' + g.tier + ' ур.' : '', en * (A.time || 0) ? 'энергия ' + f(en * (A.time || 0), 0) : ''].filter(Boolean).join(' + ') || '—'],
     ];
@@ -1791,8 +1801,8 @@
         if (cam.follow && !v3) cam.zoomGoal = (Math.min(cam.W, cam.H) * 0.4) / ev.jump.R;
         return;
       }
-      s.thrust = s.th > s.accel * 0.05;
-      // Нос корабля — по направлению тяги (при торможении разворачивается).
+      s.thrust = s.th > s.accel * 0.05; s.thrustRev = s.thrust && !!s.rev;   // тормоз без разворота — пламя у носа (Flight.step, f.rev)
+      // Нос корабля — по направлению тяги; торможение — без разворота, тягой назад (f.rev).
       // Нос и развороты — внутри flightStep (тяга только вдоль носа).
       if (ev === 'arrived') {
         if (s.planet) enterOrbit(s.planet);

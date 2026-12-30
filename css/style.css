@@ -175,6 +175,7 @@ body.planet #layers, body.planet #layers[id] { position: static; max-width: none
 #g-guns .gg button[data-auto].on { background: rgba(255, 110, 95, 0.3); border-color: #ff6a5a; color: #ffd0c8; }
 #g-guns .gg.off button[data-gun] { opacity: 0.45; text-decoration: line-through; }
 #g-guns .gg-ammo, #g-guns .gg-none { color: var(--muted); }
+#g-guns .gg-mag { display: block; color: #ffd27a; font-style: normal; white-space: nowrap; font-size: 11px; line-height: 1.2; }   /* счётчик обоймы кинетики — второй строкой кнопки орудия */
 #g-guns .gg em { font-style: normal; font-weight: 700; color: #ff8a7a; }
 /* Меню орудия (правый щелчок по орудию): характеристики, вкл/выкл, автоогонь, приоритет целей */
 #gun-menu { position: fixed; top: calc(146px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 4;
