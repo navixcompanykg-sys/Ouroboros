@@ -120,11 +120,7 @@ const Flight = (() => {
     // (довернуть не больше ~90°); назад — только когда нужная тяга против скорости (торможение), разгон — носом вперёд. Запас AP_REV_HYST против дребезга.
     // Прежний вариант (режим по углу тяги к скорости) на боковых поправках переключал режим и крутил нос на 180° — у луны корабль не гасил скорость
     // (жалоба пользователя 2026-12-30 «корабль не может нормально сесть на луну»).
-    // Короткий скачок (луна у своей планеты, ближняя станция): до цели ближе, чем корабль пролетит полной тягой за разворот на 180°, — разворачиваться незачем,
-    // тяга той стороной, к которой нос ближе, и на разгоне (жалоба пользователя 2026-12-30: «научи лететь к луне с орбиты планеты с любой точки, плавно садясь,
-    // а не летая вокруг да около»).
-    const tFlip = Math.PI / (f.turnW || TURN_RATE) + 2 * (f.turnSpin || 0), shortHop = remain < aMax * tFlip * tFlip / 2;
-    if (f.heading != null && need > 1e-9) { const hn = (Math.cos(f.heading) * wx + Math.sin(f.heading) * wy) / need, brk = shortHop || rv0 > 1 && wx * rvx + wy * rvy < 0;
+    if (f.heading != null && need > 1e-9) { const hn = (Math.cos(f.heading) * wx + Math.sin(f.heading) * wy) / need, brk = rv0 > 1 && wx * rvx + wy * rvy < 0;   // назад — только торможение: разгон всегда носом вперёд (жалоба пользователя 2026-12-30 «корабль летает задом наперёд»)
       if (f.rev) { if (hn > AP_REV_HYST || !brk && hn > -AP_REV_HYST) f.rev = false; } else if (brk && hn < -AP_REV_HYST) f.rev = true; }
     const sgn = f.rev ? -1 : 1;
     const wantHead = f.apBurn ? Math.atan2(sgn * wy, sgn * wx) : f.heading != null ? f.heading : velDir;
