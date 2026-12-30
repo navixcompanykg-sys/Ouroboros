@@ -163,7 +163,7 @@ const SHIP_PARTS = [
     comp: { compute: 6, equip: 5, struct: 3 } },
   { key: 'shield',       group: 'systems', grade: 8,  name: 'Щит',
     comp: { energy: 7, compute: 3, equip: 4, struct: 2 } },
-  { key: 'armor',        group: 'systems', grade: 10, name: 'Броня',
+  { key: 'armor',        group: 'systems', grade: 10, name: 'Броня', durT: { 3: 100 },   // прочность 3 ур. — 100 (слово пользователя 2026-12-30: «броню 3 уровня подними до 100, остальное не меняется»; по шкале было 90)
     comp: { struct: 20, weapon: 12, equip: 7, compute: 3 } },
   { key: 'life_support', group: 'service', grade: 9,  name: 'Жизнеобеспечение',
     comp: { food: 7, equip: 5, struct: 5, compute: 1 } },
@@ -669,7 +669,8 @@ function partDur(grade, tier) {
   const g = Math.max(1, Math.min(DUR_GRADES, grade || 1));
   return Math.round(lo + (g - 1) * (hi - lo) / (DUR_GRADES - 1));
 }
-const partDurability = (key, tier) => partDur((SHIP_PART[key] || {}).grade, tier);
+// durT — своё число прочности модуля на уровне поверх шкалы степени (броня 3 ур.), прочие уровни и модули — по шкале
+const partDurability = (key, tier) => { const P = SHIP_PART[key] || {}, t = Math.max(1, Math.min(3, tier || 1)); return P.durT && P.durT[t] != null ? P.durT[t] : partDur(P.grade, tier); };
 
 // ---------- СЛОТЫ И РАЗМЕР МОДУЛЯ (ТЗ §7.0, решение 2026-12-06) ----------
 // Слоты ФИКСИРОВАННЫЕ: цитадель 6, любая другая палуба 4 (раньше число модулей на палубу падало
