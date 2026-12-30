@@ -298,7 +298,12 @@ const BattleSim = (() => {
     let pool = s.decks.filter(d => !d.dead && d.sector === eff && d.dur > 0);
     const hit = (d, cap = Infinity) => { const t = Math.min(d.dur - d.dmg, left, cap); d.dmg += t; left -= t; if (d.dmg >= d.dur - 1e-9 && !d.dead) { d.dead = true; B.pend.push({ s, d }); B.log.push({ t: B.t, ev: 'deck', ship: s.id, deck: d.key, by: by && by.id }); } };
     if (kind === 'wave' && pool.length) { const per = dmg / pool.length; for (const d of pool.slice()) hit(d, per); left = Math.max(0, left); pool = [] }   // волна — поровну на все палубы сектора
-    while (left > 1e-9 && pool.length) { const d = pick(pool); hit(d); pool = pool.filter(x => !x.dead); }
+    // ВНЕШНИЕ ПАЛУБЫ — ПЕРВЫМИ (слово пользователя 2026-12-30: «крайние палубы сектора поражаются в первую очередь, а внутренние уже потом, чтоб игрок мог
+    // прикрывать реактор на больших кораблях иными палубами, бронируя их»): удар принимает целая палуба сектора, самая вынесенная в сторону удара от центра
+    // сетки (x = столбец − 3 — к носу, y = ряд − 2 — к правому борту); равные в пределах полклетки — наугад; внутренние — только когда внешние разрушены.
+    const ua = Math.atan2(fy - s.y, fx - s.x) - s.heading, ux = Math.cos(ua), uy = Math.sin(ua), outw = d => (d.c - 3) * ux + (d.r - 2) * uy;
+    const outer = L => { const m = Math.max(...L.map(outw)); return L.filter(d => outw(d) >= m - 0.5); };
+    while (left > 1e-9 && pool.length) { const d = pick(outer(pool)); hit(d); pool = pool.filter(x => !x.dead); }
     if (left > 1e-9) { const c = s.decks.find(d => d.sector === CITADEL_SECTOR && !d.dead); if (c) hit(c); }
     const taken = dmg - Math.max(0, left);
     // УЧЁТ: урон по кораблям и урон по аппаратам — РАЗДЕЛЬНО (слово пользователя 2026-12-26: «урон по аппаратам не считай, нужен лишь урон по
