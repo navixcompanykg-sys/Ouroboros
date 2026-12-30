@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="icon.svg">
+<title>Уроборос · Старт</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="start">
+<main id="st-main">
+  <h1>Выбор старта</h1>
+  <div class="note">Знак зодиака — фракция, гражданином которой вы будете: старт у её колонии. Корабль — из списка или своя сборка на ту же сумму; остаток вернётся деньгами. Стартовый груз один для всех.</div>
+  <div id="zc"></div>
+  <div id="st-ship"></div>
+  <div class="st-go"><button id="st-start" class="primary">Начать</button></div>
+</main>
+<script src="js/serve-guard.js"></script>
+<script src="js/online.js"></script>
+<script src="js/core.js"></script>
+<script src="js/data.js"></script>
+<script src="js/gen.js"></script>
+<script src="js/galaxy-gen.js"></script>
+<script src="js/hexsphere.js"></script>
+<script src="js/surface.js"></script>
+<script src="js/viewport.js"></script>
+<script src="js/ships.js"></script>
+<script src="js/flight.js"></script>
+<script src="js/store.js"></script>
+<script src="js/components.js"></script>
+<script src="js/parts-preset.js"></script>
+<script src="js/combat.js"></script>
+<script src="js/world.js"></script>
+<script src="js/colony.js"></script>
+<script src="js/routes.js"></script>
+<script src="js/notify.js"></script>
+<script src="js/npc.js"></script>
+<script src="js/streams.js"></script>
+<script src="js/scene3d.js"></script>
+<script src="js/battle-sim.js"></script>
+<script src="js/autotask.js"></script>
+<script src="js/heartbeat.js"></script>
+<script src="js/design-view.js"></script>
+<script src="js/start.js"></script>
+<script src="js/saves.js"></script>
+<script>Saves.autosave();   // автосохранение раз в 10 минут поверх data/save-auto.json (js/saves.js)</script>
+</body>
+</html>

@@ -140,6 +140,7 @@ const PlanetUI = (() => {
         : view === 'route' ? routeView(ship, here)
         : view === 'task' ? '<div class="sect"><div class="rg-h">Задания' + (taskMsg ? ' · ' + taskMsg : '') + '</div>' + TasksUI.html(ship, ctxRef.gstar.id, ctxRef.planet.index) + '</div>'
         : view === 'yard' ? yardView()
+        : view === 'dip' ? (typeof DipUI !== 'undefined' ? DipUI.html((F0 => F0 && typeof Dip !== 'undefined' ? Dip.signOfCol(F0.col) : null)(!col ? foreign() : null)) : '')   // колония фракции — только её дипломатия
         : fleetView(ship)) + logBlock());
     }
     // Окно гекса.
@@ -153,7 +154,7 @@ const PlanetUI = (() => {
   // справа внизу — склад. Числа берутся у Colony (dashboard/upkeepGap) и Ship — своих расчётов тут нет.
   let taskMsg = '';
   const SECTIONS = [['build', 'Строительство'], ['prod', 'Производство'], ['route', 'Рейсы'], ['task', 'Задания'],
-    ['yard', 'Верфь'], ['ship', 'Управление'], ['wh', 'Биржа']];
+    ['yard', 'Верфь'], ['ship', 'Управление'], ['wh', 'Биржа'], ['dip', 'Дипломатия']];   // дипломатия — js/diplomacy-ui.js (слово пользователя 2026-12-31)
 
   // Строка «название — значение» внутри одной сетки .kv (у planet-ui есть свой kv, он оборачивает
   // каждую пару в свой блок — здесь это дало бы вложенные сетки).
@@ -335,9 +336,10 @@ const PlanetUI = (() => {
     const m = x => n0(Math.round(x)) + ' крипты';
     return '<div class="ph">Колония' + (F ? ' — <span style="color:' + F.color + '">' + F.who + '</span>' : '') + '</div>' +
       '<div class="kv">' +
-      row('Фракция', F ? 'чужая' : d.npc ? 'чужая' : 'ваша') +
+      // ФРАКЦИЯ — ЗНАК ЗОДИАКА (Npc.signFor; своя — знак, выбранный на старте); символ — слева от числа жителей
+      row('Фракция', (Z => (Z ? Z.sym + ' ' + Z.name + ' · ' : '') + (F || d.npc ? (Z && Z.i === World.faction() ? 'ваша фракция' : 'чужая') : 'ваша'))(typeof Npc !== 'undefined' && Npc.signFor ? Npc.signFor(col0) : null)) +
       (F ? row('Казна', m(col0.crypto || 0)) : '') +
-      row('Население', n0(d.pop) + popNextText(col0)) +
+      row('Население', (Z => Z ? '<span class="zsym">' + Z.sym + '</span> ' : '')(typeof Npc !== 'undefined' && Npc.signFor ? Npc.signFor(col0) : null) + n0(d.pop) + popNextText(col0)) +
       row('Производство', m(d.prod) + ' / такт') +
       row('Содержание', m(d.upkeep) + ' / такт') +
       row('Прибыльность', '<b style="color:' + (d.profit >= 0 ? '#3fb950' : '#f85149') + '">' +
@@ -581,6 +583,18 @@ const PlanetUI = (() => {
           (b.dome ? '<div class="blf">Заселено ' + b.dome.n + ' из ' + b.dome.cap + '</div>' : '') + '</div>').join('') + '</div></div>';
     }
 
+    // 2в. ЗЕМЛЯ ФРАКЦИИ (Dip.landPrice/landBuy; слово пользователя 2026-12-31): на планете фракции — право стройки на этот гекс на сутки, потом налог с добычи
+    if (typeof Dip !== 'undefined' && !h.deck && !ctxRef.planet.sector && Colony.foreign(Colony.me(), ctxRef.gstar.id, ctxRef.planet.index)) {
+      const sid = ctxRef.gstar.id, pid = ctxRef.planet.index, x = Dip.landAt(sid, pid, h.q, h.r), P = Dip.landPrice(sid, pid, ctxRef.surf);
+      const mineHere = col && Colony.live(col).some(b => b.tax && b.q === h.q && b.r === h.r);
+      out += '<div class=sect><div class=rg-h>Земля фракции</div>' + (mineHere ? '<div class=note>Гекс ваш по праву: стройте здесь; налог с добычи — ' + Math.round(Dip.taxRate(Colony.live(col).find(b => b.tax && b.q === h.q && b.r === h.r).tax) * 100) + ' % на склад хозяина планеты.</div>'
+        : x ? '<div class=note>Право на этот гекс — до ' + new Date(x.until).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) + ': заложите стройку из списка ниже. После — налог с добычи ' + Math.round((P.tax || 0.2) * 100) + ' % хозяину планеты.</div>'
+        : Colony.hexBuilt(sid, pid, h) ? '<div class=note>Гекс застроен — земли под стройку нет.</div>'
+        : P.err ? '<div class=note>' + esc(P.err) + '</div>'
+        : '<div class=note>Право стройки на этот гекс на сутки — суточная прибыль среднего гекса планеты; потом налог ' + Math.round(P.tax * 100) + ' % с добычи на склад хозяина планеты. Не использовали за сутки — право пропадает.</div>' +
+          '<div class="actions"><button class="primary" data-land="' + h.q + ',' + h.r + '" ' + ((World.crypto || 0) >= P.price ? '' : 'disabled') + '>Купить право · ' + n0(P.price) + '</button></div>') + '</div>';
+    }
+
     // 3. СТРОЙКИ НА ЭТОМ ГЕКСЕ — кружок прогресса прямо здесь, щелчок по нему отменяет
     // (решение пользователя 2026-12-10: «пойдёт кружок прогресса сразу в этом же окне, и щёлкнув по
     // нему можно отменить, если случайно нажал»).
@@ -613,10 +627,17 @@ const PlanetUI = (() => {
         const rows = list2.map(B => {
           const err = Colony.canBuild(BC, B.key, h, lowOrbit, here ? ship : null, ctxRef.surf);
           const n = Colony.live(BC).filter(b => b.kind === B.key).length;
-          const tip = esc(B.name + ' — ' + costText(B, here ? ship : null) + (B.desc ? '. ' + B.desc : ''));
+          // ЧТО ДОБЫВАЕТ (слово пользователя 2026-12-31: «при наведении на шахту и культиватор покажи, что они добывают — по описанию не понятно отличие»):
+          // своё сырьё и где стоит (COL_MINES), и сколько взяла бы на этом гексе за такт на 1 уровне (Colony.mineOutput — тот же расчёт, что такт)
+          const MI = COL_MINES[B.key], mo = MI && !h.deck ? Colony.mineOutput(h, B.key, 1) : null;
+          // «сюда напиши отличие» — строкой в самой кнопке: что берёт и где стоит; на гексе за такт — тоже строкой и в подсказке
+          const mineWhat = MI ? 'добывает: ' + MI.keys.map(k => resName(k).toLowerCase()).join(', ') + (MI.deck ? ' — с гекса газового гиганта' : MI.sea ? ' — на море' : ' — на суше') : '';
+          const mineHere = mo ? 'здесь за такт: ' + (Object.keys(mo).filter(k => mo[k] > 0).map(k => resName(k).toLowerCase() + ' ' + n2(mo[k])).join(', ') || 'ничего') : '';
+          const tip = esc(B.name + ' — ' + costText(B, here ? ship : null) + (B.desc ? '. ' + B.desc : '') + (MI ? '\n' + mineWhat + (mineHere ? '\n' + mineHere : '') : ''));
           const best = adv && adv.kind === B.key && !err;
           return '<button class="bl' + (best ? ' adv' : '') + '" data-build="' + B.key + '" ' +
             (err ? 'disabled' : '') + ' title="' + tip + '"><span>' + B.name + (n ? ' · ' + n : '') +
+            (MI ? '<i class="mine-what">' + esc(mineWhat) + (mineHere && !err ? ' · ' + esc(mineHere) : '') + '</i>' : '') +
             '<i>' + (err || costText(B, here ? ship : null)) + '</i></span><span>' +
             (best ? 'советуем' : err ? '' : 'строить') + '</span></button>';
         }).join('');
@@ -721,7 +742,7 @@ const PlanetUI = (() => {
   let tradeMsg = '', tradeQ = {};   // введённое игроком количество — раздел перерисовывается каждую секунду
   document.addEventListener('input', e => { const q = e.target.dataset && e.target.dataset.q; if (q && q.startsWith('trade:')) tradeQ[q.slice(6)] = e.target.value; });
   function tradeView(F, ship, st, here) {
-    const free = Ship.cargoFree(tbl, ship, st), Q = Colony.tradeQuote(F.col, ctxRef.surf) || [], wallet = World.crypto || 0;
+    const free = Ship.cargoFree(tbl, ship, st), Q = (Colony.tradeQuoteFor ? Colony.tradeQuoteFor(F.col, ctxRef.surf, Colony.me()) : Colony.tradeQuote(F.col, ctxRef.surf)) || [], wallet = World.crypto || 0;   // цены — по отношению фракции (Dip)
     let h = '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span></h4>' +
       '<div class="sub">деньги ' + (F.col.station ? 'станции' : 'колонии') + ' ' + n0(F.col.crypto || 0) + ' · ваши ' + n0(wallet) + '</div>' +
       (tradeMsg ? '<div class="note">' + tradeMsg + '</div>' : '') +
@@ -943,7 +964,7 @@ const PlanetUI = (() => {
           const R = Colony.jobRecipe(F.col, kind, m.key, t, J.lvl), mix = R.mix, out = R.out;
           const can = Object.keys(mix).reduce((a, k) => Math.min(a, Math.floor(((G[k] || 0) + (C[k] || 0)) / mix[k])), Infinity) * out;
           const rec = Object.keys(mix).map(k => resName(k) + ' ' + mix[k] + ' (есть ' + n0((G[k] || 0) + (C[k] || 0)) + ')').join(', ');
-          h += '<div class="trade-row' + (can > 0 ? '' : ' zero') + '"><span>' + esc(Colony.compName(m.key, t)) + ' <i style="opacity:.7">' + esc(rec) + ' → ' + out + ' шт. · работа ' + n0(Math.round(J.fee(m.key, t) * out)) + ' за партию</i></span>' +
+          h += '<div class="trade-row' + (can > 0 ? '' : ' zero') + '"><span>' + esc(Colony.compName(m.key, t)) + ' <i style="opacity:.7">' + esc(rec) + ' → ' + out + ' шт. · работа ' + n0(Math.round(J.fee(m.key, t) * out * (Colony.dipK ? Colony.dipK(F.col) : 1))) + ' за партию</i></span>' +
             '<b title="сколько выйдет из вашего сырья">' + n0(isFinite(can) ? can : 0) + '</b><input type="number" min="0" step="1" style="width:70px" value="' + Math.max(0, Math.min(isFinite(can) ? can : 0, J.freePerDay)) + '" data-q="job:' + kind + m.key + t + '">' +
             '<button data-job="' + m.key + ':' + t + ':' + kind + '" ' + (can > 0 && J.freePerDay > 0 ? '' : 'disabled') + '>Заказать</button></div>';
         } }
@@ -1163,7 +1184,7 @@ const PlanetUI = (() => {
     if (Colony.live(C).some(b => b.kind === 'port') && !C.station) {
       h += '<div class="sect"><div class="rg-h">Заказать на космодроме колонии · из её компонентов, +20 % за работу</div>' + mineOrder +
         (C.yard && C.yard.owner !== me ? '<div class="note">Космодром занят: ' + esc(C.yard.name) + '</div>' : '') +
-        D.map(d => { const q = Colony.shipOrderQuote(C, d.name);
+        D.map(d => { const q0 = Colony.shipOrderQuote(C, d.name), q = q0.ok && Colony.dipK ? Object.assign({}, q0, { price: Math.ceil(q0.price * Colony.dipK(C)) }) : q0;   // наценка порога (Dip)
           return '<div class="trade-row' + (q.ok ? '' : ' zero') + '"><span>' + esc(d.name) + dvBtn('data-dview', d.name) + ' <i style="opacity:.7">' + (q.ok ? hrs(q.ticks) : esc(q.err)) + '</i></span>' +
             '<b>' + (q.ok ? n0(q.price) : '—') + '</b><button data-yorder="' + esc(d.name) + '" ' + (q.ok && cash >= q.price ? '' : 'disabled') + '>Заказать</button></div>'; }).join('') + '</div>';
     }
@@ -1173,7 +1194,7 @@ const PlanetUI = (() => {
     // библиотеки банк не продаёт. Цена — по бирже станции (Npc.bankShipQuote) и считается только у раскрытой свёртки: сборок больше сотни.
     if (C.station && typeof Npc !== 'undefined' && Npc.bankShipQuote) {
       const libNames = new Set(SHIP_LIBRARY.map(x => x.name));
-      const bankRow = d => { const q = Npc.bankShipQuote(tbl, d.name, C);
+      const bankRow = d => { const q0 = Npc.bankShipQuote(tbl, d.name, C), q = !q0.err && Colony.dipK ? Object.assign({}, q0, { price: Math.ceil(q0.price * Colony.dipK(C)) }) : q0;   // наценка порога (Dip)
         return '<div class="trade-row' + (q.err || q.miss ? ' zero' : '') + '"><span>' + esc(d.name) + dvBtn('data-dview', d.name) +
           (d.task ? ' <i style="opacity:.7">' + esc(d.task) + '</i>' : '') +
           (q.miss ? ' <i style="opacity:.7">на бирже нет: ' + esc(Object.keys(q.miss).map(k => resName(k) + ' ' + Math.ceil(q.miss[k])).join(', ')) + '</i>' : '') +
@@ -1250,6 +1271,12 @@ const PlanetUI = (() => {
   // ---------- действия ----------
   function bind() {
     ExchangeUI.bind(() => ({ tbl, ship: World.active() }));
+    if (typeof DipUI !== 'undefined') DipUI.onRedraw(() => render());
+    // право на гекс фракции (Dip.landBuy)
+    document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-land]'); if (!b || typeof Dip === 'undefined') return; e.stopPropagation();
+      const [q, r] = b.dataset.land.split(',').map(Number), res = Dip.landBuy(ctxRef.gstar.id, ctxRef.planet.index, q, r, ctxRef.surf, World.purse());
+      if (typeof GainPop !== 'undefined') GainPop.show(res.err ? 'Право не куплено: ' + res.err : 'Право на гекс до ' + new Date(res.until).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }), res.err ? [] : [{ name: 'Крипта', was: (World.crypto || 0) + res.price, d: -res.price }], !!res.err);
+      World.save(); render(); }, true);
     AutoTaskUI.bind(() => ({ star: ctxRef.gstar.id, planet: ctxRef.planet.index }), () => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); render(); });
     // поле автоуправления: держать / минимум / цены — командой ядра (Colony.setMgmt)
     document.addEventListener('change', e => { const i = e.target.closest && e.target.closest('#sect-body [data-mg]'); if (!i) return;
@@ -1397,9 +1424,10 @@ const PlanetUI = (() => {
   // Можно ли заложить колонию стройкой: корабль сел здесь, планета ничья, не палуба и не сектор поля
   function bareOk(h) {
     const ship = World.active();
-    return !!h && !h.deck && !ctxRef.planet.sector && !foreign() && !ship.route
+    const land = typeof Dip !== 'undefined' && !!h && !!Dip.landAt(ctxRef.gstar.id, ctxRef.planet.index, h.q, h.r);   // чужая планета — по праву на гекс
+    return !!h && !h.deck && !ctxRef.planet.sector && (land || !foreign()) && !ship.route
       && ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit)
-      && !Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index);
+      && (land || !Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index));
   }
   function startBuild(key, ship) {
     const h = hexOpen || ctxRef.selected(); if (!h) return;

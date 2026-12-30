@@ -603,7 +603,7 @@
     }
     if (act === 'restart') {                     // живых кораблей нет — старт с нуля у случайной колонии NPC (World.restart)
       if (World.fleet().some(s => !s.dead)) return;
-      const r = World.restart(); go(World.systemUrl(r.star)); return;
+      World.askStart(); go('start.html'); return;   // сперва выбор знака и корабля (start.html → World.restart)
     }
     if (act === 'takeship') {                    // с погибшего — на другой корабль флота
       const s = World.fleet().find(x => String(x.id) === b.dataset.id); if (!s) return;

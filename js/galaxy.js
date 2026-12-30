@@ -417,7 +417,7 @@
         const p = starPos(S[c.star]);
         if (p.x < -40 || p.y < -40 || p.x > cam.W + 40 || p.y > cam.H + 40) continue;
         ctx.strokeStyle = c.color; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI * 2); ctx.stroke();
-        const txt = String(Math.round(c.pop)), w = ctx.measureText(txt).width + 8;
+        const txt = (c.sign ? c.sign.sym + ' ' : '') + Math.round(c.pop), w = ctx.measureText(txt).width + 8;   // знак фракции слева от жителей
         ctx.fillStyle = c.color; ctx.beginPath();
         if (ctx.roundRect) ctx.roundRect(p.x - w / 2, p.y - 25, w, 13, 6); else ctx.rect(p.x - w / 2, p.y - 25, w, 13);
         ctx.fill(); ctx.fillStyle = '#0b1020'; ctx.fillText(txt, p.x, p.y - 18.5);
@@ -434,7 +434,8 @@
         const p = starPos(S[star]);
         if (p.x < -40 || p.y < -40 || p.x > cam.W + 40 || p.y > cam.H + 40) continue;
         ctx.strokeStyle = PLAYER_COLOR; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y, 10, 0, Math.PI * 2); ctx.stroke();
-        const txt = '★ ' + Math.round(pop), w = ctx.measureText(txt).width + 8;
+        const zs = World.faction && World.faction() != null ? ZODIAC[World.faction()] : null;
+        const txt = '★ ' + (zs ? zs.sym + ' ' : '') + Math.round(pop), w = ctx.measureText(txt).width + 8;
         ctx.fillStyle = PLAYER_COLOR; ctx.beginPath();
         if (ctx.roundRect) ctx.roundRect(p.x - w / 2, p.y - 27, w, 13, 6); else ctx.rect(p.x - w / 2, p.y - 27, w, 13);
         ctx.fill(); ctx.fillStyle = '#0b1020'; ctx.fillText(txt, p.x, p.y - 20.5);

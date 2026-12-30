@@ -36,7 +36,7 @@ const ExchangeUI = (() => {
     const keys = [...new Set(Npc.exLots().filter(L => L.qty >= 1).map(L => L.key))];
     const rows = keys.map(k => ({ k, lots: Npc.openLots(k, Colony.me()) })).filter(x => x.lots.length)
       .sort((a, b) => RAW_ALL.some(r => r.key === b.k) - RAW_ALL.some(r => r.key === a.k) || resName(a.k).localeCompare(resName(b.k), 'ru'));
-    return '<div class="ex-box"><div class="ex-h">Общая биржа станций</div>' +
+    return '<div class="ex-box"><div class="ex-h">Общая биржа станций <button class="ex-all" data-ex="all" data-id="all">Все лоты</button></div>' +
       `<div class="note">Лоты всех торговых станций, купить можно на любой. В цене уже есть комиссия ${Math.round(Npc.EX.FEE * 100)} %. Первыми берутся дешёвые лоты.` +
       (here ? '' : ' Чтобы купить, посадите сюда активный корабль.') + '</div>' +
       (rows.map(({ k, lots }) => {
@@ -46,17 +46,18 @@ const ExchangeUI = (() => {
           `<input type="number" min="0" step="1" inputmode="numeric" aria-label="Сколько купить: ${esc(resName(k))}" value="${esc(v)}" placeholder="0" data-exq="${esc(k)}">` +
           `<button data-ex="buy" data-id="${esc(k)}" ${here && top >= 1 ? '' : 'disabled'}>Купить</button>` +
           `<small data-exs="${esc(k)}">${sumText(Q, Math.floor(+v || 0), top, cash, lo, max)}</small></div>` +
-          (on ? '<div class="ex-lots">' + lots.slice(0, 8).map(({ L, q }) => `<div><span>${esc(seller(L))}</span><span>${n0(q)} шт.</span><span>по ${pr(unit(L))}</span></div>`).join('') +
-            (lots.length > 8 ? `<div><span>и ещё ${n0(lots.length - 8)} дороже</span></div>` : '') + '</div>' : '');
+          (on ? '<div class="ex-lots">' + lots.map(({ L, q }) => `<div><span>${esc(seller(L))} · ${esc(stName(L))}</span><span>${n0(q)} шт.</span><span>по ${pr(unit(L))}</span></div>`).join('') + '</div>' : '');
       }).join('') || '<div class="note">Сейчас лотов нет.</div>') + mineHtml(tbl, ship, here) + '</div>';
   }
   function mineHtml(tbl, ship, here) {
     const goods = Object.keys(ship.cargo || {}).filter(c => isGood(lotKey(c)) && haveOf(ship, c) >= 1), mine = {};
     for (const L of Npc.exLots()) if (L.owner === Colony.me() && L.qty >= 1) { const m = mine[L.key] = mine[L.key] || { n: 0, v: 0 }; m.v = (m.v * m.n + L.price * L.qty) / (m.n + L.qty); m.n += L.qty; }
-    let h = '<div class="ex-h">Выставить из трюма</div><div class="note">Цена лота — ваша цена покупки, усреднённая с ценой на бирже. Деньги придут, когда лот выкупят. Место на станции лот не занимает.</div>';
-    h += goods.map(c => { const n = haveOf(ship, c), v = typed['s:' + c] != null ? typed['s:' + c] : n;
-      return `<div class="ex-row"><div class="ex-more"><b>${esc(resName(lotKey(c)))}</b><span>в трюме ${n0(n)} · лот встанет по ${pr(myPrice(ship, c))} за штуку</span></div>` +
-        `<input type="number" min="0" step="1" inputmode="numeric" aria-label="Сколько выставить: ${esc(resName(lotKey(c)))}" value="${esc(v)}" data-exq="s:${esc(c)}">` +
+    let h = '<div class="ex-h">Выставить из трюма</div><div class="note">Сколько и по какой цене за штуку (покупатель доплатит комиссию сверху). Цена по умолчанию — ваша цена покупки, усреднённая с ценой на бирже; лучшая на бирже — для сравнения. Деньги придут, когда лот выкупят. Место на станции лот не занимает.</div>';
+    h += goods.map(c => { const n = haveOf(ship, c), v = typed['s:' + c] != null ? typed['s:' + c] : n, def = myPrice(ship, c), pv = typed['p:' + c] != null ? typed['p:' + c] : '';
+      const best = Npc.openLots(lotKey(c), Colony.me())[0];
+      return `<div class="ex-row ex-row4"><div class="ex-more"><b>${esc(resName(lotKey(c)))}</b><span>в трюме ${n0(n)} · по умолчанию ${pr(def)}${best ? ' · дешевле всех на бирже ' + pr(best.L.price) : ' · на бирже лотов нет'}</span></div>` +
+        `<input type="number" min="0" step="1" inputmode="numeric" aria-label="Сколько выставить: ${esc(resName(lotKey(c)))}" title="сколько" value="${esc(v)}" data-exq="s:${esc(c)}">` +
+        `<input type="number" min="0" step="any" inputmode="decimal" aria-label="Цена за штуку: ${esc(resName(lotKey(c)))}" title="цена за штуку (пусто — по умолчанию)" placeholder="${esc(pr(def))}" value="${esc(pv)}" data-exq="p:${esc(c)}">` +
         `<button data-ex="sell" data-id="${esc(c)}" ${here ? '' : 'disabled'}>Выставить</button></div>`; }).join('') || '<div class="note">В трюме нечего выставить.</div>';
     const keys = Object.keys(mine);
     if (keys.length) h += '<div class="ex-h">Ваши лоты</div>' + keys.map(k => { const m = mine[k], fee = m.v * Npc.EX.FEE, n = Math.floor(Math.min(m.n, room(tbl, ship) / Math.max(1e-9, Colony.volOf(k)), purse.get() / fee));
@@ -65,11 +66,28 @@ const ExchangeUI = (() => {
         `<button data-ex="back" data-id="${esc(k)}" ${here && n >= 1 ? '' : 'disabled'}>Вернуть</button></div>`; }).join('');
     return h;
   }
+  // ВСЕ ЛОТЫ БИРЖИ (слово пользователя 2026-12-31: «нужна кнопка увидеть все лоты»): попап — каждый товар, продавец, станция, штук, цена с комиссией;
+  // дешёвые первыми. Только показывает — купить из строки товара на бирже.
+  const stName = L => { const T = World.traderList().find(t => t.id === L.st), g = T && T.station && World.galaxy().stars[T.station.star]; return g ? 'у ' + g.name : 'станция'; };
+  function showAll() {
+    const old = document.getElementById('exall'); if (old) old.remove();
+    const by = {}; for (const L of Npc.exLots()) if (L.qty >= 1) (by[L.key] = by[L.key] || []).push(L);
+    const keys = Object.keys(by).sort((a, b) => RAW_ALL.some(r => r.key === b) - RAW_ALL.some(r => r.key === a) || resName(a).localeCompare(resName(b), 'ru'));
+    const box = document.createElement('div'); box.id = 'exall';
+    box.innerHTML = '<div class="xa-win"><button class="xa-x" title="Закрыть (Esc)">✕</button><h4>Все лоты биржи · ' + n0(Npc.exLots().filter(L => L.qty >= 1).length) + '</h4>' +
+      '<div class="note">Цена — с комиссией ' + Math.round(Npc.EX.FEE * 100) + ' %. Купить — строкой товара на бирже торговой станции.</div>' +
+      (keys.map(k => '<div class="xa-h">' + esc(resName(k)) + ' · ' + n0(by[k].reduce((a, L) => a + L.qty, 0)) + ' шт.</div>' +
+        by[k].sort((a, b) => a.price - b.price).map(L => '<div class="xa-r"><span>' + esc(seller(L)) + ' · ' + esc(stName(L)) + '</span><span>' + n0(L.qty) + ' шт.</span><span>по ' + pr(unit(L)) + '</span></div>').join('')).join('')
+        || '<div class="note">Лотов нет.</div>') + '</div>';
+    const close = () => { box.remove(); removeEventListener('keydown', key, true); }, key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    box.addEventListener('click', e => { if (e.target === box || e.target.closest('.xa-x')) close(); });
+    addEventListener('keydown', key, true); document.body.appendChild(box);
+  }
   // want — сколько игрок ввёл: берётся меньше, если не хватило лотов, места или крипты
   const sumText = (Q, want, top, cash, lo, max) => Q.got >= 1 ? `${n0(Q.got)} шт. за ${n0(Q.sum)} крипты, в среднем по ${pr(Q.sum / Q.got)}` + (want > Q.got ? `. Больше ${n0(top)} взять нельзя` : '') : top >= 1 ? 'Можно взять до ' + n0(top) + ' шт.' : max < 1 ? 'Нет места в трюме' : cash < lo ? 'Не хватает крипты' : '';
   // Ввод количества: сумма пересчитывается сразу. ctx — { tbl, ship } экрана.
   function bind(ctx) {
-    document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.exq; if (!k) return; typed[k] = e.target.value; if (/^[sm]:/.test(k)) return;
+    document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.exq; if (!k) return; typed[k] = e.target.value; if (/^[smp]:/.test(k)) return;
       const c = ctx(), el = e.target.parentNode.querySelector('[data-exs]'); if (!c.tbl || !c.ship || !el) return;
       const lots = Npc.openLots(k, Colony.me()); if (!lots.length) return; const max = can(c.tbl, c.ship, k, lots), cash = purse.get();
       el.textContent = sumText(quote(lots, Math.min(+typed[k] || 0, max), cash), Math.floor(+typed[k] || 0), quote(lots, max, cash).got, cash, unit(lots[0].L), max); });
@@ -78,14 +96,15 @@ const ExchangeUI = (() => {
   function click(b, tbl, ship) {
     const k = b.dataset.id;
     if (b.dataset.ex === 'open') { open.has(k) ? open.delete(k) : open.add(k); return ''; }
+    if (b.dataset.ex === 'all') { showAll(); return ''; }
     const T = ship.landed && trader(ship.star, ship.planet); if (!T) return 'Купить можно только на торговой станции';
     const inp = b.parentNode.querySelector('[data-exq]'), ask = Math.max(0, Math.floor(+(inp && inp.value) || 0));
     if (b.dataset.ex === 'sell') {
       const n = Math.min(ask, haveOf(ship, k)); if (!(n >= 1)) return fail('Не вышло: укажите количество');
-      const P = (ship.paid || {})[k], had = (ship.cargo || {})[k] || 0;
-      const L = Npc.exShipSell(ship, Colony.me(), T.id, k, lotKey(k), n, P && P.v > 0 ? P.v : resVal(lotKey(k)), Npc.exch().now || Date.now());
+      const P = (ship.paid || {})[k], had = (ship.cargo || {})[k] || 0, pi = b.parentNode.querySelector('[data-exq^="p:"]'), own = pi && +pi.value > 0 ? +pi.value : 0;
+      const L = Npc.exShipSell(ship, Colony.me(), T.id, k, lotKey(k), n, P && P.v > 0 ? P.v : resVal(lotKey(k)), Npc.exch().now || Date.now(), own || undefined);
       if (!L) return fail('Не вышло: у товара нет цены');
-      delete typed['s:' + k];
+      delete typed['s:' + k]; delete typed['p:' + k];
       pop('Выставлено на биржу', [{ name: resName(lotKey(k)), was: had, d: -n }]);
       return 'Выставлено: ' + resName(lotKey(k)) + ', ' + n0(n) + ' шт. по ' + pr(L.price);
     }

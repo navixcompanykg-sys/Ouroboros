@@ -619,7 +619,15 @@ const Colony = (() => {
   // с незастроенных гексов, пока игрок через дипломатию этого не запретит (по умолчанию могут)»): колонии NPC и торговцы на планете
   // игрока копают — застроенные гексы закрывает hexBuilt; стройка и вахты — по-прежнему foreign. Игрок у NPC и NPC у NPC — запрет.
   // Запрет дипломатией, уход кораблей при нём и правила между игроками — План («Дипломатия»).
-  function mineForeign(me, star, planet) { const o = foreign(me, star, planet); return isHuman(o) ? null : o; }
+  // ДИПЛОМАТИЯ (Dip, npc.js; слова пользователя 2026-12-31): на планете игрока фракции, которой он запретил добычу, — нельзя; игроку на планете фракции —
+  // можно, пока куплено право добычи на сутки (или отношение 80+). Застроенные гексы по-прежнему закрыты (hexBuilt).
+  function mineForeign(me, star, planet) {
+    const o = foreign(me, star, planet); if (!o) return null;
+    const Dp = typeof Dip !== 'undefined' ? Dip : null;
+    if (isHuman(o)) return Dp && o === ME() && !isHuman(me) && Dp.banned(Dp.signOfOwner(me)) ? o : null;
+    if (Dp && me === ME() && Dp.mineOk(Dp.signOfOwner(o))) return null;
+    return o;
+  }
   function ownerName(o) {
     if (o === ME()) return 'игрока';
     if (isHuman(o)) return 'игрока ' + ((typeof World !== 'undefined' && World.playerName && World.playerName(o)) || String(o).slice(7));
@@ -1559,7 +1567,11 @@ const Colony = (() => {
       // «токсичность не должна влиять на добычу в шахтах, если есть купола, это только для вахт»).
       // роботы — доля занятых в полную силу и без токсичности (shiftWork, botShare)
       const shift = isShift(col), rb = shift ? botShare(col) : 0;
-      for (const k in out) mined[k] = (mined[k] || 0) + out[k] * (shift ? rb + (1 - rb) * COL.SHIFT_K * shiftFoodK(col) * eco.bio : (k === 'biomass' ? eco.bio : 1));
+      // НАЛОГ ЗА ЧУЖУЮ ЗЕМЛЮ (b.tax — хозяин планеты, Dip): доля чистой добычи — на склад колонии хозяина (20 %, при отношении 80+ — 10 %)
+      const TC = b.tax && typeof Dip !== 'undefined' ? Dip.taxCol(b.tax) : null, TR = TC ? Dip.taxRate(b.tax) : 0;
+      for (const k in out) { let v = out[k] * (shift ? rb + (1 - rb) * COL.SHIFT_K * shiftFoodK(col) * eco.bio : (k === 'biomass' ? eco.bio : 1));
+        if (TR > 0 && v > 0) { const tx = v * TR; v -= tx; store(TC, k, tx); col.taxPaid = (col.taxPaid || 0) + tx; }
+        mined[k] = (mined[k] || 0) + v; }
     }
     // СБОРЩИК АНТИМАТЕРИИ (ТЗ §8.36): 20 / 30 / 50 за такт на склад станции; домой её везут корабли.
     for (const b of L) {
@@ -2133,7 +2145,7 @@ const Colony = (() => {
   // оптимально — в наименьшее число куполов. Поэтому раскладку по куполам не храним, а выводим
   // из col.pop каждый такт: полные купола, потом один неполный, остальные пустые.
   function domeLoad(col) {
-    const caps = live(col).filter(b => b.kind === 'dome').map(b => ({ cap: COL.DOME_CAP * b.lvl, lvl: b.lvl })).sort((a, b) => b.cap - a.cap);
+    const caps = live(col).filter(b => b.kind === 'dome' && !b.shut).map(b => ({ cap: COL.DOME_CAP * b.lvl, lvl: b.lvl })).sort((a, b) => b.cap - a.cap);
     let left = col.pop || 0;
     return caps.map(({ cap, lvl }) => { const n = Math.min(cap, left); left -= n; return { cap, n, lvl }; });
   }
@@ -2381,7 +2393,9 @@ const Colony = (() => {
   // Выросшая вахта (growStep), чей купол ещё не запитан, живёт по-вахтовому: без этого обесточенный
   // купол давал 0 мест, «Нет жилья» выселял привезённых рабочих раньше, чем они запускали генератор
   // (проба 2026-12-08, Вела-275 d).
-  const isShift = col => col.buildings.length > 0 && !live(col).some(b => b.kind === 'dome' && !(col.role === 'supply' && b.off));
+  // ВЫКЛЮЧЕННЫЙ КУПОЛ — НЕ ЖИЛЬЁ (слово пользователя 2026-12-31: «купол отключён — теперь колония работает как вахта»): не ест, не растит и мест не даёт;
+  // все купола выключены — колония живёт вахтой (shiftStep: житель ест 1 пищу за такт)
+  const isShift = col => col.buildings.length > 0 && !live(col).some(b => b.kind === 'dome' && !b.shut && !(col.role === 'supply' && b.off));
   // Каждый житель вахты ест 1 пищу любого уровня за такт (сначала младшую); нет пищи — житель гибнет.
   // ВАХТА РАБОТАЕТ ЛУЧШЕ НА ХОРОШЕЙ ПИЩЕ (решение пользователя 2026-12-09): добыча вахты +25 % за пищу 2 ур.,
   // +50 % за пищу 3 ур. Мерка — что вахтовики СЪЕЛИ в прошлый такт (col.shiftQ, среднее по едокам);
@@ -4351,6 +4365,14 @@ const Colony = (() => {
   // кошелёк колонии и общий кошелёк игрока (World.crypto). Корабль должен СЕСТЬ на её планету (проверяет экран).
   //   side 'sell' — игрок продаёт колонии из трюма; 'buy' — покупает у неё в трюм (room — свободный объём трюма).
   // Сырьё 8 видов и компоненты (батареи, пища, буры…) — цены в Colony.prices.
+  // КОТИРОВКА ДЛЯ ИГРОКА ПО ОТНОШЕНИЮ ФРАКЦИИ (Dip.bandOf): ниже −60 — не торгуют; покупка у колонии × buyK; задания банка ниже −20 закрыты, ниже нуля —
+  // оплата × taskK. who — покупатель/продавец; не игрок или своя колония — котировка как есть.
+  function tradeQuoteFor(col, surf, who) {
+    const Q = tradeQuote(col, surf); if (!Q || typeof Dip === 'undefined' || !isHuman(who || ME())) return Q;
+    const i = Dip.signOfCol(col); if (i == null) return Q;
+    const B = Dip.bandOf(i); if (B.noTrade) return [];
+    return Q.filter(r => !(r.bank && B.noTasks)).map(r => Object.assign({}, r, { ask: r.ask * B.buyK, bid: r.bank ? r.bid * B.taskK : r.bid }));
+  }
   function tradeQuote(col, surf) {
     if (!col) return null;
     if (!col.npc) return mgmtQuote(col, surf);   // колония игрока — по его автоуправлению (или ничего)
@@ -4547,11 +4569,19 @@ const Colony = (() => {
     D[k] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n), t: o.t != null ? o.t : col.t || 0 }; }
   function notePaid(col, k, n, price) { if (!(n > 0)) return; const D = col.paid = col.paid || {}, o = D[k] || { n: 0, v: 0, t: col.t || 0 };
     D[k] = { n: o.n + n, v: (o.n * o.v + n * price) / (o.n + n), t: o.t != null ? o.t : col.t || 0 }; }
+  // ОБОРОТ С ФРАКЦИЕЙ (Dip.turnover): сделки игрока с колонией NPC или станцией и сданные задания банка — +1 отношения за каждые 10 000
   function trade(col, surf, ship, key, qty, side, room, purse) {
+    const r = tradeRaw(col, surf, ship, key, qty, side, room, purse), who = (purse || playerPurse).owner || ME();
+    if (r && r.sum > 0 && isHuman(who) && typeof Dip !== 'undefined') Dip.turnover(Dip.signOfCol(col), r.sum);
+    return r;
+  }
+  function tradeRaw(col, surf, ship, key, qty, side, room, purse) {
     purse = purse || playerPurse;
     if (!col || !(col.npc || myColAny(col))) return { err: 'торговать можно только с чужой колонией' };
     const cw = colPurse(col);   // деньги колонии: у NPC — её крипта, у колонии игрока — кошелёк игрока
-    const q = (tradeQuote(col, surf) || []).find(x => x.key === key);
+    const who0 = purse.owner || ME(), human = isHuman(who0), dipI = human && typeof Dip !== 'undefined' ? Dip.signOfCol(col) : null;
+    if (dipI != null && Dip.bandOf(dipI).noTrade) return { err: 'фракция с вами не торгует (отношение ' + Dip.rel(dipI) + ')' };
+    const q = ((human ? tradeQuoteFor(col, surf, who0) : tradeQuote(col, surf)) || []).find(x => x.key === key);
     const lim = q ? (side === 'sell' ? q.buyQty : q.sellQty) : 0;
     if (!(lim > 0)) return { err: side === 'sell' ? 'колонии это сейчас не нужно' : 'колония это не продаёт' };
     const price = side === 'sell' ? q.bid : q.ask, wallet = purse.get(), C = ship.cargo = ship.cargo || {};
@@ -4706,8 +4736,13 @@ const Colony = (() => {
   // сразу. ship — null: только склад.
   // via — здание заказа, если их два: энергоносители — генератору или ПРОИЗВОДСТВУ (слово пользователя 2026-12-30: «разреши производствам тоже производить
   // энергоносители»; рецепт тот же compCost/outOf — им производство уже делает батареи станции без генератора).
+  // ФРАКЦИЯ НЕ ПРОИЗВОДИТ И НЕ ТОРГУЕТ (Dip, отношение ниже −60): заказы, корабли, колонисты — отказ игроку
+  const dipNo = (col, who) => { who = who || ME(); if (!isHuman(who) || typeof Dip === 'undefined') return null; const i = Dip.signOfCol(col); return i != null && Dip.bandOf(i).noTrade ? 'фракция с вами не торгует и не производит для вас (отношение ' + Dip.rel(i) + ')' : null; };
+  // НАЦЕНКА ПОРОГА ОТНОШЕНИЯ на услуги колонии игроку (Dip.bandOf.buyK: −60…−40 ×1,5, −40…−20 ×1,2, 60+ ×0,8): заказ производству, корабль с космодрома
+  const dipK = (col, who) => { who = who || ME(); if (!isHuman(who) || typeof Dip === 'undefined') return 1; const i = Dip.signOfCol(col); return i == null ? 1 : Dip.bandOf(i).buyK; };
   function jobPlace(col, surf, ship, mat, tier, n, owner, purse, via) {
-    purse = purse || playerPurse;
+    purse = purse || playerPurse; const DK = dipK(col, owner || purse.owner);
+    { const no = dipNo(col, owner || purse.owner); if (no) return { err: no }; }
     const kind = via === 'prod' && mat === 'energy' ? 'prod' : jobKind(mat), Q = jobQuote(col, surf, kind); if (!Q) return { err: 'заказ — только у чужой колонии' };
     const name = { prod: 'производство', farm: 'ферма', gen: 'генератор' }[kind];
     if (!(Q.lvl >= tier)) return { err: Q.lvl ? name + ' ' + Q.lvl + ' ур. не делает ' + tier + ' ур.' : 'у колонии нет: ' + name };
@@ -4715,13 +4750,13 @@ const Colony = (() => {
     const G = ((col.held || {})[owner] || {}).goods || {}, have = k => (G[k] || 0) + (C[k] || 0);
     let bt = Math.ceil(n / out);
     for (const k in mix) bt = Math.min(bt, Math.floor(have(k) / mix[k]));
-    bt = Math.min(bt, Math.floor(Q.freePerDay * 3 / out), Math.floor(wallet / (Q.fee(mat, tier) * out)));   // не больше трёх суток свободной мощности
-    if (!(bt > 0)) return { err: !Q.freePerDay ? 'свободной мощности нет' : wallet < Q.fee(mat, tier) * out ? 'не хватает денег на работу' : 'нет сырья по рецепту — ни на складе у колонии, ни в трюме' };
+    bt = Math.min(bt, Math.floor(Q.freePerDay * 3 / out), Math.floor(wallet / ((Q.fee(mat, tier) * DK) * out)));   // не больше трёх суток свободной мощности
+    if (!(bt > 0)) return { err: !Q.freePerDay ? 'свободной мощности нет' : wallet < (Q.fee(mat, tier) * DK) * out ? 'не хватает денег на работу' : 'нет сырья по рецепту — ни на складе у колонии, ни в трюме' };
     const raw = {};
     for (const k in mix) { raw[k] = mix[k] * bt; let need = raw[k];
       const g = Math.min(need, G[k] || 0); if (g > 0) { G[k] -= g; need -= g; if (G[k] <= 1e-9) delete G[k]; }   // склад заказчика — первым
       if (need > 0) { C[k] -= need; if (C[k] <= 1e-9) delete C[k]; } }
-    const fee = Q.fee(mat, tier) * bt * out; purse.set(wallet - fee); col.crypto = (col.crypto || 0) + fee;
+    const fee = (Q.fee(mat, tier) * DK) * bt * out; purse.set(wallet - fee); col.crypto = (col.crypto || 0) + fee;
     (col.jobs = col.jobs || []).push({ kind, owner, mat, tier, n: bt * out, done: 0, raw, lvl: Q.lvl });
     note(col, 'Заказ (' + name + '): ' + (bt * out) + ' ' + compKey(mat, tier) + ' для ' + owner);
     return { qty: bt * out, fee, raw };
@@ -4809,6 +4844,7 @@ const Colony = (() => {
   const paxQuote = (col, surf) => (col && col.npc ? popPrice(col, surf) : null);
   function sellPax(col, surf, ship, n, purse) {
     purse = purse || playerPurse;
+    { const no = dipNo(col, purse.owner); if (no) return { err: no }; }
     const q = paxQuote(col, surf); if (!q) return { err: 'колонистов продаёт только чужая колония' };
     const room = Math.max(0, paxCap(shipDesign(ship)) - (ship.pax || 0)), wallet = purse.get();
     n = Math.floor(Math.min(n, q.qty, room, wallet / q.ask));
@@ -4835,6 +4871,7 @@ const Colony = (() => {
   }
   function buyPax(col, surf, ship, n, purse) {
     purse = purse || playerPurse;
+    { const no = dipNo(col, purse.owner); if (no) return { err: no }; }
     const q = paxBid(col, surf); if (!q) return { err: 'колонистов покупает только чужая колония' };
     n = Math.floor(Math.min(n, q.qty, ship.pax || 0));
     if (!(n > 0)) return { err: !(ship.pax > 0) ? 'на борту нет колонистов' : q.jobs <= (col.pop || 0) ? 'свободных рабочих мест нет' : !q.room ? 'в куполах нет мест' : 'у колонии нет свободных денег' };
@@ -4906,7 +4943,9 @@ const Colony = (() => {
     return { ok: true, cost, price: Math.ceil(valueOfComps(cost) * (1 + YARD_K)), ticks: shipBuildTicks(d) };
   }
   function shipOrder(col, name, owner, role, pay) {
-    const q = shipOrderQuote(col, name, role); if (!q.ok) return q;
+    { const no = dipNo(col, owner); if (no) return { err: no }; }
+    const q0 = shipOrderQuote(col, name, role); if (!q0.ok) return q0;
+    const q = Object.assign({}, q0, { price: Math.ceil(q0.price * dipK(col, owner)) });   // наценка порога отношения (dipK)
     if (!pay(q.price)) return { err: 'не хватает денег' };
     for (const k in q.cost) col.comp[k] -= q.cost[k];
     col.crypto = (col.crypto || 0) + q.price;
@@ -7190,7 +7229,7 @@ const Colony = (() => {
         const b = live(col).find(x => x.kind === st.kind && x.q === st.q && x.r === st.r);
         if (b && b.lvl < ((upgradeSpec(COL_BUILDING[b.kind], b.lvl + 1) || {}).maxLvl || COL_BUILDING[b.kind].maxLvl || 3)) { b.lvl++; note(col, 'Улучшено: ' + COL_BUILDING[b.kind].name + ' — уровень ' + b.lvl); }
       } else {
-        col.buildings.push(Object.assign({ kind: st.kind, q: st.q, r: st.r, lvl: 1, missed: 0 }, st.src != null ? { src: st.src } : {}));
+        col.buildings.push(Object.assign({ kind: st.kind, q: st.q, r: st.r, lvl: 1, missed: 0 }, st.src != null ? { src: st.src } : {}, st.tax ? { tax: st.tax } : {}));
         note(col, 'Готово: ' + COL_BUILDING[st.kind].name);
       }
       S.splice(i, 1); done++;
@@ -7259,8 +7298,18 @@ const Colony = (() => {
         : 'на этом гексе нечего добывать этой шахте';
     return '';
   }
+  // ЗЕМЛЯ НА ЧУЖОЙ ПЛАНЕТЕ (Dip, дипломатия): своя колония строит на гексе, если на него куплено право (Dip.landAt) или на гексе уже стоит её здание на
+  // чужой земле (b.tax); гекс под чужой постройкой занят всегда
+  const landOk = (col, hex) => typeof Dip !== 'undefined' && !!hex && !hex.deck && colOwner(col) === ME() &&
+    (!!Dip.landAt(col.star, col.planet, hex.q, hex.r) || live(col).some(b => b.tax && b.q === hex.q && b.r === hex.r));
+  function otherHex(col, hex) {
+    if (!hex || hex.deck) return false;
+    return colsAtWorld(col.star, col.planet).some(c => c !== col && c.buildings && (live(c).some(b => b.q === hex.q && b.r === hex.r) || sites(c).some(st => !st.upgrade && st.q === hex.q && st.r === hex.r)));
+  }
   function canBuild(col, key, hex, lowOrbit, ship, surf) {
-    { const fo = foreign(colOwner(col), col.star, col.planet); if (fo) return 'планета занята: на ней постройки ' + ownerName(fo) + ' — строить нельзя'; }
+    { const fo = foreign(colOwner(col), col.star, col.planet);
+      if (fo && !landOk(col, hex)) return 'планета занята: на ней постройки ' + ownerName(fo) + ' — строить нельзя' + (colOwner(col) === ME() && typeof Dip !== 'undefined' ? ' (купите право на гекс в окне гекса)' : ''); }
+    if (otherHex(col, hex)) return 'на гексе чужая постройка';
     if ((surf && surf.field) || (hex && hex.field)) return 'в поле астероидов строить нельзя — только добыча (садитесь на крупный астероид)';
     const B = COL_BUILDING[key];
     if (!B) return 'нет такой постройки';
@@ -7319,6 +7368,9 @@ const Colony = (() => {
     for (const m in B.comp || {}) col.comp[m + (B.compTier || 1)] -= B.comp[m];
     const site = { kind: key, q: hex.q, r: hex.r, work: 0, need: siteWork(B) };
     if (hex.deck && hex.src != null) site.src = hex.src;     // шахта станции: какой гекс гиганта она берёт
+    // стройка на чужой земле — по праву (Dip.landUse): здание помнит хозяина планеты, с его добычи — налог хозяину
+    { const fo = foreign(colOwner(col), col.star, col.planet);
+      if (fo && typeof Dip !== 'undefined') { const T = live(col).find(b => b.tax && b.q === hex.q && b.r === hex.r); const x = T ? null : Dip.landUse(col.star, col.planet, hex.q, hex.r); site.tax = T ? T.tax : x ? x.o : fo; } }
     sites(col).push(site);
     col.site = sites(col)[0];                 // окно в первую стройку для старого кода и экранов
     note(col, 'Начата стройка: ' + B.name);
@@ -8750,7 +8802,7 @@ const Colony = (() => {
     note(col, 'Космодром начал сборку: ' + d.name);
     return null;
   }
-  return { setOrder, setAuto, yardStart, setMgmt, mgmtQuote, mgmtDefaults, taskPost, taskCancel, isPlayerCol, colPurse, reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
+  return { setOrder, setAuto, yardStart, setMgmt, mgmtQuote, mgmtDefaults, tradeQuoteFor, dipK, taskPost, taskCancel, isPlayerCol, colPurse, reactorOut, reserveRaw, reserveLacks, rawFree, RAZE_ST, FARM_CAP_K, HOLD_AT, fuelHome, fuelBack, flowCalc, subFlow, subNews, subCover, subUpkeep, provDays, rawPickOf, kitCost, subNeed, mineOutput, PAR_N, RES_N, resTake, compKeepDays, setWantProbe, setPaxProbe, idleList, setLotsProbe, setMarketProbe, ownCost, saleFloor, etalonK, setWorld, hexBuilt, stationBind, stationsBusy, portalLink, portalStars, PORTAL_LY, OBSERVATORY_LY, observeZones, accelAt, accelTariff, energyHave, energyPay, hubStep, gasPlan, stationFound, stationAuto, stationTake, starLy, HUB_MAX_DECKS, kitComp, baseSet,
     me: ME, isHuman, shipOwner, colOwner, foreign, mineForeign, shipPick, shipDesignFor, tokensEnough, fleetState, independence, ownerName, tradeQuote, trade, paxQuote, sellPax, paxBid, buyPax, RENT, rentPut, rentTake, jobQuote, jobPlace, jobRecipe, jobKind, jobEta, setBotWant, yardTake,
     blank, advance, step, build, canBuild, hexSpot, siteDone, siteWork, buildSlots, sites, advice, cancelSite, summary, hexInfo, bldStatus, popNext, farmStatus, dashboard, upkeepGap, demolish, landPax, live, has,
     eventSig, grantAsk, startStock, inGroup, spendIn, add, startKit, lineUpkeep, ecoHeld, upkeepShort, planStep, growthView, milestoneNow, supplyDay, needDay, growthOff, GROWTH_TICKS, ecology, birthEnv, domeRates, domeG, domeLoad, needs, autoStep, missionRaw, canUpgrade, upgrade, upgradeSpec, compUpkeep, hexCells, terraformed, envOf, terraSurf, tfGoal, tfAdvance, tfDaysLeft, autoOrder, hexRank,
@@ -9800,7 +9852,7 @@ const Ship = (() => {
   }   // заряд аккумуляторов (щиты берут из накопленного)
   return { wreckOut, setTask, park, putOne, boardPax, boardBots, landBots, jettison, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, drillPick, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
-    cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart,
+    cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart, startCheck, get START_PICK() { return START_PICK; },
     found: foundColony, foundBare, ensureStartColony,
     value: valueOfRaw, valueComp: valueOfComp, valueComps: valueOfComps, genKeep };
 })();
@@ -9948,7 +10000,7 @@ function foundColony(tbl, ship, gstar, planet, surf, isStart) {
 // стройка берёт сырьё прямо из трюма севшего корабля (canBuild/build), руки — колонисты на борту, не меньше одной (buildSlots).
 // Стартового капитала нет — кошелёк общий у игрока. Планету это ЗАНИМАЕТ, только когда здание достроено (World.planetOwner).
 function foundBare(ship, gstar, planet) {
-  if (Colony.foreign(Colony.shipOwner(ship), gstar.id, planet.index)) return null;
+  if (Colony.foreign(Colony.shipOwner(ship), gstar.id, planet.index) && !(typeof Dip !== 'undefined' && Dip.landPlanet(gstar.id, planet.index))) return null;   // чужая — только по праву на землю
   if (planet && planet.sector) return null;
   const c = Colony.blank(Date.now(), gstar.id, planet.index);
   c.bt = Date.now();   // часы стройки — с закладки: от начала такта (buildTo) первая стройка получала уже прошедшие минуты даром
@@ -9992,6 +10044,24 @@ function paxCap(design) { return designModules(design).filter(k => k === 'coloni
 // звезды (4 скачка, ensureStart); полутрюм с батареями и товаром снят.
 // Боеприпас кинетики на старте — START_TRADER_AMMO «Оружия» 1 ур. (слово пользователя 2026-12-26: «примерно 50 боеприпасов на старте»).
 const START_TRADER_DRILLS = 100, START_TRADER_JUMPS = 4, START_TRADER_AMMO = 50;
+// СТАРТОВЫЙ КОРАБЛЬ НА ВЫБОР (World.restart, start.html; слово пользователя 2026-12-31): бюджет — цена корабля по умолчанию (PLAYER_START_DESIGN,
+// компоненты по ценности: valueOfComps(Ship.cost)); обязательны атомный реактор и базовые модули; скорость «комфортная» — систему насквозь не дольше
+// CROSS_MAX секунд игры (корабль по умолчанию — ≈ 10 мин, атомные челноки и клиперы — 25–28 мин). БАЗОВЫЕ МОДУЛИ И ПОРОГ — ДОПУЩЕНИЯ: модули — набор
+// корабля по умолчанию без колониального (двигатель, жизнеобеспечение, радар, трюм, шахтёр — на старте торговец копает), порог — вдвое дольше него.
+const START_PICK = { BASE: ['engine', 'reactor_atomic', 'life_support', 'radar', 'cargo', 'miner'], CROSS_MAX: 1260, CHANGE_MAX: 100000, MIN: { cargo: 2 } };   // MIN — не меньше модулей вида (слово пользователя 2026-12-31: «учитывая стартовый трюм, нужно минимум 2 грузовых отсека в стартовой сборке»)   // сдача не больше 100 000 (слово пользователя 2026-12-31: «запрети сборки, в которых игроку останется более 100 000 на старте»)   // 21 мин: «Клипер Дальний» (20 мин) проходит
+function startCheck(tbl, d) {
+  const err = []; if (!d || !d.decks) return { ok: false, err: ['нет такой сборки'], price: 0, budget: 0 };
+  const P = designPlaced(d), has = k => P.some(m => m.key === k), st = shipStats(d), price = valueOfComps(shipCost(tbl, d));
+  const D0 = findDesign(PLAYER_START_DESIGN), budget = D0 ? valueOfComps(shipCost(tbl, D0)) : price;
+  const cross = st.accel > 0 ? travelTime(st.accel, 2 * SYSTEM_RADIUS * AU) : Infinity;
+  const miss = START_PICK.BASE.filter(k => !has(k));
+  if (miss.length) err.push('нет: ' + miss.map(k => (SHIP_PART[k] || {}).name || k).join(', ').toLowerCase());
+  for (const k in START_PICK.MIN) { const n = P.filter(m => m.key === k).length; if (has(k) && n < START_PICK.MIN[k]) err.push(((SHIP_PART[k] || {}).name || k).toLowerCase() + ': ' + n + ', нужно не меньше ' + START_PICK.MIN[k]); }
+  if (!(cross <= START_PICK.CROSS_MAX)) err.push('медленно: систему насквозь ' + (isFinite(cross) ? Math.round(cross / 60) + ' мин' : '—') + ', нужно не дольше ' + Math.round(START_PICK.CROSS_MAX / 60));
+  if (price > budget + 1e-6) err.push('дороже бюджета на ' + Math.ceil(price - budget).toLocaleString('ru'));
+  else if (budget - price > START_PICK.CHANGE_MAX) err.push('слишком дёшево: сдача ' + Math.floor(budget - price).toLocaleString('ru') + ', можно не больше ' + START_PICK.CHANGE_MAX.toLocaleString('ru'));
+  return { ok: !err.length, err, price, budget, cross, accel: st.accel };
+}
 const START_LOAD = { regolith: 300, hydrogen: 600, food: 200, equip1: 100, pax: 10 };
 function ensureStart(ship) {
   if (ship.seeded || (ship.id !== 1 && !ship.fresh)) return false;   // fresh — стартовый корабль нового старта (World.restart)

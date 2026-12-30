@@ -44,11 +44,12 @@ const BattleSim = (() => {
     const mass = (tot && tot.mass) || st.mass || 0, len = Scene3D.hullLen(D);
     const decks = Colony.deckDurs({ design: name }).map(x => { const [r, c] = x.key.split(':').map(Number); return Object.assign(x, { r, c, sector: deckSector(r, c), dmg: 0 }); });
     const shields = shieldMounts(D).map(h => Object.assign(h, { charge: h.cap }));   // общее правило щитов (ships.js)
-    return {
+    return { ECM, ecmParts,
       id: B.ships.length + 1, side, wing, slot, design: name, D,
       x: 0, y: 0, vx: 0, vy: 0, heading: 0, wTurn: 0, h: Scene3D.shipHeight(D), dodge: 0, len, r: len / 2,
       accel: st.accel || 0, mass, turnW: turnRateOf(st.accel || 0), turnSpin: turnSpinOf(mass), maxSpeed: SHIP_LIGHT,
       decks, shields, guns: gunMounts(D).map(g => Object.assign(g, { ready: 0, aim: 0 })), radarR: radarRange(Math.max(1, ...designPlaced(D).filter(p => p.key === 'radar').map(p => p.tier))),
+      ...ecmParts(D, tbl),
       order: { kind: 'hold' }, dead: false, fled: false, stats: { thrustSec: 0 },
       // боеприпасы: «Оружие» уровня орудия — AMMO_PRESSES нажатий на орудие, энергоблоки — ракетам (подгонка запаса — этап 6)
       ammo: gunMounts(D).reduce((a, g) => { const k = 'weapon' + g.tier; a[k] = (a[k] || 0) + AMMO_PRESSES * (GUN_AMMO[g.key] || 0); if (GUN_CELL[g.key]) a['energy' + g.tier] = (a['energy' + g.tier] || 0) + AMMO_PRESSES * GUN_CELL[g.key]; return a; }, {}),
@@ -245,12 +246,73 @@ const BattleSim = (() => {
     return 3;
   }
   // Пересобрать возможности корабля после разрушения палуб: модули разрушенной палубы выключены (как shipDesign в игре).
+  // ===== РЭБ (слова пользователя 2026-12-31, ТЗ §7.5) =====
+  // «В режиме огня РЭБ глушит системы других кораблей в радиусе 50 % своего радара (РЭБ в режиме ПВО срабатывает как анти-РЭБ); 1 РЭБ — 1 модуль»;
+  // «1 уровня глушит двигатель, снижая тягу на 50 %; 2 уровня — орудия, перезарядка +50 % за каждую РЭБ; 3 уровня — радар: дальность −20 % на каждый
+  // модуль РЭБ, но не более 80 %, что снижает радиус наведения ракет и дальность аппаратов»; «глушится выделенная цель при ручном режиме и цель, от которой
+  // пришло больше урона, в авторежиме»; «воздействие оказывается лишь на 1 модуль 1 РЭБ, а не на все модули заданного типа». Ответы пользователя: двигатель
+  // ×0,5 за каждый РЭБ на нём; уровень — только своё; ПВО — глушит один чужой модуль РЭБ. Режим — s.gunMode['ecm:i'] (как у орудий: auto / manual / aa /
+  // off; у NPC — auto). Несколько РЭБ на одну цель расходятся по разным её модулям, лишние ложатся на уже заглушённые. Полной невидимости нет: радар не
+  // ниже 20 % (ECM.RADAR_MIN), тяга никогда не ноль. Пересчёт каждый шаг; в бою без РЭБ шаг ничего не меняет.
+  const ECM = { R_K: 0.5, ENG_K: 0.5, GUN_K: 0.5, RADAR_K: 0.2, RADAR_MIN: 0.2, STAND: 0.9 };   // STAND — доля радиуса подавления, на которой держится корабль радиоподавления (ДОПУЩЕНИЕ)
+  function ecmParts(D, tbl) {
+    const P = designPlaced(D), th = t => { try { return (tbl && partParam(tbl, 'engine', 'thrust', t)) || t; } catch (_) { return t; } };
+    return { engines: P.filter(m => m.key === 'engine').map(m => ({ tier: m.tier, deck: m.deck, w: th(m.tier) })),
+      radars: P.filter(m => m.key === 'radar').map(m => ({ tier: m.tier, deck: m.deck })),
+      ecms: P.filter(m => m.key === 'ecm').map((m, i) => ({ id: 'ecm:' + i, tier: m.tier, deck: m.deck })) };
+  }
+  // радиус РЭБ — 50 % ЦЕЛОГО радара (живые модули без глушения): иначе заглушённый радар запирал бы и ответный анти-РЭБ
+  const ecmRadar = o => { const L = (o.radars || []).filter(q => !q.dead); return L.length ? Math.max(...L.map(q => radarRange(q.tier))) : (o.radarBase != null ? o.radarBase : o.radarR || 0); };
+  const ecmShip = o => { const e = (o.ecms || []).filter(x => !x.dead).length; return e > 0 && e > o.guns.filter(g => !g.dead).length; };
+  const jamK = (s, g) => 1 + ECM.GUN_K * ((s.jam && s.jam.gun[g.id]) || 0);
+  const ecmMode = (s, e) => (s.ext && s.gunMode && s.gunMode[e.id]) || 'auto';
+  // наименее заглушённый живой модуль списка (ключ — номер или id)
+  function leastJam(L, J, key) { let best = null, bn = Infinity; L.forEach((m, i) => { if (m.dead) return; const k = key(m, i), n = J[k] || 0; if (n < bn) { bn = n; best = k; } }); return best; }
+  function ecmTarget(B, s, R, mode, need) {
+    const foes = B.ships.filter(o => alive(o) && !o.craft && o.side !== s.side && Math.hypot(o.x - s.x, o.y - s.y) <= R && need(o));
+    if (!foes.length) return null;
+    if (mode === 'manual') { const id = s.manualAim && B.t <= s.manualAim.until ? s.manualAim.id : (s.prio && s.prio[0]) || s.target; return foes.find(o => o.id === id) || null; }
+    // авторежим: кто больше всех бил по этому кораблю; по нему не били — кто больше всех бил по его стороне (корабль поддержки помогает союзникам)
+    const D = s.dmgBy || {}; let best = null, bd = 0; for (const o of foes) if ((D[o.id] || 0) > bd) { bd = D[o.id]; best = o; }
+    if (!best) for (const o of foes) { let v = 0; for (const x of B.ships) if (x.side === s.side && x.dmgBy) v += x.dmgBy[o.id] || 0; if (v > bd) { bd = v; best = o; } }
+    return best || foes.reduce((a, o) => !a || Math.hypot(o.x - s.x, o.y - s.y) < Math.hypot(a.x - s.x, a.y - s.y) ? o : a, null);   // урона ещё не было — ближайший
+  }
+  function ecmStep(B) {
+    if (B.noEcm) return; if (B.noEcm == null) { B.noEcm = !B.ships.some(x => x.ecms && x.ecms.length); if (B.noEcm) return; }
+    const L = B.ships.filter(o => alive(o) && !o.craft); B.ecmLinks = [];   // связи РЭБ этого шага — для рисунка (радиолуч, всполохи у цели); tier 0 — анти-РЭБ
+    for (const o of L) { o.jam = { eng: {}, gun: {}, radar: {}, ecm: {} }; if (o.radarBase == null) { o.radarBase = o.radarR; for (const g of o.guns) g.range0 = g.range; } }
+    const live = (o, e) => !e.dead && !o.jam.ecm[e.id];
+    // 1) ПВО — анти-РЭБ: гасит один модуль РЭБ врага в радиусе (не в ПВО и ещё не погашенный)
+    for (const o of L) for (const e of o.ecms || []) { if (e.dead || ecmMode(o, e) !== 'aa') continue;
+      const R = ECM.R_K * ecmRadar(o), T = ecmTarget(B, o, R, 'auto', x => (x.ecms || []).some(f => live(x, f) && ecmMode(x, f) !== 'aa' && ecmMode(x, f) !== 'off')); if (!T) continue;
+      const f = T.ecms.find(f => live(T, f) && ecmMode(T, f) !== 'aa' && ecmMode(T, f) !== 'off'); if (f) { T.jam.ecm[f.id] = 1; B.ecmLinks.push({ from: o.id, to: T.id, tier: 0 }); } }
+    // 2) огонь: один модуль цели своего уровня — двигатель, орудие или радар
+    for (const o of L) for (const e of o.ecms || []) { const m = ecmMode(o, e); if (!live(o, e) || m === 'aa' || m === 'off') continue;
+      const R = ECM.R_K * ecmRadar(o);
+      const has = x => e.tier === 1 ? x.engines.some(q => !q.dead) : e.tier === 2 ? x.guns.some(g => !g.dead) : x.radars.some(q => !q.dead);
+      const T = ecmTarget(B, o, R, m, has); if (!T) continue;
+      if (e.tier === 1) { const k = leastJam(T.engines, T.jam.eng, (q, i) => i); if (k != null) T.jam.eng[k] = (T.jam.eng[k] || 0) + 1; }
+      else if (e.tier === 2) { const k = leastJam(T.guns, T.jam.gun, g => g.id); if (k != null) T.jam.gun[k] = (T.jam.gun[k] || 0) + 1; }
+      else { const k = leastJam(T.radars, T.jam.radar, (q, i) => i); if (k != null) T.jam.radar[k] = (T.jam.radar[k] || 0) + 1; }
+      stat(o, 'ecmJam'); B.ecmLinks.push({ from: o.id, to: T.id, tier: e.tier }); }
+    // 3) итог: тяга — доля тяги двигателей с ×0,5 за каждый РЭБ на двигателе; радар — лучший модуль с −20 % за РЭБ, не ниже 20 %; ракеты — не дальше радара
+    for (const o of L) {
+      const W = o.engines.filter(q => !q.dead), wS = W.reduce((a, q) => a + q.w, 0);
+      const k = wS > 0 ? o.engines.reduce((a, q, i) => a + (q.dead ? 0 : q.w * Math.pow(ECM.ENG_K, o.jam.eng[i] || 0)), 0) / wS : 1;
+      if (o.accel0 == null) o.accel0 = o.accel;
+      o.accel = o.accel0 * k; o.turnW = turnRateOf(o.accel);
+      const RL = o.radars.filter(q => !q.dead);
+      o.radarR = RL.length ? Math.max(...o.radars.map((q, i) => q.dead ? 0 : radarRange(q.tier) * Math.max(ECM.RADAR_MIN, 1 - ECM.RADAR_K * (o.jam.radar[i] || 0)))) : o.radarBase;
+      for (const g of o.guns) if (g.key === 'gun_missile') g.range = Math.min(g.range0, o.radarR || g.range0);
+    }
+  }
   function refit(s) {
     if (s.craft) return;                                                        // у аппарата одна палуба — разрушена, и он погиб
     const gone = new Set(s.decks.filter(d => d.dead).map(d => d.r + ':' + d.c));
     const D = Object.assign({}, s.D, { decks: s.D.decks.map(dk => gone.has(dk[0] + ':' + dk[1]) ? [dk[0], dk[1], []] : dk) });
     const st = shipStats(D, designFuel(D));
-    s.accel = st.accel || 0; s.turnW = turnRateOf(s.accel);
+    s.accel = st.accel || 0; s.turnW = turnRateOf(s.accel); s.accel0 = s.accel;
+    for (const L of [s.engines, s.radars, s.ecms]) for (const m of L || []) if (gone.has(m.deck[0] + ':' + m.deck[1])) m.dead = true;
     if (s.tbl) s.tot = shipTotals(s.tbl, D, 1, null, 1, 1);                     // выработка и потребление — без разрушенных палуб
     for (const g of s.guns) if (gone.has(g.deck[0] + ':' + g.deck[1])) g.dead = true;
     for (const h of s.shields) if (gone.has(h.deck)) { h.dead = true; h.charge = 0; }
@@ -312,6 +374,7 @@ const BattleSim = (() => {
     if (vsCraft) { stat(by, 'dmgToCraft', taken); if (gun) statW(by, gun, 'dmgCraft', taken); }
     else if (by && by.craft && !own) stat(by, 'dmgToShip', taken);
     if (taken > 0) B.lastDmgT = B.t;
+    if (taken > 0 && by && !own && !s.craft) { const src = by.craft ? by.craft.parent : by.id, M = s.dmgBy = s.dmgBy || {}; M[src] = (M[src] || 0) + taken; }   // цель РЭБ в авторежиме (ecmStep)
     stat(s, 'dmgTaken', taken); if (by && !vsCraft) { stat(by, own ? 'dmgFriendly' : 'dmgDecks', taken); if (gun) statW(by, gun, own ? 'ff' : 'dmg', taken); else if (own) stat(by, 'ff_' + kind, taken); }
     if (s.decks.some(d => d.dead && !d.counted)) { for (const d of s.decks) if (d.dead) d.counted = true; refit(s); }
     const cit = s.decks.find(d => d.sector === CITADEL_SECTOR);
@@ -424,7 +487,7 @@ const BattleSim = (() => {
       if (T.kind === 'missile') statW(s, g.key, 'aaFire');
       g.beam = { T: T.id, Tm: T.kind === 'missile' ? T : null, Tg: T.ghost ? T : null, until: B.t + A.time, next: B.t + (T.kind === 'missile' || T.ghost ? 0 : 1), n: A.hits };
     }
-    statW(s, g.key, 'shots'); g.ready = g.key === 'gun_energy' || g.key === 'gun_kinetic' ? B.t : B.t + gunCycle(g.key); s.shotT = B.t;   // кинетика — по обойме (конец очереди)   // перезарядка — после выстрела (gunCycle); луч — по заряду (gunCharge)
+    statW(s, g.key, 'shots'); g.ready = g.key === 'gun_energy' || g.key === 'gun_kinetic' ? B.t : B.t + gunCycle(g.key) * jamK(s, g); s.shotT = B.t;   // кинетика — по обойме (конец очереди)   // перезарядка — после выстрела (gunCycle); луч — по заряду (gunCharge)
     return true;
   }
   function launchShell(B, s, g) {
@@ -518,7 +581,7 @@ const BattleSim = (() => {
     if (g.q == null) g.q = 1;
     if (g.q >= 1 || g.dead || g.beam) return;                                    // заряжается, когда луч погас
     const rate = (PART_ENERGY_VALUE[g.key] || [])[g.tier - 1] || 0, want = rate * dt, take = Math.min(want, Math.max(0, (s.store || 0) - (s.keepE || 0)));   // сверх остатка на ЖО
-    s.store -= take; stat(s, 'gunEnergy', take); g.q = Math.min(1, g.q + take / Math.max(1e-9, rate * gunReload(g.key)));
+    s.store -= take; stat(s, 'gunEnergy', take); g.q = Math.min(1, g.q + take / Math.max(1e-9, rate * gunReload(g.key) * jamK(s, g)));
     if (take < want * 0.999) { stat(s, 'chargeSlowSec', dt); s.holdThrust = B.t + 0.3; }
   }
   function gunsStep(B, s, dt) {
@@ -529,7 +592,7 @@ const BattleSim = (() => {
       if (g.burst) { while (g.burst && g.burst.i < g.burst.n && B.t >= g.burst.next) {
           const Bu = g.burst; if (Bu.hold && Bu.i > 0 && !(s.manualAim && s.manualAim.at > Bu.lastT)) { g.burst = null; g.ready = Bu.lastT + Bu.gap; break; }   // отпустили кнопку
           launchShell(B, s, g); if (!g.burst) break; g.burst.i++; g.mag--; g.burst.lastT = B.t; g.burst.next += g.burst.gap; }
-        if (g.burst && (g.burst.i >= g.burst.n || !(g.mag > 0))) { const Bu = g.burst; g.burst = null; g.ready = g.mag > 0 ? Bu.lastT + Bu.gap : Bu.lastT + gunReload(g.key); } }   // обойма пуста — перезарядка
+        if (g.burst && (g.burst.i >= g.burst.n || !(g.mag > 0))) { const Bu = g.burst; g.burst = null; g.ready = g.mag > 0 ? Bu.lastT + Bu.gap : Bu.lastT + gunReload(g.key) * jamK(s, g); } }   // обойма пуста — перезарядка
       if (g.beam) { if (B.t >= g.beam.next && g.beam.n > 0) { beamHit(B, s, g); if (g.beam) { g.beam.n--; g.beam.next += 1; } } if (g.beam && (B.t >= g.beam.until && !(g.beam.n > 0))) g.beam = null; }
       // РЕЖИМЫ ОРУДИЙ КОРАБЛЯ ИГРОКА (слова пользователя 2026-12-27: «каждое из орудий по умолчанию стоит в режиме автоматического огня, игрок лишь
       // управляет траекторией; нажатие по орудию переводит его в ручной режим, ещё нажатие вовсе отключает»; «орудия на ручном режиме стреляют, когда игрок
@@ -723,8 +786,10 @@ const BattleSim = (() => {
     return (K_COLLIDE = dur / (0.5 * (m / 2) * v * v * 0.5));                   // урон = K·E·½ (сектора равны) = dur
   }
   const sectorLeft = (s, sec) => { const eff = effSector(s, sec); return s.decks.filter(d => !d.dead && d.sector === eff).reduce((a, d) => a + d.dur - d.dmg, 0); };
+  // СКВОЗЬ КОРАБЛИ В РЕЖИМЕ ПОЛЁТА (слово пользователя 2026-12-31: «в режиме полёта столкновения кораблей нужно отключить — проходят сквозь, а в режиме боя
+  // сталкиваются»): корабль игрока с ghost (не в ручном режиме боя) в столкновениях не участвует
   function collisions(B) {
-    const L = B.ships.filter(o => alive(o) && !o.craft);                         // аппараты малы и вёртки — столкновения не считаем
+    const L = B.ships.filter(o => alive(o) && !o.craft && !o.ghost);             // аппараты малы и вёртки — столкновения не считаем
     for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
       const a = L[i], b = L[j], R = a.r + b.r, dh = ((b.h + (b.dodge || 0)) - (a.h + (a.dodge || 0))) / HULL_FLAT;
       if (Math.abs(dh) >= R) continue;
@@ -879,6 +944,9 @@ const BattleSim = (() => {
     const T = pick.o, ownR = Math.max(...lead.guns.filter(g => !g.dead).map(g => g.range), 1), foeR = Math.max(0, ...T.guns.filter(g => !g.dead).map(g => g.range));
     let R = ownR * 0.9 > foeR * AI.OUTRANGE ? Math.min(ownR * 0.9, Math.max(prefRange(lead), foeR * AI.OUTRANGE)) : Math.min(prefRange(lead), ownR * 0.9);
     if (lead.hangar && lead.hangar.length) R = Math.max(R, AI.CARRIER_R, foeR * AI.OUTRANGE);   // носитель держится поодаль — бьют его аппараты
+    // КОРАБЛЬ РАДИОПОДАВЛЕНИЯ (модулей РЭБ больше, чем орудий — ecmShip; орудие одно-два — на бой один на один и ПВО, слово пользователя 2026-12-31; слово пользователя 2026-12-31: «уклоняется от боя, воздействуя на корабли на расстоянии, помогая
+    // союзникам»): держится на ECM.STAND радиуса подавления от цели — внутри действия РЭБ (50 % радара), как можно дальше от её орудий
+    if (ecmShip(lead)) R = ECM.STAND * ECM.R_K * ecmRadar(lead);
     W.orbit = (W.orbit || (B.rng() < 0.5 ? -1 : 1));
     // УГОЛ АТАКИ — С ОГЛЯДКОЙ НА СВОИХ (слово пользователя 2026-12-26: «чтоб ракеты не били по своим, важно держать дистанцию между членами
     // звена и так же важно правильно выбирать угол атаки относительно других союзников, куда вообще летит звено, чтоб не мешать другим звеньям»):
@@ -1327,6 +1395,7 @@ const BattleSim = (() => {
 
   function step(B, dt) {
     if (B.over) return;
+    ecmStep(B);
     aiStep(B, dt); if (B.over) return;
     B.ag = B.ai ? avoidGrid(B, dt) : null;
     for (const s of B.ships) if (alive(s)) stepShip(B, s, dt);

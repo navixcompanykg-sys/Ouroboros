@@ -135,6 +135,8 @@ const World = WORLD_SHARED || (() => {
       // кредит = крипта, единица одна). Первая колония игрока стартового капитала COL.CRYPTO_START уже не получает —
       // кошелёк заведён (Colony.purseFunded).
       state.crypto = PLAYER_START_CRYPTO;
+      // ВЫБОР СТАРТА (слово пользователя 2026-12-31): перед стартом — круг знаков зодиака и корабль (start.html); до выбора страницы игры ведут туда
+      state.pickStart = true;
       // МИР ЖИВЁТ ДО ИГРОКА (слово пользователя 2026-12-18: «старт игрока делай спустя сутки со старта мира перемоткой, чтоб
       // мир был уже более-менее оживлённым»): колонии NPC и торговцы рождаются WARM_MS назад, пульс (heartbeat.js) прокручивает
       // их до «сейчас» по тактам; state.warm.t — докуда дошли (перезагрузка продолжает с него), null — готово.
@@ -376,21 +378,46 @@ const World = WORLD_SHARED || (() => {
   // как с нуля»; «где начинать — у одной из автономных колоний рандомно»): живых кораблей нет — мир (колонии NPC, торговцы) остаётся, у игрока
   // всё с нуля: колонии, флот, кошелёк, склады внаём и заказы у колоний NPC; стартовый корабль — у случайной колонии NPC, на орбите.
   // Погибшие корабли прежнего флота остаются в мире останками (state.wrecks) — их час ещё могут разобрать.
-  function restart() {
-    const L = typeof npcList === 'function' ? npcList() : (state.npc || []), e = L.length ? L[Math.floor(Math.random() * L.length)] : null;
+  // ВЫБОР СТАРТА (слова пользователя 2026-12-31: «при возрождении игрока перед стартом делаем круг, в котором он может выбрать знак зодиака (фракцию
+  // стартовую, которой будет принадлежать как гражданин колонии), и в середине круга корабль, который можно выбрать из списка или собрать свой, по
+  // умолчанию тот, что сейчас; собрать нужно на ту же сумму, стартовые ресурсы выбрать нельзя; остаток неиспользованных средств отдаётся деньгами;
+  // нельзя выбрать или собрать корабль без атомного реактора, без минимального набора скорости, комфортного для игры, и без базовых модулей»).
+  // opts = { sign — номер знака (ZODIAC), design — имя сборки }: старт у колонии этого знака (нет её — у случайной), корабль — если проходит
+  // Ship.startCheck (иначе стартовый по умолчанию), к кошельку — остаток бюджета. Без opts — прежний старт (сервер сетевой игры, старые вызовы).
+  function restart(opts) {
+    opts = opts || {};
+    const L0 = typeof npcList === 'function' ? npcList() : (state.npc || []), mine = opts.sign != null ? L0.filter(x => (x.col || x).npcSlot === +opts.sign) : [];
+    const L = mine.length ? mine : L0, e = L.length ? L[Math.floor(Math.random() * L.length)] : null;
+    const chk = opts.design && typeof Ship !== 'undefined' && Ship.startCheck && typeof partsTable === 'function' && partsTable() ? Ship.startCheck(partsTable(), findDesign(opts.design)) : null;
+    const design = chk && chk.ok ? opts.design : PLAYER_START_DESIGN, change = chk && chk.ok ? Math.max(0, Math.floor(chk.budget - chk.price)) : 0;
     state.wrecks = (state.wrecks || []).concat((state.fleet || []).filter(s => s.dead && !s.scrapped && !s.stolen));
     state.col = {};
     for (const x of L) { const c = x.col || x; const me = state.me || 'player'; if (c.held) delete c.held[me]; if (Array.isArray(c.jobs)) c.jobs = c.jobs.filter(j => j.owner !== me); }
-    state.crypto = PLAYER_START_CRYPTO; state.trader = true;
+    state.crypto = PLAYER_START_CRYPTO + change; state.trader = true;
+    if (opts.sign != null && ZODIAC[+opts.sign]) state.faction = +opts.sign;
+    // гражданство на старте — своей фракции; прежние отношения новый старт не переносит (всё с нуля)
+    state.dip = null; dip();
+    state.pickStart = false;
     state.travel = null; state.arrival = null;
     if (e) state.star = e.star;
     const planet = e ? e.planet : startPlanetIndex(state.star);
     const id = Math.max(0, ...(state.fleet || []).map(s => s.id || 0), ...(state.wrecks || []).map(s => s.id || 0)) + 1;
-    state.fleet = [{ id, fresh: true, design: PLAYER_START_DESIGN, star: state.star, planet, landed: false, fuel: 1, cargo: {}, food: null, pax: 0, mine: null, seen: {} }];
+    state.fleet = [{ id, fresh: true, design, star: state.star, planet, landed: false, fuel: 1, cargo: {}, food: null, pax: 0, mine: null, seen: {} }];
     state.active = id; state.ship = { planet, landed: false };
     save();
-    return { star: state.star, planet };
+    return { star: state.star, planet, design, change };
   }
+  // экран выбора старта: нужен ли (новая игра, «Начать заново»), выбранная фракция (номер знака или null)
+  const pickStart = () => !!state.pickStart;
+  // ДИПЛОМАТИЯ (Dip в npc.js): события отношений, гражданства, запреты добычи, права добычи, стычки, учтённые колонии, оборот, журнал
+  function dip() {
+    const D = state.dip = state.dip || {};
+    for (const k of ['ev', 'ban', 'mine', 'fight', 'colSeen', 'turn']) D[k] = D[k] || {};
+    D.cit = D.cit || (state.faction != null ? [state.faction] : []); D.log = D.log || [];
+    return D;
+  }
+  function askStart() { state.pickStart = true; save(); }
+  const faction = () => state.faction != null && ZODIAC[state.faction] ? state.faction : null;
 
   return {
     // ОБЩИЙ КОШЕЛЁК ИГРОКА (ТЗ §8.31) — в хранилище (state.crypto), а не только в колониях: у торговца колоний нет.
@@ -413,7 +440,7 @@ const World = WORLD_SHARED || (() => {
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
-    hitAt, setHitAt, hitLeft,
+    hitAt, setHitAt, hitLeft, pickStart, askStart, faction, dip,
     ship: () => state.ship || null,
     currentStarId,
     currentStar: () => galaxy().stars[currentStarId()],

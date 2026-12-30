@@ -100,8 +100,7 @@ const Npc = (() => {
   // ---------- ЦВЕТ КОЛОНИИ (слово пользователя 2026-12-18: «дай 12 колониям 12 цветов») ----------
   // Цвет — по номеру места col.npcSlot (0…11), а не по звезде: погибшая колония отдаёт место, новая берёт первое свободное.
   // Старым сохранениям номер раздаётся при первом обращении. Только показ — на экономику не влияет.
-  const NPC_COLORS = ['#ff5a5a', '#ff9f3a', '#ffd83a', '#9be83a', '#2fd47a', '#2fe0d0',
-    '#3ab4ff', '#4a6dff', '#9a5aff', '#e05aff', '#ff5ab4', '#c8a07a'];
+  const NPC_COLORS = ZODIAC.map(z => z.color);   // цвет места = цвет его знака по стихии (ZODIAC, data.js)
   function slotOf(col) {
     if (!col) return null;
     if (col.npcSlot == null) {
@@ -112,6 +111,17 @@ const Npc = (() => {
     return col.npcSlot;
   }
   const colorOf = col => { const s = slotOf(col); return s == null ? null : NPC_COLORS[s % NPC_COLORS.length]; };
+  // ЗНАК ЗОДИАКА КОЛОНИИ (фракция, ZODIAC в data.js) — по тому же месту, что и цвет
+  const signOf = col => { const s = slotOf(col); return s == null ? null : ZODIAC[s % ZODIAC.length]; };
+  // ЗНАК ЛЮБОГО ХОЗЯЙСТВА: колония NPC — свой; её вахта или станция — знак дома (npcHome); станция торговца — знак колонии его системы;
+  // колония игрока — знак фракции игрока (World.faction), не выбран — нет
+  function signFor(col) {
+    if (!col) return null;
+    if (col.npcSlot != null || (col.npc && !col.station && col.npcHome == null && col.trader == null)) return signOf(col);
+    if (col.npcHome != null) { const h = homeCol(col.npcHome); return h ? signOf(h) : null; }
+    if (col.trader != null) { const t = World.traderList().find(x => x.id === col.trader); const h = t && homeCol(t.colStar); return h ? signOf(h) : null; }
+    const f = World.faction ? World.faction() : null; return f != null ? ZODIAC[f] : null;
+  }
   // Колония NPC по звезде её дома (вахты и станции помнят дом в col.npcHome / владельце 'npc:<звезда>').
   const homeCol = star => { const e = World.npcList().find(x => x.star === star); return e ? e.col : null; };
   // Хозяйства колоний NPC у звезды: [{ planet, col — то, что стоит на теле, home — колония-хозяин, color, pop, sub }].
@@ -176,7 +186,7 @@ const Npc = (() => {
     return World.npcList().map(e => {
       let pop = e.col.pop || 0;
       for (const k in e.col.npcSubs || {}) pop += e.col.npcSubs[k].pop || 0;
-      return { star: e.star, color: colorOf(e.col), pop };
+      return { star: e.star, color: colorOf(e.col), pop, sign: signOf(e.col) };
     });
   }
   // Цвет корабля по хозяину (shipsView: v.home — звезда дома): флот колонии — цвет колонии; торговец — цвет колонии ЕГО
@@ -1805,6 +1815,7 @@ const Npc = (() => {
   }
   function bankShipBuy(tbl, name, S, purse, now) {
     const q = bankShipQuote(tbl, name, S, now); if (q.err) return q;
+    if (Colony.isHuman(purse.owner || Colony.me()) && Colony.dipK) { q.P.price = q.price = Math.ceil(q.price * Colony.dipK(S, purse.owner || Colony.me())); }   // наценка порога отношения к игроку (Dip)
     if (q.miss) return { err: 'на бирже станции нет: ' + Object.keys(q.miss).map(r => r + ' ' + Math.ceil(q.miss[r])).join(', '), miss: q.miss };
     if (!(purse.get() >= q.price)) return { err: 'не хватает денег: нужно ' + q.price.toLocaleString('ru') };
     if (!shipPay(q.sh, q.P, purse, 'player', 'покупка игрока', now || Date.now())) return { err: 'банк не продал' };
@@ -4084,9 +4095,10 @@ const Npc = (() => {
   Core.provide('bank', { mean: exMean, exTasks, exGive, way: wayOf, stationWants, stationAsks: S => World.traderList().some(x => x.station === S), stageKeys, stageGive, slotOk, slotTake, makeUnit, makeQty, makeBuy });   // сразу: экраны читают цены до первого пульса
   // СДЕЛКИ БИРЖИ С ТРЮМОМ КОРАБЛЯ — ОДНОЙ КОМАНДОЙ (План «Ядро игры», шаг 4; прежде экран js/exchange-ui.js дописывал трюм сам после ответа биржи):
   // ck — ключ товара в трюме, lk — на бирже (пища трюма 'food' — лот 'food1'). Ответ — как у exList / exTake / exBuy.
-  function exShipSell(ship, owner, tid, ck, lk, n, own, now) {
+  // price — своя цена лота за штуку (слово пользователя 2026-12-31: «при выставлении лота игроком нельзя задать свою цену»); нет — по lotPrice
+  function exShipSell(ship, owner, tid, ck, lk, n, own, now, price) {
     n = Math.min(n, (ship.cargo || {})[ck] || 0); if (!(n >= 1)) return null;
-    const L = exList(owner, tid, lk, n, own, now); if (!L) return null;
+    const L = exList(owner, tid, lk, n, own, now, +price > 0 ? { price: +price } : null); if (!L) return null;
     ship.cargo[ck] -= n; if (ship.cargo[ck] <= 1e-9) delete ship.cargo[ck];
     const P = (ship.paid || {})[ck]; if (P) { P.n -= n; if (!(P.n > 0)) delete ship.paid[ck]; }
     return L;
@@ -4102,9 +4114,162 @@ const Npc = (() => {
     Colony.add(C, hk, r.qty); P[hk] = { n: o.n + r.qty, v: (o.n * o.v + r.sum) / (o.n + r.qty) };
     return r;
   }
-  return { exShipSell, exShipBack, exShipBuy, bankShipQuote, bankShipBuy, shipLots, shipLotList, shipLotBuy, shipLotBack, SHIP_LOT, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  return { exShipSell, exShipBack, exShipBuy, bankShipQuote, bankShipBuy, shipLots, shipLotList, shipLotBuy, shipLotBack, SHIP_LOT, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, signOf, signFor, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();
 // КОЛОНИИ NPC, ВАХТЫ, СТАНЦИИ И ТОРГОВЦЫ — ШАГ ТАКТА ЯДРА (План «Ядро игры», шаг 3): тот же Npc.beat, бюджет — env.budget (0 — без предела)
 Core.stage('npc', (t, env) => Npc.beat(env.tbl, env.surfaceOf, t, env.budget || 0), 10);
 // КОМАНДЫ ЯДРА: биржа и задания банка (План «Ядро игры», шаг 4)
 Core.wrap(Npc, 'Npc', ['exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'shipLotList', 'shipLotBuy', 'shipLotBack', 'stagePick', 'stageDrop', 'stageBack']);
+
+// ===== ДИПЛОМАТИЯ (слова пользователя 2026-12-31, ТЗ §8.42) =====
+// Отношение каждой фракции (знак зодиака, ZODIAC) к игроку: −100…100 = события (state.dip.ev) + 10 за гражданство − 10, пока игрок запрещает фракции добычу
+// на своей территории. События: сбитый корабль фракции −4; агрессия без уничтожения −1 за стычку; своя колония в системе, где есть фракция, −10 (раз при
+// основании); торговля и задания +1 за каждые 10 000 оборота (остаток меньше 10 000 копится). Пороги (band) — что фракция разрешает. Числа — слова
+// пользователя; «резкие» множители цен — его выбор из предложенных (2026-12-31). Земля на чужой планете (право на гекс, налог 20 %) — План, этап 2.
+const Dip = (() => {
+  const DAY = 86400000, CIT_MAX = 2, CIT_K = 10, BAN_K = 10, TURN_STEP = 10000, RANSOM_PT = 10000, FIGHT_GAP = 10 * 60 * 1000;
+  const D = () => World.dip();
+  const clamp = v => Math.max(-100, Math.min(100, v));
+  // фракция хозяина: 'npc:<звезда>' — колония этой звезды; 'trader:<номер>' — колония системы торговца
+  function signOfOwner(o) {
+    o = String(o || ''); const W = World.npcList();
+    if (o.startsWith('npc:')) { const e = W.find(x => x.star === +o.slice(4)); return e ? Npc.slotOf(e.col) : null; }
+    if (o.startsWith('trader:')) { const t = World.traderList().find(x => x.id === +o.slice(7)); const e = t && W.find(x => x.star === t.colStar); return e ? Npc.slotOf(e.col) : null; }
+    return null;
+  }
+  // фракция колонии NPC, её вахты или станции торговца; своя колония и колонии игроков — null
+  const signOfCol = col => !col || (!col.npc && !col.station) || Colony.isPlayerCol(col) ? null : (S => S ? S.i : null)(Npc.signFor(col));
+  const homeOf = i => World.npcList().find(x => x.col && x.col.npcSlot === i) || null;
+  const cit = () => D().cit;
+  const base = i => D().ev[i] || 0;
+  const rel = i => i == null ? 0 : clamp(base(i) + (cit().includes(i) ? CIT_K : 0) - (D().ban[i] ? BAN_K : 0));
+  function add(i, d, why) {
+    if (i == null || !d) return; const E = D().ev;
+    E[i] = Math.max(-200, Math.min(200, (E[i] || 0) + d));
+    const L = D().log; L.push({ t: Date.now(), i, d, why }); if (L.length > 60) L.splice(0, L.length - 60);
+    if (typeof Core !== 'undefined' && Core.emit) Core.emit('note', { text: ZODIAC[i].sym + ' ' + ZODIAC[i].name + ': отношение ' + (d > 0 ? '+' : '') + d + ' (' + why + ') → ' + rel(i) });
+  }
+  // ЧТО РАЗРЕШАЕТ ФРАКЦИЯ ПРИ ОТНОШЕНИИ r (слова пользователя): пороги снизу вверх, права выше нуля копятся
+  function band(r) {
+    const B = { r, war: r <= -80, noTrade: r < -60, buyK: 1, noLand: r < 0, noMine: r < -40, mineK: 1, noTasks: r < -20, taskK: 1,
+      citBuy: r >= 20, citFree: r >= 60, special: r >= 40, landK: 1, tax: 0.2, mineFree: r >= 80, name: '' };
+    if (r <= -80) B.name = 'война: на посадке — выкуп или бой';
+    else if (r < -60) B.name = 'не торгуют и не производят для вас; посадка, ремонт и заправка — можно';
+    else if (r < -40) { B.buyK = 1.5; B.name = 'всё дороже на 50 %, земли и добычи нет'; }
+    else if (r < -20) { B.buyK = 1.2; B.mineK = 1.2; B.name = 'всё дороже на 20 %, земли нет, добыча дороже, заданий нет'; }
+    else if (r < 0) { B.taskK = 0.7; B.name = 'земли нет, цены обычные, задания на 30 % дешевле'; }
+    else if (r < 20) B.name = 'земля и задания доступны';
+    else if (r < 40) B.name = 'можно купить гражданство';
+    else if (r < 60) B.name = 'хорошие отношения (спецзадания — позже)';
+    else if (r < 80) { B.buyK = 0.8; B.name = 'гражданство бесплатно, цены на 20 % ниже'; }
+    else { B.buyK = 0.8; B.landK = 0.5; B.tax = 0.1; B.name = 'земля вдвое дешевле, налог 10 %, добыча без платы'; }
+    return B;
+  }
+  const bandOf = i => band(rel(i));
+  // оборот торговли и заданий: +1 за каждые полные 10 000 (мелкие сделки копятся, пока не наберут 10 000)
+  function turnover(i, sum) {
+    if (i == null || !(sum > 0)) return; const T = D().turn; T[i] = (T[i] || 0) + sum;
+    const n = Math.floor(T[i] / TURN_STEP); if (n >= 1) { T[i] -= n * TURN_STEP; add(i, n, 'оборот ' + (n * TURN_STEP).toLocaleString('ru')); }
+  }
+  // стычка с кораблём фракции: −1 раз за стычку (новая — после FIGHT_GAP без огня); уничтожен — итого −4
+  function aggress(owner, shipId) {
+    const i = signOfOwner(owner); if (i == null) return; const F = D().fight, k = String(shipId), now = Date.now();
+    if (!F[k] || now - F[k] > FIGHT_GAP) add(i, -1, 'агрессия против корабля');
+    F[k] = now; World.save();
+  }
+  function kill(owner, shipId) {
+    const i = signOfOwner(owner); if (i == null) return; const F = D().fight, k = String(shipId);
+    add(i, F[k] ? -3 : -4, 'уничтожен корабль'); delete F[k]; World.save();
+  }
+  // СВОЯ КОЛОНИЯ В СИСТЕМЕ ФРАКЦИИ: −10 каждой фракции, у которой в этой системе есть хозяйство (колония, вахта, станция) — раз при основании
+  function step() {
+    const S = D().colSeen; let ch = false;
+    for (const e of World.colonyList()) {
+      const k = e.star + ':' + e.planet; if (S[k]) continue;
+      const signs = new Set(); for (const o of Npc.ownedAt(e.star)) { const z = Npc.signFor(o.col); if (z) signs.add(z.i); }
+      for (const t of World.traderList()) if (t.station && t.station.star === e.star) { const z = Npc.signFor(t.station); if (z) signs.add(z.i); }
+      S[k] = [...signs]; ch = true; for (const i of signs) add(i, -10, 'ваша колония в системе ' + ((World.galaxy().stars[e.star] || {}).name || ''));
+    }
+    if (ch) World.save();
+  }
+  // ГРАЖДАНСТВО: на старте — своей фракции (World.restart); купить — при 20+ (цена — суточная прибыль колонии фракции), при 60+ — даром; не больше двух
+  function citPrice(i, surf) {
+    const e = homeOf(i); if (!e) return null;
+    if (bandOf(i).citFree) return 0;
+    let p = 0; try { const d = Colony.dashboard(e.col, surf); p = Math.max(0, (d.profit || 0) * COL.DAY_TICKS); } catch (_) { p = 0; }
+    return Math.ceil(p);
+  }
+  function citBuy(i, surf, purse) {
+    i = +i; const C = cit(); if (C.includes(i)) return { err: 'вы уже гражданин' }; if (C.length >= CIT_MAX) return { err: 'гражданств не больше ' + CIT_MAX };
+    if (rel(i) < 20) return { err: 'нужно отношение 20 и выше' };
+    const e = homeOf(i); if (!e) return { err: 'у фракции сейчас нет колонии' };
+    const price = citPrice(i, surf); if (price > 0 && !(purse.get() >= price)) return { err: 'не хватает денег: нужно ' + price.toLocaleString('ru') };
+    if (price > 0) { purse.set(purse.get() - price); e.col.crypto = (e.col.crypto || 0) + price; }
+    C.push(i); World.save();
+    return { ok: true, price };
+  }
+  // ЗАПРЕТ ДОБЫЧИ ФРАКЦИИ НА ВАШЕЙ ТЕРРИТОРИИ: −10, пока действует (rel); по умолчанию разрешено
+  function setBan(i, on) { i = +i; if (on) D().ban[i] = Date.now(); else delete D().ban[i]; World.save(); return rel(i); }
+  const banned = i => i != null && !!D().ban[i];
+  // ПРАВО ДОБЫЧИ КОРАБЛЯМИ НА ПЛАНЕТАХ ФРАКЦИИ НА СУТКИ: 5 % её баланса (× наценка порога); 80+ — без платы; ниже −40 — не продают
+  function minePrice(i) { const e = homeOf(i), B = bandOf(i); if (!e || B.noMine) return null; return B.mineFree ? 0 : Math.ceil(0.05 * Math.max(0, e.col.crypto || 0) * B.mineK); }
+  function mineBuy(i, purse) {
+    i = +i; const e = homeOf(i), p = minePrice(i); if (p == null) return { err: e ? 'фракция не разрешает вам добычу' : 'у фракции сейчас нет колонии' };
+    if (p > 0 && !(purse.get() >= p)) return { err: 'не хватает денег: нужно ' + p.toLocaleString('ru') };
+    if (p > 0) { purse.set(purse.get() - p); e.col.crypto = (e.col.crypto || 0) + p; turnover(i, p); }
+    D().mine[i] = Date.now() + DAY; World.save(); return { ok: true, price: p, until: D().mine[i] };
+  }
+  const mineOk = i => i != null && (bandOf(i).mineFree || (D().mine[i] || 0) > Date.now());
+  // ВОЙНА (−80 и ниже): выкуп при посадке — 10 000 за каждый пункт до −79 (слово пользователя), отношение становится −79
+  function ransomOf(i) { const r = rel(i); return r <= -80 ? (-79 - r) * RANSOM_PT : 0; }
+  function ransom(i, purse) {
+    i = +i; const p = ransomOf(i); if (!(p > 0)) return { ok: true, price: 0 };
+    if (!(purse.get() >= p)) return { err: 'не хватает денег: нужно ' + p.toLocaleString('ru') };
+    const e = homeOf(i); purse.set(purse.get() - p); if (e) e.col.crypto = (e.col.crypto || 0) + p;
+    add(i, -79 - rel(i), 'выкуп'); World.save(); return { ok: true, price: p };
+  }
+  // ЗЕМЛЯ НА ПЛАНЕТЕ ФРАКЦИИ (слова пользователя 2026-12-31: «купить право постройки на гексе, где уже есть у фракции колония. Каждый гекс стоит суточной
+  // прибыли среднего гекса планеты и потом 20 % налог на добычу чистой продукцией (поступает на склад колонии владельца) — выдаётся в инвентарь, действует
+  // сутки, потом аннулируется (без сноса постройки)»; «80…100 земля дешевле, налог ниже» — −50 % и 10 %; земли нет при отношении ниже нуля).
+  // Право — запись state.dip.land { star, planet, q, r, o — хозяин планеты, i, until, used }; заложенная по нему стройка помнит хозяина (site.tax → b.tax),
+  // налог с добычи здания — в такте колонии (colony.js, «1. добыча»). Сутки прошли, право не использовано — пропадает.
+  // Суточная прибыль среднего гекса: на каждом гексе — лучшая из четырёх шахт 1 уровня (Colony.mineOutput) по ценности сырья, среднее × тактов в сутках.
+  const MINES = ['mine_s', 'mine_c', 'mine_e', 'mine_b'];
+  function hexDay(surf) {
+    if (!surf || !surf.hexes) return 0; let sum = 0, n = 0;
+    for (const h of surf.hexes) { if (h.deck) continue; let best = 0;
+      for (const k of MINES) { const o = Colony.mineOutput(h, k, 1); let v = 0; for (const r in o) v += o[r] * (RESOURCE_VALUE[r] || 0); best = Math.max(best, v); }
+      sum += best; n++; }
+    return n ? sum / n * COL.DAY_TICKS : 0;
+  }
+  const lands = () => { const L = D().land = (D().land || []).filter(x => x.used || x.until > Date.now()); return L; };
+  const landAt = (star, planet, q, r) => lands().find(x => !x.used && x.star === star && x.planet === planet && x.q === q && x.r === r) || null;
+  const landPlanet = (star, planet) => lands().some(x => !x.used && x.star === star && x.planet === planet);
+  function landPrice(star, planet, surf) {
+    const o = World.planetOwner(star, planet), i = signOfOwner(o); if (i == null) return { err: 'планета не принадлежит фракции' };
+    const B = bandOf(i); if (B.noLand) return { err: 'фракция не продаёт вам землю (отношение ' + rel(i) + ', нужно 0 и выше)', i };
+    return { i, o, price: Math.ceil(hexDay(surf) * B.landK), tax: B.tax };
+  }
+  function landBuy(star, planet, q, r, surf, purse) {
+    const P = landPrice(star, planet, surf); if (P.err) return P;
+    const hex = surf && surf.hexes.find(h => h.q === q && h.r === r); if (!hex || hex.deck) return { err: 'нет такого гекса' };
+    if (Colony.hexBuilt(star, planet, hex)) return { err: 'гекс застроен' };
+    if (landAt(star, planet, q, r)) return { err: 'право на этот гекс у вас уже есть' };
+    if (!(purse.get() >= P.price)) return { err: 'не хватает денег: нужно ' + P.price.toLocaleString('ru') };
+    const e = homeOf(P.i); purse.set(purse.get() - P.price); if (e) e.col.crypto = (e.col.crypto || 0) + P.price; turnover(P.i, P.price);
+    const x = { star, planet, q, r, o: P.o, i: P.i, until: Date.now() + DAY, used: false }; lands().push(x); World.save();
+    return { ok: true, price: P.price, until: x.until };
+  }
+  function landUse(star, planet, q, r) { const x = landAt(star, planet, q, r); if (x) { x.used = true; World.save(); } return x; }
+  // налог с добычи здания на чужой земле: 20 %, при отношении 80+ — 10 %; колония хозяина — дом фракции или станция торговца
+  const taxRate = o => { const i = signOfOwner(o); return i == null ? 0.2 : bandOf(i).tax; };
+  function taxCol(o) {
+    o = String(o || ''); if (o.startsWith('npc:')) { const e = World.npcList().find(x => x.star === +o.slice(4)); return e ? e.col : null; }
+    if (o.startsWith('trader:')) { const t = World.traderList().find(x => x.id === +o.slice(7)); return t ? t.station : null; }
+    return null;
+  }
+  return { rel, band, bandOf, signOfOwner, signOfCol, homeOf, cit, citPrice, citBuy, setBan, banned, minePrice, mineBuy, mineOk, ransomOf, ransom,
+    aggress, kill, turnover, step, add, log: () => D().log, CIT_MAX, TURN_STEP,
+    hexDay, lands, landAt, landPlanet, landPrice, landBuy, landUse, taxRate, taxCol };
+})();
+Core.wrap(Dip, 'Dip', ['citBuy', 'setBan', 'mineBuy', 'ransom', 'aggress', 'kill', 'landBuy']);

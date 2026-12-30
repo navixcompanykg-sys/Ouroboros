@@ -50,6 +50,32 @@ const BattleDraw = (() => {
     }
     for (const d of B.debris) { const p = toS(d.x, d.y, d.h); if (p.behind) continue; ctx.fillStyle = 'rgba(180,170,160,0.7)'; ctx.fillRect(p.x - 1, p.y - 1, 2, 2); }
   }
+  // РЭБ (слово пользователя 2026-12-31: «воздействие РЭБ нужно анимировать каким-то радиолучом от корабля к кораблю и всколыханиями электричества вокруг
+  // корабля, на который воздействуют»): по связям шага ядра (B.ecmLinks: from, to, tier; 0 — анти-РЭБ) — волнистая линия, бегущая от корабля к цели, и
+  // ломаные разряды вокруг цели. Цвет по уровню: 1 — двигатели (бирюзовый), 2 — орудия (сиреневый), 3 — радар (жёлтый), анти-РЭБ — белый.
+  const ECM_COL = ['rgba(235,240,255,', 'rgba(90,240,220,', 'rgba(200,140,255,', 'rgba(255,225,90,'];
+  function ecm(ctx, B, toS, kAt) {
+    const L = B.ecmLinks; if (!L || !L.length) return;
+    const ship = id => B.ships.find(x => x.id === id), t = B.t, hit = new Map();
+    for (const l of L) { const A = ship(l.from), T = ship(l.to); if (!A || !T) continue;
+      const a = toS(A.x, A.y, hOf(A)), b = toS(T.x, T.y, hOf(T)); if (a.behind || b.behind) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy); if (len < 4) continue;
+      const nx = -dy / len, ny = dx / len, C = ECM_COL[l.tier] || ECM_COL[1], n = Math.max(8, Math.floor(len / 6)), amp = 3 + l.tier, ph = t * 18 + l.from * 1.7;
+      ctx.lineWidth = 1.2; ctx.strokeStyle = C + '0.55)'; ctx.beginPath();
+      for (let i = 0; i <= n; i++) { const u = i / n, w = Math.sin(u * len / 9 - ph) * amp * Math.sin(Math.PI * u); const x = a.x + dx * u + nx * w, y = a.y + dy * u + ny * w; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      ctx.stroke();
+      // бегущие «пакеты» волны к цели
+      for (let k = 0; k < 3; k++) { const u = ((t * 1.6 + k / 3 + l.from * 0.13) % 1); ctx.fillStyle = C + '0.9)'; ctx.beginPath(); ctx.arc(a.x + dx * u, a.y + dy * u, 1.6, 0, Math.PI * 2); ctx.fill(); }
+      hit.set(l.to, (hit.get(l.to) || []).concat(l.tier)); }
+    // всполохи электричества вокруг цели: ломаные дуги по кругу, меняются каждые 0,08 с
+    for (const [id, tiers] of hit) { const T = ship(id); if (!T) continue; const p = toS(T.x, T.y, hOf(T)); if (p.behind) continue;
+      const R = Math.max(8, (T.r || 2) * kAt(T.x, T.y, hOf(T)) * 1.3), fr = Math.floor(t / 0.08);
+      for (let j = 0; j < 3 + tiers.length * 2; j++) { const r = q => { const v = Math.sin((fr * 13.7 + j * 7.1 + id * 3.3 + q) * 12.9898) * 43758.5453; return v - Math.floor(v); };
+        const C = ECM_COL[tiers[j % tiers.length]] || ECM_COL[1], a0 = r(1) * Math.PI * 2, span = 0.5 + r(2) * 0.6;
+        ctx.strokeStyle = C + (0.5 + r(3) * 0.5) + ')'; ctx.lineWidth = 1; ctx.beginPath();
+        for (let i = 0; i <= 6; i++) { const aa = a0 + span * i / 6, rr = R * (0.92 + r(10 + i) * 0.28); const x = p.x + Math.cos(aa) * rr, y = p.y + Math.sin(aa) * rr; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+        ctx.stroke(); } }
+  }
   // аппарат — треугольник по виду: истребитель мелкий, бомбардировщик крупнее
   function craft(ctx, s, p, L) {
     ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(s.heading || Math.atan2(s.vy, s.vx));
@@ -83,5 +109,5 @@ const BattleDraw = (() => {
       `<table><tr><th>Сторона</th><th>Корабль</th><th>Итог</th><th>Прочность</th><th>Урон по кораблям</th><th>Урон по аппаратам</th><th>Получено</th><th>Убито кораблей / аппаратов</th><th>Аппараты: всего / погибло / урон по кораблям</th></tr>${rows}</table>` +
       (crRows ? `<div style="margin-top:10px"><b>Аппараты по видам</b></div><table><tr><th>Сторона</th><th>Аппарат</th><th>В бою / погибло</th><th>В палубы кораблей</th><th>В щиты</th><th>По аппаратам</th><th>Сбито ракет</th><th>Уничтожено кораблей / аппаратов</th></tr>${crRows}</table>` : '');
   }
-  return { SIDE, hOf, shots, fx, craft, bars, report };
+  return { SIDE, hOf, shots, fx, ecm, craft, bars, report };
 })();

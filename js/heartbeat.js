@@ -63,6 +63,12 @@
     if (!tbl || warming) return;
     Core.setSurfaces(surfaceOf);
     if (typeof Npc !== 'undefined' && warmUp()) return;
+    if (typeof Dip !== 'undefined') { try { Dip.step(); } catch (err) { console.error('дипломатия', err); } }   // своя колония в системе фракции — −10 (Dip.step)
+    // ПОГИБЛИ ВСЕ КОРАБЛИ (слово пользователя 2026-12-31: «выбор на старте… и возрождение после смерти — потери всех кораблей; при этом колонии игрока тоже все
+    // снимаются»): сразу выбор старта; новый старт (World.restart) снимает флот, колонии, склады внаём и заказы игрока
+    { const F = World.fleet(); if (F.length && F.every(s => s.dead) && World.askStart && !World.pickStart()) World.askStart(); }
+    // ВЫБОР СТАРТА (World.pickStart, start.html): мир прокручен — новая игра и «Начать заново» сперва выбирают знак и корабль
+    if (World.pickStart && World.pickStart() && !/start.html$/.test(location.pathname) && window.top === window) { location.replace('start.html'); return; }
     // Стартовая колония: игрок начинает на своей планете, и хозяйство у него уже есть — вместе
     // со стартовым капиталом (ТЗ §8.8). Ставится один раз, общим кодом из colony.js.
     // ТАКТ МИРА — ЯДРО (js/core.js Core.tick, План «Ядро игры», шаг 3): start (стартовая колония) → npc (двенадцать чужих колоний,

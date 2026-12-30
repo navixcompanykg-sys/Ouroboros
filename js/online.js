@@ -78,7 +78,7 @@
   // не уходят на сервер: обёртки сети сами (сделки — /api/rpc) и чтение/служебное
   const NO_SEND = new Set(['World.towSync', 'Ship.advance', 'Colony.advance', 'Colony.refitStep', 'Ship.rememberHull', 'Ship.ensureStart', 'Ship.ensureStartColony']);   // такты — сервер ведёт сам
 
-  const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks'];
+  const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart'];   // фракция и дипломатия — свои у игрока (Dip)
   const designs = () => localStorage.getItem('ouro.v3.ships');
   // ---------- предметы общего мира и их адреса (game-server.js entity) ----------
   let where = new Map();
@@ -127,12 +127,13 @@
     return r.ret;
   }
   // Действия, которые всегда меняют общий мир (биржа, задания банка, груз в космосе), и действия над чужим предметом (колония NPC, станция)
-  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'shipLotList', 'shipLotBuy', 'shipLotBack'], World: ['lootTake', 'lootAdd', 'amTake'] };
+  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'shipLotList', 'shipLotBuy', 'shipLotBack'], World: ['lootTake', 'lootAdd', 'amTake', 'restart'],   // новый старт (выбор знака и корабля) — у сервера: место корабля его
+    Dip: ['citBuy', 'mineBuy', 'ransom', 'landBuy'] };   // дипломатия: деньги — в казну колонии фракции (общий мир)
   const WHEN_SHARED = { Colony: ['trade', 'taskPost', 'taskCancel', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder', 'yardTake'],
     Ship: ['refuel', 'recharge', 'load', 'unload', 'unloadOne', 'tpFill'] };
   function wrap() {
     // Colony, Ship, Npc, World — объявлены const в своих файлах: на window их нет, берём по имени
-    const OBJ = { Colony: typeof Colony !== 'undefined' ? Colony : null, Ship: typeof Ship !== 'undefined' ? Ship : null, Npc: typeof Npc !== 'undefined' ? Npc : null, World };
+    const OBJ = { Colony: typeof Colony !== 'undefined' ? Colony : null, Ship: typeof Ship !== 'undefined' ? Ship : null, Npc: typeof Npc !== 'undefined' ? Npc : null, World, Dip: typeof Dip !== 'undefined' ? Dip : null };
     for (const [o, list] of Object.entries(ALWAYS)) for (const n of list) { const O = OBJ[o]; if (!O || typeof O[n] !== 'function') continue; const f = O[n];
       O[n] = function (...a) { const r = call(o + '.' + n, a); return r === undefined && a.some(x => typeof x === 'function') ? f.apply(this, a) : r; }; }
     for (const [o, list] of Object.entries(WHEN_SHARED)) for (const n of list) { const O = OBJ[o]; if (!O || typeof O[n] !== 'function') continue; const f = O[n];

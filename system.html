@@ -50,7 +50,7 @@
 </div>
 <div id="bot-c">
 <div id="hint">Щелчок по планете, станции или кораблю — открыть окно · двойной щелчок по пустому месту — сразу лететь с последней скоростью · <span id="hint-keys"></span> · колесо — расстояние · Ctrl + перетаскивание — вращать камеру · перетаскивание — обзор · «Корабль» — камера по умолчанию</div>
-<div id="thr"><button id="b-inside" title="Внутрь корабля: трюм и палубы (клавиша Tab)">Внутрь (Tab)</button><button id="b-brake" title="Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша S)">Тормоз (S)</button><button id="b-gas" title="Газ: пока зажато — двигатель тянет по носу корабля (клавиша W)">Газ (W)</button></div>
+<div id="thr"><button id="b-dip" title="Дипломатия: отношения фракций, гражданство, права добычи">Дипломатия</button><button id="b-inside" title="Внутрь корабля: трюм и палубы (клавиша Tab)">Внутрь (Tab)</button><button id="b-brake" title="Тормоз: пока зажато — двигатель тянет против скорости, до остановки (клавиша S)">Тормоз (S)</button><button id="b-gas" title="Газ: пока зажато — двигатель тянет по носу корабля (клавиша W)">Газ (W)</button></div>
 </div>
 <div id="bot-r"><div id="cpanel" class="glass" hidden title="Боевая панель: палубы, щиты, орудия, боезапас, цель (щелчок — свернуть)"><canvas id="cp-cv"></canvas></div></div>
 </div>
@@ -94,6 +94,13 @@
     <button id="pt-fly" class="primary">Лететь</button>
     <button id="pt-eco" title="По дуге под притяжением звезды: дольше, топлива — доля «Быстро»">Экономно</button>
     <button id="pt-dock" class="primary" hidden>Стыковка</button>
+    <button id="pt-land" class="primary" hidden title="Долететь «Быстро» и сразу пристыковаться">Лететь и сесть</button>
+  </div>
+  <div id="pt-ship" class="pt-ship" hidden>
+    <button data-sa="follow" title="Двигаться за кораблём, сближаясь">Следовать</button>
+    <button data-sa="attack" class="bad" title="Сближаться и начать бой, как только цель войдёт в дальность орудий">Атаковать</button>
+    <button data-sa="talk" title="Окно сообщений">Общение</button>
+    <button data-sa="scan" title="Характеристики корабля и содержимое трюма">Сканировать</button>
   </div>
 </div>
 
@@ -144,6 +151,8 @@
 <script src="js/scene3d.js"></script>
 <script src="js/battle-sim.js"></script>
 <script src="js/battle-draw.js"></script>
+<script src="js/design-view.js"></script>
+<script src="js/diplomacy-ui.js"></script>
 <script src="js/system.js"></script>
 <script>setTimeout(() => { const h = document.getElementById('hint'); if (h) h.style.opacity = 0; }, 8000);</script>
 <script src="js/saves.js"></script>

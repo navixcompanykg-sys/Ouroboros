@@ -24,7 +24,7 @@ const ROOT = __dirname, DATA = path.join(ROOT, 'data'), FILE = path.join(DATA, '
 const PORT = +process.env.PORT || 8080;
 const TICK_MS = 5000, SAVE_MS = 60000, ONLINE_MS = 30000, BEAT_BUDGET = 400;
 // ключи состояния мира (World), которые принадлежат игроку; прочие — общие. warm — прокрутка мира страницей, у сервера своя.
-const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks'];
+const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart'];   // фракция и дипломатия — свои у игрока (Dip)
 const NOT_SHARED = new Set(PLAYER_KEYS.concat(['warm', 'clockAt', 'others', 'ext']));
 
 // ---------- код игры в отдельном контексте (как tools/game-run.js) ----------
@@ -372,15 +372,24 @@ function wsSession(ws) {
 // по срезу сервера. Сборка корпуса (D, номер dv) — каждой странице один раз, сервер помнит последнюю (liveDesigns, в памяти).
 const liveDesigns = new Map(), liveStat = { in: 0, out: 0 }, kinOf = new Map();   // kinOf — последнее движение игрока (бой в системе)
 const r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000;
+// ДВИЖЕНИЕ ЧУЖИХ КОРАБЛЕЙ — ТОЛЬКО В РАДАРЕ ПОЛУЧАТЕЛЯ (слово пользователя 2026-12-31: «через радар оптимизировать нагрузку на клиент, чтоб меньше пакетов шло о
+// кораблях в системе»): страница и так рисует только корабли в радаре (system.js inRadar). Радар получателя — лучший радар его сборки из его же kin (liveDesigns),
+// с запасом KIN_RADAR_K на движение между присылками; сборка ещё не пришла — шлём, как раньше. Глушение радара считает страница (сервер шлёт по целому радару).
+const KIN_RADAR_K = 1.15, kinRad = new Map();
+function kinSees(q, m) { const k = kinOf.get(q.id); if (!k || k.star !== m.star) return true;
+  const key = q.id + '|' + k.dv; let R = kinRad.get(key);
+  if (R == null) { const D = liveDesigns.get(key); if (!D) return true; R = ctx.radarRange(Math.max(1, ...ctx.designPlaced(D).filter(x => x.key === 'radar').map(x => x.tier))); kinRad.set(key, R); }
+  return Math.hypot(m.x - k.x, m.y - k.y) <= R * KIN_RADAR_K; }
 function liveKin(ws, p, m) {
   const sh = (p.slice.fleet || []).find(s => s.id === m.id);
   if (!sh || sh.dead || sh.star !== m.star || ![m.x, m.y, m.vx, m.vy, m.ts].every(v => typeof v === 'number' && isFinite(v))) return;
   ws.kinStar = m.star; p.seen = Date.now(); liveStat.in++;
-  kinOf.set(p.id, { x: m.x, y: m.y, vx: m.vx, vy: m.vy, hd: m.hd || 0, h: m.h || 0, th: !!m.th, ts: m.ts, star: m.star, id: m.id, at: Date.now() });
+  kinOf.set(p.id, { x: m.x, y: m.y, vx: m.vx, vy: m.vy, hd: m.hd || 0, h: m.h || 0, th: !!m.th, ts: m.ts, star: m.star, id: m.id, at: Date.now(), dv: m.dv });
   const dk = p.id + '|' + m.dv; if (m.D && m.D.decks) liveDesigns.set(dk, m.D);
   const out = { t: 'kin', me: p.slice.me, name: p.name, id: m.id, design: String(m.design || ''), dv: m.dv, star: m.star, x: r1(m.x), y: r1(m.y), vx: r1(m.vx), vy: r1(m.vy),
     hd: r3(m.hd || 0), h: r1(m.h || 0), th: m.th ? 1 : 0, st: m.st, at: m.at == null ? null : m.at, ts: r3(m.ts) }, D = liveDesigns.get(dk);
   for (const w of conns) { if (!w.open || !w.p || w.p === p || w.kinStar !== m.star) continue;
+    if (!kinSees(w.p, m)) { liveStat.cut = (liveStat.cut || 0) + 1; continue; }   // вне радара получателя — не шлём (видимость по радару, ТЗ §7.5)
     w.liveD = w.liveD || new Set(); liveStat.out++;
     if (D && !w.liveD.has(dk)) { w.liveD.add(dk); w.send(Object.assign({ D }, out)); } else w.send(out); }
 }
@@ -452,6 +461,7 @@ function batFire(p, m) { const q = batMine(p, m.star); if (!q || !m.fire) return
   s.fireReq = { until: L.B.t + 0.3, ids: new Set(m.fire.ids || []) }; }
 function batCtl(p, m) { const q = batMine(p, m.star); if (!q) return; const { L, s } = q;
   if (m.mode && typeof m.mode === 'object') s.gunMode = m.mode;
+  if (m.ghost != null) s.ghost = !!m.ghost;   // режим полёта — сквозь корабли (BattleSim collisions)
   if (Array.isArray(m.prio)) { s.prio = m.prio.map(Number).filter(isFinite); if (s.prio.length) s.target = s.prio[0]; }
   s.manualAim = m.aim ? Object.assign({}, m.aim, { until: L.B.t + 0.3, at: L.B.t }) : null; }   // at — прицел обновлён (кнопку держат: обойма кинетики)
 // корабль игрока — из его движения на мгновение t (не дальше 1,5 с досчёта)
@@ -575,7 +585,8 @@ function batSend(L, end) {
     guns: s.guns.map(g => [g.id, r3(g.ready || 0), g.q == null ? 1 : r3(g.q), g.beam ? 1 : 0, r3(g.aim || 0), g.dead ? 1 : 0, g.mag == null ? null : g.mag, g.burst ? 1 : 0]) }));   // обойма и идёт ли очередь — счётчик на панели орудий
   const shots = B.shots.filter(q => !q.dead).map(q => [q.kind, q.tier, rd(q.x), rd(q.y), rd(q.h || 0), rd(q.vx || 0), rd(q.vy || 0), rd(q.vh || 0), rd(q.x0 ?? q.x), rd(q.y0 ?? q.y)]);
   const fx = B.fx.filter(f => f.t >= L.fxT), debris = B.debris.map(d => [rd(d.x), rd(d.y), rd(d.h || 0)]); L.fxT = B.t;
-  const base = { t: 'bat', star: L.star, bid: L.bid, bt: r3(B.t), rows, ext, shots, fx, debris };
+  const ecm = (B.ecmLinks || []).map(l => [l.from, l.to, l.tier]);   // связи РЭБ шага — рисунок у страницы (BattleDraw.ecm)
+  const base = { t: 'bat', star: L.star, bid: L.bid, bt: r3(B.t), rows, ext, shots, fx, debris, ecm };
   if (end) Object.assign(base, end);
   for (const w of conns) { if (!w.open || !w.p || w.kinStar !== L.star) continue;
     if (!w.bat || w.bat.bid !== L.bid) w.bat = { bid: L.bid, ids: new Set() };
@@ -615,7 +626,7 @@ function entity(path_, p) {
   return undefined;
 }
 const decode = (v, p) => v && typeof v === 'object' ? (v.$e != null ? entity(v.$e, p) : Array.isArray(v) ? v.map(x => decode(x, p)) : v) : v;
-const ALLOWED = /^(Colony|Ship|Npc|World)\.[A-Za-z]+$/;
+const ALLOWED = /^(Colony|Ship|Npc|World|Dip)\.[A-Za-z]+$/;
 function rpc(p, q) {
   if (!ALLOWED.test(q.fn)) return { err: 'нельзя: ' + q.fn };
   cmds(p, q.cmds); p.seen = Date.now();
@@ -634,7 +645,7 @@ function safe(v) { try { return JSON.parse(JSON.stringify(v === undefined ? null
 function newPlayer(name) {
   const id = doc.next++, p = { id, name, token: crypto.randomBytes(16).toString('hex'), slice: { me: 'player:' + id }, designs: null, seen: Date.now(), credit: 0 };
   doc.players[id] = p;
-  withView(playerView(p), p, () => World.restart());   // старт торговцем у случайной колонии NPC — то же, что «новый старт» одиночной игры
+  withView(playerView(p), p, () => { World.restart(); World.askStart(); });   // старт торговцем у случайной колонии NPC; страница сперва покажет выбор знака и корабля (start.html → World.restart)
   return p;
 }
 

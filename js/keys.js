@@ -15,14 +15,18 @@ const Keys = (() => {
     { id: 'gas', mode: 'all', name: 'Газ', def: 'KeyW' },
     { id: 'brake', mode: 'all', name: 'Тормоз', def: 'KeyS' },
     { id: 'mode', mode: 'all', name: 'Полёт / бой', def: 'KeyR' },
-    { id: 'fire', mode: 'all', name: 'Камера за нос корабля', def: 'Space' },
+    // слово пользователя 2026-12-31: «сделай пробел — лететь и сесть на выделенный объект, а центрирование камеры, где сейчас пробел, лучше на Shift»
+    { id: 'fire', mode: 'all', name: 'Камера за нос корабля', def: 'ShiftLeft' },
+    { id: 'flyLand', mode: 'all', name: 'Лететь и сесть на выделенный объект', def: 'Space' },
     { id: 'dodge', mode: 'all', name: 'Манёвр уклонения по высоте (держать)', def: 'KeyF' },
+    // слово пользователя 2026-12-31: «пробел отвечает за камеру, а огонь только левой кнопкой в боевом режиме — нужно сменить кнопку, чтоб игрок мог сбить» астероид на курсе
+    { id: 'rockFire', mode: 'all', name: 'Сбить астероид на курсе (держать)', def: 'KeyG' },
     // слово пользователя 2026-12-30: «в открытом космосе нужна кнопка перехода внутрь корабля, чтоб посмотреть трюм и палубы, и сделать её по кнопке Tab»
     { id: 'inside', mode: 'all', name: 'Внутрь корабля: трюм и палубы', def: 'Tab' },
   ];
   const byId = id => ACTIONS.find(a => a.id === id);
   const FREE = ['Escape', 'F5', 'F11', 'F12'];   // заняты меню и браузером (Tab — игре: «внутрь корабля», переход фокуса гасит экран системы)
-  const allowed = c => !!c && !FREE.includes(c) && !/^(Control|Shift|Alt|Meta|OS)/.test(c);
+  const allowed = c => !!c && !FREE.includes(c) && !/^(Control|Alt|Meta|OS)/.test(c);   // Shift можно (камера за нос), прочие модификаторы — нет
   const meet = (a, b) => a.mode === b.mode || a.mode === 'all' || b.mode === 'all';
   const clash = M => { for (const a of ACTIONS) for (const b of ACTIONS) if (a !== b && meet(a, b) && M[a.id] === M[b.id]) return [a, b]; return null; };
   const defaults = () => Object.fromEntries(ACTIONS.map(a => [a.id, a.def]));
@@ -44,7 +48,7 @@ const Keys = (() => {
     map = M; save(); return null;
   }
   const reset = () => { map = defaults(); save(); };
-  const NAMES = { Space: 'Пробел', Enter: 'Enter', Backspace: 'Backspace', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+  const NAMES = { ShiftLeft: 'Shift', ShiftRight: 'правый Shift', Space: 'Пробел', Enter: 'Enter', Backspace: 'Backspace', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
     Semicolon: ';', Quote: '\'', Comma: ',', Period: '.', Slash: '/', Backslash: '\\', Backquote: '`' };
   function label(code) { return NAMES[code] || String(code).replace(/^(Key|Digit)/, '').replace(/^Numpad/, 'Num '); }
   // Действие по событию клавиши в этом режиме ('fly' | 'war') или null.

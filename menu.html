@@ -20,11 +20,10 @@
   <a class="btn" href="shipyard.html">Конструктор кораблей</a>
   <a class="btn" href="battle.html" title="Бой 12 на 12 на карте настоящей системы: один корабль — ваш, под ручным управлением; ничего не сохраняется">Боевая комната</a>
   <a class="btn" href="reference.html">Справочник</a>
-  <a class="btn" href="prices.html">Расценки</a>
-  <a class="btn" href="components.html">Компоненты и производство</a>
   <button id="b-save">Сохранить игру</button>
   <button id="b-load">Загрузить игру</button>
   <button id="b-set">Настройки</button>
+  <button id="b-restart" title="Новый старт в этом же мире: выбор знака и корабля; ваш флот, колонии, склады внаём и заказы пропадут, мир (колонии NPC, торговцы) остаётся">Начать заново</button>
   <button id="b-newgal">Новый мир</button>
   <div class="glass ship" id="ship"></div>
 </div>
@@ -187,6 +186,14 @@
     location.href = `index.html?g=${(Math.random() * 2 ** 31) >>> 0}&days=${days}`;
   };
 })();
+</script>
+<script>
+// НАЧАТЬ ЗАНОВО В ТОМ ЖЕ МИРЕ (слово пользователя 2026-12-31: «нет кнопки начать заново, не создавая нового мира, если игрок решил по каким-либо причинам начать
+// заново в том же мире»): подтверждение → выбор старта (start.html, World.askStart → World.restart снимает флот, колонии, склады внаём и заказы игрока)
+document.getElementById('b-restart').onclick = () => {
+  if (!confirm('Начать заново в этом мире?\n\nВаш флот, колонии, склады у колоний NPC и заказы пропадут; дипломатия начнётся с нуля. Мир — колонии NPC, торговцы, биржа — останется.\nДальше — выбор знака и корабля.')) return;
+  World.askStart(); location.href = 'start.html';
+};
 </script>
 <script>Saves.autosave();   // автосохранение раз в 10 минут поверх data/save-auto.json (js/saves.js)</script>
 </body>
