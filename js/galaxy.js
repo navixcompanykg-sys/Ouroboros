@@ -450,6 +450,12 @@
       ctx.fillStyle = t.color || (Npc.traderColor && Npc.traderColor(t)) || 'rgba(255,210,90,0.9)'; ctx.beginPath();
       ctx.moveTo(p.x + 9, p.y - r - 5); ctx.lineTo(p.x + 9 + r, p.y - 5); ctx.lineTo(p.x + 9, p.y + r - 5); ctx.lineTo(p.x + 9 - r, p.y - 5); ctx.fill();
     }
+    // пиратские станции автоботов (Npc.Free.bases): серый ромб с красной каймой слева от звезды
+    for (const B of (typeof World.pirateList === 'function' ? World.pirateList() : [])) {
+      if (!S[B.star]) continue; const p = starPos(S[B.star]), r = 4.5, x = p.x - 10, y = p.y - 5;
+      ctx.fillStyle = '#c9ced8'; ctx.strokeStyle = '#ff4a4a'; ctx.lineWidth = 1.5; ctx.beginPath();
+      ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
     // точки на экране: стоящий — со сдвигом от звезды (не закрывать её), летящий — на линии пути
     const pts = [], sosPts = [];
     for (const v of npcGView) {

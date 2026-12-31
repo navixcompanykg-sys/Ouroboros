@@ -407,6 +407,11 @@ const World = WORLD_SHARED || (() => {
     save();
     return { star: state.star, planet, design, change };
   }
+  // ВОЛЬНЫЕ КОРАБЛИ (Npc.Free): общий мир, как торговцы
+  const freeList = () => (state.free = state.free || []);
+  // ПИРАТСКИЕ СТАНЦИИ АВТОБОТОВ (Npc.Free.bases) и счёт событий вольных (пиратство, бои, выбросы, подбор) — общий мир
+  const pirateList = () => (state.pirates = state.pirates || []);
+  const freeStat = () => (state.freeStat = state.freeStat || {});
   // экран выбора старта: нужен ли (новая игра, «Начать заново»), выбранная фракция (номер знака или null)
   const pickStart = () => !!state.pickStart;
   // ДИПЛОМАТИЯ (Dip в npc.js): события отношений, гражданства, запреты добычи, права добычи, стычки, учтённые колонии, оборот, журнал
@@ -440,7 +445,7 @@ const World = WORLD_SHARED || (() => {
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
-    hitAt, setHitAt, hitLeft, pickStart, askStart, faction, dip,
+    hitAt, setHitAt, hitLeft, pickStart, askStart, faction, dip, freeList, pirateList, freeStat,
     ship: () => state.ship || null,
     currentStarId,
     currentStar: () => galaxy().stars[currentStarId()],

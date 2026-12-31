@@ -846,7 +846,7 @@
   let fight = null, ROOM = null;   // ROOM — боевая комната на карте системы (roomInit ниже)
   const FIGHT_DT = 0.05, FIGHT_FAR = 2 * radarRange(1), FIGHT_LOST = 15;
   // хозяин корабля NPC — ключ вражды: колония — по звезде, торговец — по номеру
-  const hostKey = v => v.kind === 'trader' ? 'trader:' + ((String(v.owner || '').match(/#(\d+)/) || [])[1] || v.home) : 'npc:' + v.home;
+  const hostKey = v => v.kind === 'free' ? v.ship.owner : v.kind === 'trader' ? 'trader:' + ((String(v.owner || '').match(/#(\d+)/) || [])[1] || v.home) : 'npc:' + v.home;
   // ВРАЖДЕБНЫЕ НАПАДАЮТ САМИ, КОГДА ШАНСЫ ВЫШЕ (слово пользователя 2026-12-27: «атакуют сами тогда, когда шансы победы выше, для чего нужно оценивать
   // соотношение урона и прочности кораблей»): раз в HOST_DT с корабли враждебного хозяина, видящие игрока радаром (radarRange 1 ур.), считают размен
   // Combat.trade (combat.js: урон в секунду с дальностями и спадом, прочность; несколько — складываются): прочность — оставшаяся (палубы минус урон) плюс заряд
@@ -2877,6 +2877,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       for (const k in (e.col && e.col.npcSubs) || {}) { const [st, pl] = k.split(':').map(Number); take(st, pl, e.col.npcSubs[k]); }
     }
     for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) if (t.station) take(t.station.star, t.station.planet, t.station);
+    for (const p of (typeof World.pirateList === 'function' ? World.pirateList() : [])) take(p.star, p.planet, { pirate: p, buildings: [] });   // пиратская станция автоботов
     return out;
   }
   // ---------- КОРАБЛИ NPC (2026-12-13, слово пользователя: «корабли и станции NPC не рисуются на картах — это первым делом») ----
@@ -3091,8 +3092,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
         ringPath(hp.x, hp.y, b.ma, 0); ctx.stroke();
       }
       const kinds = new Set(((col && col.buildings) || []).filter(x => !x.dead).map(x => x.kind));
-      const glow = kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
-      const rot = simT * STATION_SPIN + b.index, owner = col && col.station && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
+      const glow = col && col.pirate ? '255,60,60' : kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
+      const rot = simT * STATION_SPIN + b.index, owner = col && col.pirate ? '#c9ced8' : col && col.station && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
       if (v3) stMesh.push({ id: b.index, x: bp.x, y: bp.y, r: stationR3(b), rot, glow, owner, blink: Math.floor(Date.now() / 600) % 2 === 0 });
       else {
       if (glow) {
@@ -3332,7 +3333,8 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     for (const { b, col } of stationsHere()) { const p = planetPos(b, simT), s = toScreen(p.x, p.y), dd = Math.hypot(s.x - sx, s.y - sy); if (dd < stD) { stD = dd; stHit = { b, col }; } }
     if (stHit && stD + 3 < pD) {
       const T = (World.traderList ? World.traderList() : []).find(x => x.station === stHit.col), b = stHit.b;
-      const who = T ? 'торговец #' + (T.id - Npc.TRADER_ID) : stHit.col && stHit.col.npc ? 'колония NPC' : 'станция';
+      const PA = stHit.col && stHit.col.pirate, ar = PA && PA.arms ? Object.entries(PA.arms).map(([k, n]) => ({ gun_kinetic: 'кинетика', gun_missile: 'ракеты', shield: 'щиты', ecm: 'РЭБ' }[k] || k) + ' ' + n).join(', ') : '';
+      const who = PA ? 'пиратская станция автоботов · вооружена: ' + ar : T ? 'торговец #' + (T.id - Npc.TRADER_ID) : stHit.col && stHit.col.npc ? 'колония NPC' : 'станция';
       return { key: 'st' + b.index, name: b.name, at: () => planetPos(b, simT), open: () => openPoint({ planet: b }, b.name, who) };
     }
     // Севших на планету на карте нет; стоящий у станции — щелчок выбирает станцию.

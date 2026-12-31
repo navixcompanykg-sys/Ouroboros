@@ -8854,7 +8854,7 @@ const Ship = (() => {
     if (!mods) return n;
     return Math.min(mods, Math.ceil(n / Math.max(1, paxCap(d) / mods)));
   }
-  const crew = ship => 1 + paxEaters(ship);                 // экипаж + занятые колониальные модули
+  const crew = ship => ship && ship.robot ? 0 : 1 + paxEaters(ship);   // экипаж + занятые колониальные модули; корабль роботов (вольный) — не ест
   // ПИЩА ТРЮМА В ПАЙКАХ — ОДНА МЕРА ДЛЯ ВСЕХ КОРАБЛЕЙ (слово пользователя 2026-12-29: «это общее правило для всех… единая механика»): food и food1 — ×1,
   // food2 — ×2,67, food3 — ×8 (сытость, FOOD_K); в ЖО её кладёт holdToLife старшей первой
   const cargoRations = ship => { const C = ship.cargo || {}; return (C.food || 0) + (C.food1 || 0) + (C.food2 || 0) * FOOD_K(2) + (C.food3 || 0) * FOOD_K(3); };

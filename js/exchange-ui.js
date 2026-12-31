@@ -68,7 +68,7 @@ const ExchangeUI = (() => {
   }
   // ВСЕ ЛОТЫ БИРЖИ (слово пользователя 2026-12-31: «нужна кнопка увидеть все лоты»): попап — каждый товар, продавец, станция, штук, цена с комиссией;
   // дешёвые первыми. Только показывает — купить из строки товара на бирже.
-  const stName = L => { const T = World.traderList().find(t => t.id === L.st), g = T && T.station && World.galaxy().stars[T.station.star]; return g ? 'у ' + g.name : 'станция'; };
+  const stName = L => { const T = World.traderList().find(t => t.id === L.st), PB = !T && World.pirateList ? World.pirateList().find(p => p.id === L.st) : null, g = T && T.station ? World.galaxy().stars[T.station.star] : PB ? World.galaxy().stars[PB.star] : null; return g ? (PB ? 'пираты у ' : 'у ') + g.name : 'станция'; };
   function showAll() {
     const old = document.getElementById('exall'); if (old) old.remove();
     const by = {}; for (const L of Npc.exLots()) if (L.qty >= 1) (by[L.key] = by[L.key] || []).push(L);
