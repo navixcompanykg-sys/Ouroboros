@@ -39,7 +39,7 @@ vm.createContext(ctx);
 let doc = loadDoc();
 store['ouro.v3'] = JSON.stringify(Object.assign({}, doc.shared, { fleet: [deadDummy()], trader: true }));
 for (const f of ['js/core.js', 'js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js', 'js/ships.js', 'js/flight.js', 'js/components.js', 'js/parts-preset.js',
-  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js', 'js/combat.js', 'js/streams.js', 'js/scene3d.js', 'js/battle-sim.js', 'js/autotask.js'])
+  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js', 'js/law.js', 'js/combat.js', 'js/streams.js', 'js/scene3d.js', 'js/battle-sim.js', 'js/battle-net.js', 'js/autotask.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
 const { World, Npc, Colony, Ship, Routes, Core } = ctx;
 const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(DATA, 'parts.json'), 'utf8')));
@@ -91,7 +91,7 @@ World.purseHook = o => { const p = doc.players[String(o).slice(7)]; if (!p) retu
   return { owner: o, get: () => (p.slice.crypto || 0) + (p.credit || 0), set: v => { p.credit = v - (p.slice.crypto || 0); } }; };
 // Флоты игроков для NPC (World.playerFleets → Npc.allShips/boxShips): все игроки, у каждого свой хозяин; останки — живущие (как World.wrecks)
 const waiting = s => !!(s && (s.sleep || s.parkTo));   // ожидание (уход игрока, ТЗ §11.8): корабля не видят NPC и другие игроки
-World.fleetsHook = () => Object.values(doc.players).filter(p => p.slice.fleet).map(p => ({ owner: p.slice.me, fleet: p.slice.fleet.filter(s => !waiting(s)),
+World.fleetsHook = () => Object.values(doc.players).filter(p => p.slice.fleet).map(p => ({ owner: p.slice.me, designs: p.designs, fleet: p.slice.fleet.filter(s => !waiting(s)),
   wrecks: (p.slice.wrecks || []).filter(s => !s.scrapped && now() - (s.deadAt || 0) < World.WRECK_MS) }));
 // Колонии всех игроков (World.playerColonies → задания игроков в Npc.taskList, колонии игроков как рынок торговцев NPC)
 World.colsHook = () => Object.values(doc.players).flatMap(p => Object.entries(p.slice.col || {}).map(([k, col]) => { const [s, pl] = k.split(':').map(Number); return { star: s, planet: pl, col }; }));
@@ -316,6 +316,7 @@ function wsAccept(req, sock) {
   ws.send = obj => { let d = Buffer.from(JSON.stringify(obj)), rsv = 0;
     if (deflate && d.length > 256) { const z = zlib.deflateRawSync(d, { level: 4, finishFlush: Z_SYNC }); d = z.subarray(0, z.length - 4); rsv = 0x40; }
     wsStat.msgs++; raw(wsFrame(1, d, rsv)); };
+  ws.queued = () => sock.writableLength;   // не ушло в сеть, байт — медленному соединению состояние боя не копим (batSend)
   ws.ping = () => raw(wsFrame(9, Buffer.alloc(0)));
   const end = () => { if (!ws.open) return; ws.open = false; conns.delete(ws); try { ws.onclose && ws.onclose(); } catch (e) { console.error(e); } };
   ws.close = code => { if (!ws.open) return; const b = Buffer.alloc(2); b.writeUInt16BE(code || 1000); raw(wsFrame(8, b)); end(); sock.end(); };
@@ -384,7 +385,11 @@ function liveKin(ws, p, m) {
   const sh = (p.slice.fleet || []).find(s => s.id === m.id);
   if (!sh || sh.dead || sh.star !== m.star || ![m.x, m.y, m.vx, m.vy, m.ts].every(v => typeof v === 'number' && isFinite(v))) return;
   ws.kinStar = m.star; p.seen = Date.now(); liveStat.in++;
+  // ВОЗВРАТ В БОЙ: корабль вёл ИИ или страница новая — её место (орбита после загрузки) не принимается, пока она не встанет туда, где корабль в бою (netBattle)
+  { const L = battles.get(m.star), s = L && L.pl.get(p.id); if (s && s.sid === m.id && ctx.BattleSim.alive(s) && (!s.ext || ws.batOk !== L.bid)) {
+    if (Math.hypot(m.x - s.x, m.y - s.y) > BAT_BACK_R[s.ext ? 1 : 0] + 0.5 * Math.hypot(s.vx, s.vy)) return; ws.batOk = L.bid; } }
   kinOf.set(p.id, { x: m.x, y: m.y, vx: m.vx, vy: m.vy, hd: m.hd || 0, h: m.h || 0, th: !!m.th, ts: m.ts, star: m.star, id: m.id, at: Date.now(), dv: m.dv });
+  { const L = battles.get(m.star), s = L && L.pl.get(p.id); if (s && s.sid === m.id) ctx.BatNet.kin(L.H, s.id, batKin(kinOf.get(p.id))); }   // в бою — с меткой времени (battle-net.js)
   const dk = p.id + '|' + m.dv; if (m.D && m.D.decks) liveDesigns.set(dk, m.D);
   const out = { t: 'kin', me: p.slice.me, name: p.name, id: m.id, design: String(m.design || ''), dv: m.dv, star: m.star, x: r1(m.x), y: r1(m.y), vx: r1(m.vx), vy: r1(m.vy),
     hd: r3(m.hd || 0), h: r1(m.h || 0), th: m.th ? 1 : 0, st: m.st, at: m.at == null ? null : m.at, ts: r3(m.ts) }, D = liveDesigns.get(dk);
@@ -404,11 +409,15 @@ function liveKin(ws, p, m) {
 // (погиб — остов и груз Ship.wreckOut), кораблям NPC — урон палуб, погибшим — остов и груз.
 const BAT_DT = 0.05, BAT_SEND = 10, BAT_STALE = 5000, BAT_LOST = 15, batStat = { started: 0, ended: 0, sent: 0, bytes: 0 };
 const battles = new Map(); let batN = 0;
+// запись движения для боя: метка времени — не из будущего (часы страницы могут спешить)
+const batKin = k => Object.assign({}, k, { ts: Math.min(k.ts, sysNow() + 0.1) });
+const batTs = m => typeof m.ts === 'number' && isFinite(m.ts) ? Math.min(m.ts, sysNow() + 0.1) : sysNow();
 const sysNow = () => (Date.now() - ctx.SYS_EPOCH) / 1000;
+const BAT_BACK_R = [10, 30];   // мировых ед. сверх полусекунды хода (ДОПУЩЕНИЕ): ближе — страница на месте корабля в бою; [вёл ИИ, вёл игрок]
 const BAT_FAR = () => 2 * ctx.radarRange(1);
 const activeOf = p => (p.slice.fleet || []).find(s => s.id === p.slice.active) || null;
 function npcShipAt(star, id) {   // корабль NPC (колония или торговец) у этой звезды по номеру — в мире сервера
-  return withView(beatView(), null, () => Npc.allShips().find(x => x.ship.id === id && x.ship.star === star && !String(x.owner).startsWith('player:')) || null); }
+  return withView(beatView(), null, () => Npc.battleShips().find(x => x.ship.id === id && x.ship.star === star && !String(x.owner).startsWith('player:')) || null); }
 // Корабль игрока — запись боя (внешний, сторона side): место — из его движения на мгновение T, боезапас — трюм, прочность и щиты — из корабля.
 function playerEntry(p, sh, k, side, T) { const C = sh.cargo || {}, ammo = {}; for (const a of ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3']) ammo[a] = C[a] || 0;
   const d = Math.max(0, Math.min(1.5, T - k.ts));
@@ -432,64 +441,75 @@ function batStart(p, m) {
   if (m.pvp) { const q = Object.values(doc.players).find(x => x.slice.me === m.pvp.me); if (!q || q === p) return 'нет такого игрока';
     const t = playerHere(q, star); if (t.why) return 'цель: ' + t.why; if (t.sh.id !== +m.pvp.id) return 'цель: не активный корабль игрока';
     const ts = L && L.pl.get(q.id); foeSide = ts ? ts.side : mine ? 1 - mine.side : 1; foe = { q, t, ts }; }
+  else if (L) { const t = L.npc.get(+(m.fire && m.fire.npc)) || L.npc.get(+((m.list || [])[0] || {}).id); if (t) foeSide = t.side; }   // вступает в идущий бой кораблей мира (batNpc) — против цели
   const side = 1 - foeSide;
-  if (mine && mine.side !== side) { mine.side = side; mine.target = null; L.B.log.push({ t: L.B.t, ev: 'side', ship: mine.id, side }); }   // перешёл на другую сторону
+  if (mine && mine.side !== side) { mine.side = side; mine.target = null; ctx.BatNet.barrier(L.H); L.B.log.push({ t: L.B.t, ev: 'side', ship: mine.id, side }); }   // перешёл на другую сторону
   const own = [];   // записи в библиотеке сборок нападающего: он сам и корабли NPC
   if (!mine) own.push(playerEntry(p, me.sh, me.k, side, T));
   for (const e of m.pvp ? [] : (m.list || []).slice(0, 40)) { const id = +e.id; if (L && L.npc.has(id) || own.some(a => a.npc === id)) continue;
     if (![e.x, e.y].every(v => typeof v === 'number' && isFinite(v)) || Math.hypot(e.x, e.y) > Rmax) continue;
     const x = npcShipAt(star, id); if (!x || x.ship.dead || x.ship.landed) continue;
     const D = withView(beatView(), null, () => ctx.shipDesign(x.ship)); if (!D) continue;
-    own.push({ key: 'n' + id, design: D.name, side: 1, wing: String(x.owner || id), x: e.x, y: e.y, vx: +e.vx || 0, vy: +e.vy || 0, heading: +e.hd || 0, deckDmg: x.ship.deckDmg || {}, npc: id }); }
+    own.push({ key: 'n' + id, design: D.name, side: foeSide, wing: String(x.owner || id), x: e.x, y: e.y, vx: +e.vx || 0, vy: +e.vy || 0, heading: +e.hd || 0, deckDmg: x.ship.deckDmg || {}, npc: id, ...(x.ship.base ? { body: x.ship.planet, sysT: T } : {}) }); }
+  // НАНЯТЫЕ АВТОБОТЫ (js/law.js) у этой звезды, не дальше радара 1 ур. ×2 от хозяина, — на его стороне
+  withView(beatView(), null, () => { for (const s of ctx.Law.hired(p.slice.me)) { const x = s.star === star && !s.leg && !(L && L.npc.has(s.id)) && ctx.Law.find(s.owner, s.id), q = x && ctx.Law.posOf(x, star, now());
+    if (q && Math.hypot(q.x - me.k.x, q.y - me.k.y) <= BAT_FAR()) { s.landed = false; own.push({ key: 'n' + s.id, design: ctx.shipDesign(s).name, side, wing: 'hire' + p.id, x: q.x, y: q.y, vx: 0, vy: 0, heading: 0, deckDmg: s.deckDmg || {}, npc: s.id, helper: true }); } } });
   const theirs = foe && !foe.ts ? [playerEntry(foe.q, foe.t.sh, foe.t.k, foeSide, T)] : [];   // цель-игрок — по его библиотеке сборок
-  if (!L && !own.some(e => e.npc) && !theirs.length) return 'нет целей';
+  if (!L && !own.some(e => e.npc && !e.helper) && !theirs.length) return 'нет целей';
   const adopt = (q, list, made) => { for (const e of list) { const s = made.find(x => x.key === e.key); if (!s) continue;
-    if (e.pid) { Object.assign(s, { pid: e.pid, sid: e.sid, owner: q.slice.me, name: q.name }); for (const h of s.shields) { const v = e.shieldQ[h.id]; if (v != null) h.charge = Math.min(h.cap, v); } L.pl.set(q.id, s); L.far.set(q.id, 0); }
+    if (e.pid) { Object.assign(s, { pid: e.pid, sid: e.sid, owner: q.slice.me, name: q.name }); for (const h of s.shields) { const v = e.shieldQ[h.id]; if (v != null) h.charge = Math.min(h.cap, v); } L.pl.set(q.id, s); L.far.set(q.id, 0); ctx.BatNet.kin(L.H, s.id, batKin(kinOf.get(q.id))); }
     else L.npc.set(e.npc, s); } };
   if (!L) { const B = withView(playerView(p), p, () => ctx.BattleSim.skirmish({ sys, star: g, tbl, seed: (Date.now() % 100000) + 1, ships: own, t0: sysNow() }));
-    L = { star, bid: ++batN, B, t0: B.t, pl: new Map(), npc: new Map(), far: new Map(), sendT: 0, fxT: -1e9, steps: 0, ms: 0 }; battles.set(star, L); batStat.started++;
+    L = { star, bid: ++batN, B, H: ctx.BatNet.host(B), t0: B.t, pl: new Map(), npc: new Map(), far: new Map(), sendT: 0, steps: 0, ms: 0 }; battles.set(star, L); batStat.started++;
     adopt(p, own, B.ships.filter(s => !s.craft)); }
   else if (own.length) adopt(p, own, withView(playerView(p), p, () => ctx.BattleSim.join(L.B, own, tbl)).filter(s => !s.craft));
   if (theirs.length) adopt(foe.q, theirs, withView(playerView(foe.q), foe.q, () => ctx.BattleSim.join(L.B, theirs, tbl)).filter(s => !s.craft));
+  ctx.BatNet.barrier(L.H);
+  { const s = L.pl.get(p.id); L.who = L.who || new Map(); if (s) L.who.set(p.slice.me, { sid: s.sid, side: s.side, def: !!m.def || (L.who.get(p.slice.me) || {}).def }); }
   if (foe) { const ts = L.pl.get(foe.q.id); if (ts && m.fire) m.fire.target = ts.id; }
   batFire(p, m);
   return null;
 }
-const batMine = (p, star) => { const L = battles.get(+star), s = L && L.pl.get(p.id); return s && ctx.BattleSim.alive(s) ? { L, s } : null; };
-function batFire(p, m) { const q = batMine(p, m.star); if (!q || !m.fire) return; const { L, s } = q, T = m.fire.npc != null ? L.npc.get(+m.fire.npc) : ctx.BattleSim.ship(L.B, +m.fire.target);
-  if (T && T.side !== s.side) s.target = T.id;
-  s.fireReq = { until: L.B.t + 0.3, ids: new Set(m.fire.ids || []) }; }
-function batCtl(p, m) { const q = batMine(p, m.star); if (!q) return; const { L, s } = q;
-  if (m.mode && typeof m.mode === 'object') s.gunMode = m.mode;
-  if (m.ghost != null) s.ghost = !!m.ghost;   // режим полёта — сквозь корабли (BattleSim collisions)
-  if (Array.isArray(m.prio)) { s.prio = m.prio.map(Number).filter(isFinite); if (s.prio.length) s.target = s.prio[0]; }
-  s.manualAim = m.aim ? Object.assign({}, m.aim, { until: L.B.t + 0.3, at: L.B.t }) : null; }   // at — прицел обновлён (кнопку держат: обойма кинетики)
-// корабль игрока — из его движения на мгновение t (не дальше 1,5 с досчёта)
-function batPlace(s, k, t) { const d = Math.max(0, Math.min(1.5, t - k.ts)); Object.assign(s, { x: k.x + k.vx * d, y: k.y + k.vy * d, vx: k.vx, vy: k.vy, heading: k.hd, h: k.h, thrust: k.th }); }
+// ПРИКАЗЫ — С МЕТКОЙ ВРЕМЕНИ (ТЗ §11.7): ts — общее время системы, когда игрок нажал; бой вставляет приказ в это мгновение (BatNet.cmd). Жив ли корабль —
+// решает бой в то самое мгновение: по настоящему состоянию отсекать нельзя, гибель могла ещё не подтвердиться.
+const batMine = (p, star) => { const L = battles.get(+star), s = L && L.pl.get(p.id); return s ? { L, s } : null; };
+function batFire(p, m) { const q = batMine(p, m.star); if (!q || !m.fire) return; const { L, s } = q, T = m.fire.npc != null ? L.npc.get(+m.fire.npc) : null;
+  ctx.BatNet.cmd(L.H, s.id, 'fire', { target: T ? T.id : +m.fire.target, ids: (m.fire.ids || []).slice(0, 200) }, batTs(m)); }
+function batCtl(p, m) { const q = batMine(p, m.star); if (q) ctx.BatNet.cmd(q.L.H, q.s.id, 'ctl', { mode: m.mode, prio: m.prio, ghost: m.ghost, aim: m.aim || null }, batTs(m)); }
 function batSync(p, s, star, dead) {
   withView(playerView(p), p, () => { const sh = (World.raw().fleet || []).find(x => x.id === s.sid); if (!sh) return;
     const dmg = {}, shields = {}; for (const d of s.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of s.shields) shields[h.id] = h.charge;
     Ship.battleSync(sh, { dmg, dead: s.decks.filter(d => d.dead).map(d => d.key), shields, ammo: s.ammo });
-    if (dead && !sh.dead) { Object.assign(sh, { dead: true, deadAt: now(), deadWhy: 'уничтожен в бою', sos: null }); const r = Ship.wreckOut(sh, star, s.x, s.y, s.heading, now()); const L = battles.get(star); if (L) L.loot = (L.loot || []).concat([['p' + p.id, r.goods]]); } });
+    if (dead && !sh.dead) { Object.assign(sh, { dead: true, deadAt: now(), deadWhy: 'уничтожен в бою', sos: null }); World.countDown(sh, 'player:' + p.id); const r = Ship.wreckOut(sh, star, s.x, s.y, s.heading, now()); const L = battles.get(star); if (L) L.loot = (L.loot || []).concat([['p' + p.id, r.goods]]); } });
   noteFix(p, ['s' + s.sid]);
 }
-function batAI(L, s, on) {
+function batAI(L, s, on) { ctx.BatNet.barrier(L.H);
   if (on) { s.ext = false; s.fireReq = null; const W = { id: L.B.wings.length + 1, side: s.side, ships: [s.id] }; L.B.wings.push(W); s.wing = W.id; s.slot = 0; s.order = { kind: 'hold' }; L.B.log.push({ t: L.B.t, ev: 'ai', ship: s.id }); }
   else { s.ext = true; for (const W of L.B.wings) W.ships = W.ships.filter(id => id !== s.id); s.wing = 0; L.B.log.push({ t: L.B.t, ev: 'player', ship: s.id }); }
 }
-function batLeave(L, pid, why) { const s = L.pl.get(pid), p = doc.players[pid]; L.pl.delete(pid); if (!s) return;
+function batLeave(L, pid, why) { const s = L.pl.get(pid), p = doc.players[pid]; L.pl.delete(pid); if (!s) return; ctx.BatNet.barrier(L.H);
   const k = kinOf.get(pid); kinOf.set(pid, Object.assign({}, k || {}, { star: L.star, x: s.x, y: s.y, vx: s.vx, vy: s.vy, hd: s.heading, ts: L.B.t, at: k ? k.at : 0, id: s.sid }));   // где корабль кончил бой — оттуда он сядет, если игрока нет (goneStep)
   const dead = !!s.dead; if (!dead) { s.fled = true; s.fledWhy = why; } if (p) batSync(p, s, L.star, dead); }
 function batEnd(L, why) {
   for (const pid of [...L.pl.keys()]) batLeave(L, pid, why);
-  withView(beatView(), null, () => { for (const [id, s] of L.npc) { const x = Npc.allShips('any').find(y => y.ship.id === id && y.ship.star === L.star && !String(y.owner).startsWith('player:')); if (!x) continue;
-    const M = x.ship.deckDmg = x.ship.deckDmg || {}; for (const d of s.decks) if (d.dmg > 0) M[d.key] = d.dmg;
-    x.ship.deckDead = s.decks.filter(d => d.dead).map(d => d.key);
-    if (s.dead && !x.ship.dead) { Object.assign(x.ship, { dead: true, deadAt: now(), deadWhy: 'уничтожен в бою с игроком' }); const r = Ship.wreckOut(x.ship, L.star, s.x, s.y, s.heading, now()); L.loot = (L.loot || []).concat([[id, r.goods]]); } } });
+  withView(beatView(), null, () => { const all = Npc.battleShips('any'), W = []; for (const [id, s] of L.npc) { const x = all.find(y => y.ship.id === id && y.ship.star === L.star && !String(y.owner).startsWith('player:')); if (x) W.push({ x, s }); }
+    const side = new Map(W.map(w => [w.x.ship.id, w.s.side])), dead = ctx.Law.writeBack(W, L.star, now(), L.who && L.who.size ? 'уничтожен в бою с игроком' : 'уничтожен в бою'); L.loot = (L.loot || []).concat(dead.map(d => [d.id, d.goods]));
+    for (const [me, w] of L.who || []) if (!w.def) ctx.Law.killedBy(me, w.sid, L.star, dead.filter(d => side.get(d.id) !== w.side), now());
+    if (L.law) { const n = k => W.filter(w => w.s.side === k && !w.s.dead).length; ctx.Law.fought(tbl, L.law, n(0) && !n(1) ? 0 : n(1) && !n(0) ? 1 : null, dead, now()); } });
   batSend(L, { over: true, why, dead: [...L.npc].filter(([, s]) => s.dead).map(([id]) => id) });
   console.log('бой у звезды ' + L.star + ' окончен за ' + (L.B.t - L.t0).toFixed(1) + ' с: ' + why + '; гибель: ' + JSON.stringify(L.B.log.filter(e => e.ev === 'dead' || e.ev === 'fled').map(e => [e.ship, e.kind || e.why, Math.round(e.t - L.t0)])) + '; урон: ' + JSON.stringify(L.B.ships.filter(x => !x.craft).map(x => [x.key, Math.round(x.stats.dmgTaken || 0), Math.round((x.stats.dmgDecks || 0) + (x.stats.dmgShield || 0)), x.deadWhy || ''])) + '; груз в контейнер: ' + JSON.stringify(L.loot || []));
   battles.delete(L.star); batStat.ended++; broadcastSoon();
 }
+// БОЙ КОРАБЛЕЙ МИРА (js/law.js Law.battle: разбой, погоня) — настоящим ядром, когда на систему смотрит хоть одна страница; иначе — расчётом. Сторона 0 — нападающие.
+// Одна система — один бой: идёт другой — расчёт. Не дольше NPC_BAT_MAX с (ДОПУЩЕНИЕ) — потом расходятся.
+const NPC_BAT_MAX = 600;
+ctx.Law.onlineHook = o => { const p = doc.players[String(o).slice(7)]; return !!p && online(p); };
+ctx.Law.liveHook = (f, A, B) => {
+  if (battles.has(f.star) || A.concat(B).some(x => String(x.owner).startsWith('player:')) || ![...conns].some(w => w.open && w.p && w.kinStar === f.star)) return false;
+  const g = World.galaxy().stars[f.star], T = now(), list = ctx.Law.entries(f, A, B, T); if (!g || !list) return false;
+  const B0 = ctx.BattleSim.skirmish({ sys: ctx.generateSystem(g), star: g, tbl, seed: (Date.now() % 100000) + 1, ships: list, t0: sysNow() });
+  const L = { star: f.star, bid: ++batN, B: B0, H: ctx.BatNet.host(B0), t0: B0.t, pl: new Map(), npc: new Map(), far: new Map(), sendT: 0, steps: 0, ms: 0, law: f.id };
+  for (const s of B0.ships) if (!s.craft && s.key) L.npc.set(+s.key.slice(1), s); battles.set(f.star, L); batStat.started++; batStat.npc = (batStat.npc || 0) + 1; return true; };
 function batTick() {
   const T = sysNow();
   for (const L of [...battles.values()]) { try {
@@ -501,18 +521,19 @@ function batTick() {
       if (k && k.star !== L.star) { batLeave(L, pid, 'ушёл из системы'); continue; }
       const stale = !k || Date.now() - k.at > BAT_STALE;
       if (stale && s.ext) batAI(L, s, true); else if (!stale && !s.ext) batAI(L, s, false); }
-    if (T - B.t > 2) B.t = T - BAT_DT;   // сервер отстал (пауза) — не догонять пропущенное
-    const t0 = performance.now(); let n = 0;
-    while (!B.over && B.t + BAT_DT <= T && n < 8) { for (const [pid, s] of L.pl) if (alive(s) && s.ext) batPlace(s, kinOf.get(pid), B.t);
-      ctx.BattleSim.step(B, BAT_DT); n++; }
-    L.steps += n; L.ms += performance.now() - t0;
-    // гибель и отрыв игроков
-    const sideOf = k => B.ships.filter(s => s.side === k && !s.craft && alive(s)), S = [sideOf(0), sideOf(1)];
-    for (const [pid, s] of [...L.pl]) { if (!alive(s)) { batLeave(L, pid, 'погиб'); continue; }
-      const near = S[1 - s.side].reduce((a, o) => Math.min(a, Math.hypot(o.x - s.x, o.y - s.y)), Infinity), f = near > BAT_FAR() ? (L.far.get(pid) || 0) + n * BAT_DT : 0; L.far.set(pid, f);
+    if (T - B.t > 2) { B.t = T - BAT_DT; ctx.BatNet.barrier(L.H); }   // сервер отстал (пауза) — не догонять пропущенное
+    const t0 = performance.now(), n = ctx.BatNet.advance(L.H, T);
+    for (const M of [L.pl, L.npc]) for (const [k, s] of M) M.set(k, B.ships[s.id - 1]);   // после возврата к снимку корабли — новые предметы
+    const ms = performance.now() - t0; L.steps += n; L.ms += ms; L.tickMax = Math.max(L.tickMax || 0, ms);
+    // гибель, отрыв и конец — по ПОДТВЕРЖДЁННОМУ состоянию (BatNet.conf): запоздавший приказ его уже не изменит
+    const C = ctx.BatNet.conf(L.H), cs = s => C.ships[s.id - 1] || s, sideOf = k => C.ships.filter(s => s.side === k && !s.craft && alive(s)), S = [sideOf(0), sideOf(1)], dt = Math.max(0, B.t - (L.farT || B.t)); L.farT = B.t;
+    for (const [pid, s0] of [...L.pl]) { const s = cs(s0); if (!alive(s)) { batLeave(L, pid, 'погиб'); continue; }
+      const near = S[1 - s.side].reduce((a, o) => Math.min(a, Math.hypot(o.x - s.x, o.y - s.y)), Infinity), f = near > BAT_FAR() ? (L.far.get(pid) || 0) + dt : 0; L.far.set(pid, f);
       if (f > BAT_LOST) batLeave(L, pid, 'оторвался от противника'); }
     if (!S[0].length || !S[1].length) { batEnd(L, 'противник уничтожен или ушёл'); continue; }
-    if (!L.pl.size) { batEnd(L, 'в бою не осталось игроков'); continue; }
+    if (B.over && B.lull && T - B.endT > 0.5) { batEnd(L, 'минута без попаданий — разошлись'); continue; }   // затишье: ядро остановилось (AI.LULL)
+    if (!L.pl.size && !L.law) { batEnd(L, 'в бою не осталось игроков'); continue; }
+    if (L.law && !L.pl.size && B.t - L.t0 > NPC_BAT_MAX) { batEnd(L, 'разошлись'); continue; }
     if (Date.now() - L.sendT >= 1000 / BAT_SEND) batSend(L);
   } catch (e) { console.error('бой ' + L.star, e); battles.delete(L.star); } }
 }
@@ -571,27 +592,17 @@ setInterval(() => { try { goneStep(); } catch (e) { console.error('уход иг
 function wake(p) { let n = 0;
   for (const s of p.slice.fleet || []) { if (s.parkTo) { parkDone(p, s); n++; } if (s.sleep) { delete s.sleep; n++; } }
   if (n) { parkStat.woke += n; noteFix(p, (p.slice.fleet || []).map(s => 's' + s.id)); } }
-// Состояние боя странице: описание корабля (один раз на соединение), строка шага — [id, x, y, vx, vy, курс, высота, уклон, флаги (1 погиб, 2 ушёл,
-// 4 в ангаре), урон палуб (−1 — палуба разрушена), заряд щитов (−1 — щит разрушен), сторона (меняется: перешёл на другую)]; у кораблей игроков ещё орудия [id, готов к B.t, заряд луча, луч горит, наводка, разрушено] и боезапас.
-const rd = v => Math.round(v * 10) / 10;
-function batDesc(s) { return { id: s.id, key: s.key, side: s.side, ext: s.ext ? 1 : 0, owner: s.owner || null, sid: s.sid || null, name: s.name || null, design: s.design, r: s.r, len: s.len,
-  craft: s.craft ? { type: s.craft.type, parent: s.craft.parent } : null, decks: s.decks.map(d => [d.key, d.dur, d.sector]), shields: s.shields.map(h => [h.id, h.cap, r3(h.mid || 0), h.deck]),
-  guns: s.ext ? s.guns.map(g => [g.id, g.key, g.tier, g.range, r3(g.dir || 0), g.deck]) : null }; }
+// Состояние боя — страницам в системе (формат — js/battle-net.js): перемены с прошлой рассылки; новой странице и после пропуска — всё состояние (full); хозяину
+// корабля — его орудия и боезапас (me), когда они изменились. Соединение не успевает (в очереди больше BAT_QUEUE) — рассылка пропускается, дальше — full.
+const BAT_QUEUE = 24000;   // ДОПУЩЕНИЕ: байт в очереди соединения — около секунды мобильной связи
 function batSend(L, end) {
-  const B = L.B; L.sendT = Date.now();
-  const rows = B.ships.map(s => [s.id, rd(s.x), rd(s.y), rd(s.vx), rd(s.vy), r3(s.heading), rd(s.h || 0), r3(s.dodge || 0), (s.dead ? 1 : 0) | (s.fled ? 2 : 0) | (s.docked ? 4 : 0),
-    s.decks.map(d => d.dead ? -1 : rd(d.dmg)), s.shields.map(h => h.dead ? -1 : rd(h.charge)), s.side]);
-  const ext = B.ships.filter(s => s.ext).map(s => ({ id: s.id, ammo: s.ammo, why: s.fledWhy || null, hitT: s.hitT ?? null, shotT: s.shotT ?? null, target: s.target ?? null,
-    guns: s.guns.map(g => [g.id, r3(g.ready || 0), g.q == null ? 1 : r3(g.q), g.beam ? 1 : 0, r3(g.aim || 0), g.dead ? 1 : 0, g.mag == null ? null : g.mag, g.burst ? 1 : 0]) }));   // обойма и идёт ли очередь — счётчик на панели орудий
-  const shots = B.shots.filter(q => !q.dead).map(q => [q.kind, q.tier, rd(q.x), rd(q.y), rd(q.h || 0), rd(q.vx || 0), rd(q.vy || 0), rd(q.vh || 0), rd(q.x0 ?? q.x), rd(q.y0 ?? q.y)]);
-  const fx = B.fx.filter(f => f.t >= L.fxT), debris = B.debris.map(d => [rd(d.x), rd(d.y), rd(d.h || 0)]); L.fxT = B.t;
-  const ecm = (B.ecmLinks || []).map(l => [l.from, l.to, l.tier]);   // связи РЭБ шага — рисунок у страницы (BattleDraw.ecm)
-  const base = { t: 'bat', star: L.star, bid: L.bid, bt: r3(B.t), rows, ext, shots, fx, debris, ecm };
-  if (end) Object.assign(base, end);
+  L.sendT = Date.now(); const P = ctx.BatNet.pack(L.H, Object.assign({ t: 'bat', star: L.star, bid: L.bid }, end || {}));
   for (const w of conns) { if (!w.open || !w.p || w.kinStar !== L.star) continue;
-    if (!w.bat || w.bat.bid !== L.bid) w.bat = { bid: L.bid, ids: new Set() };
-    const add = B.ships.filter(s => !w.bat.ids.has(s.id)).map(batDesc); for (const d of add) w.bat.ids.add(d.id);
-    const msg = add.length ? Object.assign({ add }, base) : base; batStat.sent++; w.send(msg); }
+    if (!end && w.queued() > BAT_QUEUE) { w.bat = null; batStat.skip = (batStat.skip || 0) + 1; continue; }
+    const fresh = !w.bat || w.bat.bid !== L.bid; if (fresh) w.bat = { bid: L.bid, me: null };
+    const s = L.pl.get(w.p.id), me = s ? P.own(s.id) : null, sig = me && JSON.stringify(me); let msg = fresh ? P.full() : P.base;
+    if (me && sig !== w.bat.me) { w.bat.me = sig; msg = Object.assign({ me }, msg); }
+    const o0 = w.out; w.send(msg); batStat.sent++; batStat.bytes += w.out - o0; }
 }
 // Изменения видимого — странице по соединению; ничего не изменилось — ничего не шлётся
 function update(ws, force) { if (!ws.open || !ws.p) return;
@@ -614,6 +625,7 @@ function entity(path_, p) {
     case 'sts': return tr() && tr().station && (tr().station.npcSubs || {})[b];
     case 'ts': { const t = tr(); return t && (b === 'r' ? t.rescue : b === '2' ? t.ship2 : t.ship); }
     case 'sf': { const t = tr(); return t && t.station && (t.station.fleet || []).find(s => String(s.id) === b); }
+    case 'pi': { const q = (World.pirateList ? World.pirateList() : []).find(x => x.id === a && !(x.ship && x.ship.dead)); return q && ctx.Npc.Free.baseCol(q); }   // пиратская станция
     case 'x': return World.exchange();
     case 'oc': { for (const q of Object.values(doc.players)) { const c = (q.slice.col || {})[a]; if (c) return c; } return null; }
     case 'ps': return World.fleet().find(s => String(s.id) === a);
@@ -626,7 +638,7 @@ function entity(path_, p) {
   return undefined;
 }
 const decode = (v, p) => v && typeof v === 'object' ? (v.$e != null ? entity(v.$e, p) : Array.isArray(v) ? v.map(x => decode(x, p)) : v) : v;
-const ALLOWED = /^(Colony|Ship|Npc|World|Dip)\.[A-Za-z]+$/;
+const ALLOWED = /^(Colony|Ship|Npc|World|Dip|Law)\.[A-Za-z]+$/;
 function rpc(p, q) {
   if (!ALLOWED.test(q.fn)) return { err: 'нельзя: ' + q.fn };
   cmds(p, q.cmds); p.seen = Date.now();
@@ -654,7 +666,7 @@ async function api(req, res, url) {
   try {
     if (P === '/api/info') return send(req, res, 200, { players: Object.values(doc.players).filter(p => p.name).map(p => ({ name: p.name, online: online(p) })),
       free: Object.values(doc.players).some(p => !p.name), beatMs: Math.round(beatMs), beats, ws: { conns: conns.size, ...wsStat }, fix: fixStat, cmds: cmdStat, live: liveStat, park: parkStat, npcLagMin: (L => L.length ? Math.round((now() - Math.min(...L) * ctx.COL.TICK_MS) / 60000) : 0)(Object.values(doc.shared.npc || {}).map(c => c.t).filter(Number.isFinite)),
-      battles: [...battles.values()].map(L => ({ star: L.star, bid: L.bid, t: Math.round(L.B.t - L.t0), ships: L.B.ships.filter(s => !s.craft).length, players: L.pl.size, stepMs: +(L.ms / Math.max(1, L.steps)).toFixed(2) })), bat: batStat });
+      battles: [...battles.values()].map(L => ({ star: L.star, bid: L.bid, t: Math.round(L.B.t - L.t0), ships: L.B.ships.filter(s => !s.craft).length, players: L.pl.size, stepMs: +(L.ms / Math.max(1, L.steps)).toFixed(2), tickMax: +(L.tickMax || 0).toFixed(1), net: L.H.stat })), bat: batStat });
     if (P === '/api/join' && req.method === 'POST') {
       const b = await readBody(req), name = String(b.name || '').trim().slice(0, 24);
       if (!name) return send(req, res, 400, { err: 'нужно имя' });

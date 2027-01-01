@@ -402,6 +402,7 @@
   const npcHere = () => (ship && ship.landed && ship.planet != null)
     ? (World.npcList().find(e => e.star === ship.star && e.planet === ship.planet) || {}).col || (World.raw().ocol || {})[ship.star + ':' + ship.planet]
       || (T => T && Npc.stationPurse ? Npc.stationPurse(T) : null)((World.traderList ? World.traderList() : []).find(x => x.station && x.station.star === ship.star && x.station.planet === ship.planet))   // кошелёк станции — торговца
+      || (P => P ? Npc.Free.baseCol(P) : null)((World.pirateList ? World.pirateList() : []).find(x => x.star === ship.star && x.planet === ship.planet && !(x.ship && x.ship.dead)))   // пиратская станция
       || null : null;
   // КОЛОНИСТЫ НА БИРЖЕ КОЛОНИИ NPC — в обе стороны (Colony.paxQuote — она продаёт безработных, Colony.paxBid — покупает на
   // свободные рабочие места); одна строка и на бирже, и в разделе «Колонисты» трюма. Количество — из поля своей строки.

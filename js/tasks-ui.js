@@ -10,7 +10,8 @@ const TasksUI = (() => {
   const purse = { get: () => World.crypto || 0, set: v => { World.crypto = v; } };
   const bodyName = (s, p) => { const st = World.galaxy().stars[s], b = st && sysBody(generateSystem(st), p); return b ? b.name : st ? st.name : '—'; };
   const kpc = (a, b) => { const g = World.galaxy().stars; return Math.hypot(g[a].x - g[b].x, g[a].y - g[b].y).toFixed(2).replace('.', ',') + ' кпк'; };
-  const npcCol = (s, p) => (World.npcList().find(e => e.star === s && e.planet === p) || {}).col || (typeof Core !== 'undefined' ? Core.colonyAt(s, p) : null);
+  const pirateCol = (s, p) => { const P = (World.pirateList ? World.pirateList() : []).find(x => x.star === s && x.planet === p && !(x.ship && x.ship.dead)); return P ? Npc.Free.baseCol(P) : null; };
+  const npcCol = (s, p) => (World.npcList().find(e => e.star === s && e.planet === p) || {}).col || pirateCol(s, p) || (typeof Core !== 'undefined' ? Core.colonyAt(s, p) : null);
   const station = (s, p) => { const T = World.traderList().find(t => t.station && t.station.star === s && t.station.planet === p); return T ? (Npc.stationPurse ? Npc.stationPurse(T) : T.station) : null; };   // кошелёк станции — торговца
   const row = (head, sub, btn) => `<div class="task-row"><div><b>${head}</b><span>${sub}</span></div>${btn || ''}</div>`;
   function html(ship, star, planet) {
@@ -28,7 +29,7 @@ const TasksUI = (() => {
         out.push(row(`${esc(resName(T.key))}: довезти ${n0(T.left)} в ${esc(bodyName(T.star, T.planet))}`, `${kpc(star, T.star)}. Оплата ${n0(T.left * T.price)}, залог ${n0(T.left * T.dep)} — вернётся при сдаче${T.haul ? '. ' + esc(T.why) : ''}`,
           btn('pick', T.leg2, w ? W(w) : 'Взять под залог', can >= 1 && !b && !w))); } }
       else if (T.ex) { if (S) give(T.left, T.price, 'Задание биржи: ' + T.why, wait('ex', 'e' + T.t0)); }
-      else if (T.ptask) { if (T.star === star && T.planet === planet && T.owner !== Colony.me()) give(T.left, T.price, 'Задание игрока: награда из его кошелька', 0); }
+      else if (T.ptask) { if (T.star === star && T.planet === planet && T.owner !== Colony.me()) give(T.left, T.price, T.pirate ? 'Зачем: ' + T.why + '. Платит банк, берут всех' : 'Задание игрока: награда из его кошелька', 0); }
       else if (T.star === star && T.planet === planet) give(T.left - T.way, T.price, 'Зачем: ' + T.why + (T.way >= 1 ? '. Ещё ' + n0(T.way) + ' уже в пути' : ''), wait(star + ':' + planet, 'd' + T.id));
     }
     // первый этап: по товару, как принимает станция (одна строка на товар)
@@ -45,9 +46,9 @@ const TasksUI = (() => {
         `<button data-task="tpost" data-id="new" data-star="${star}" data-planet="${planet}">Разместить</button></div>`);
     }
     const place = S || npcCol(star, planet);
-    return `<div class="task-box">${out.join('') || '<div class="note">' + (place ? 'Здесь сейчас заданий нет.' : 'Задания выдают колонии NPC и торговые станции.') + '</div>'}` +
+    return `<div class="task-box">${out.join('') || '<div class="note">' + (place ? 'Здесь сейчас заданий нет.' : 'Задания выдают колонии NPC, торговые и пиратские станции.') + '</div>'}` +
       (!here && out.length ? '<div class="note">Чтобы сдать или взять груз, посадите сюда активный корабль.</div>' : '') +
-      `<div class="note">Платит банк игры, можно частями. У одной колонии — одно задание за 30 минут, у других можно сразу. Все задания — кнопка «Задания» на <a href="${World.galaxyUrl()}">карте галактики</a>.</div></div>`;
+      `<div class="note">Платит банк игры (пиратская станция — сама), можно частями. У одной колонии — одно задание за 30 минут, у других можно сразу. Все задания — кнопка «Задания» на <a href="${World.galaxyUrl()}">карте галактики</a>.</div></div>`;
   }
   // ВСПЛЫВАЮЩИЕ ЦИФРЫ ЗАДАНИЯ (слово пользователя 2026-12-25: «когда сдаются ресурсы на задания, так же как и при покупке на бирже,
   // нужно отображение списания ресурса и получения награды»): до и после действия сравниваем трюм, груз задания (bankBox) и кошелёк —

@@ -7,7 +7,12 @@
 // 0 — нос, 1–2 — правый борт, 3 — корма, 4–5 — левый борт, «Ц» — центральная палуба (цитадель).
 const DECK_ROWS = 5, DECK_COLS = 7, CITADEL_SECTOR = 6;
 const DECK_SECTOR_ROWS = ['3445550', '3345500', '333Ц000', '3321100', '3221110'];
-const deckSector = (r, c) => { const ch = DECK_SECTOR_ROWS[r][c]; return ch === 'Ц' ? CITADEL_SECTOR : +ch; };
+// СТАНЦИЯ В БОЮ — СВОЯ СЕТКА (слово пользователя 2026-12-31: «переделывай на станцию полноценную… заполни всё пространство станции»): 60 палуб станции — диск 8 × 8 без
+// углов, координаты с STATION_GRID.base, поэтому палуба сама говорит, что она станции; сектор — по углу от центра (те же шесть по 60°, sectorOfAngle).
+const STATION_GRID = { base: 100, n: 8, cit: [3, 4] };
+const deckSector = (r, c) => { const b = STATION_GRID.base;
+  if (r >= b) { if (r - b === STATION_GRID.cit[0] && c - b === STATION_GRID.cit[1]) return CITADEL_SECTOR; const m = (STATION_GRID.n - 1) / 2; return sectorOfAngle(Math.atan2(r - b - m, c - b - m)); }
+  const ch = DECK_SECTOR_ROWS[r][c]; return ch === 'Ц' ? CITADEL_SECTOR : +ch; };
 const SECTOR_NAMES = ['Нос', 'Правый борт (носовой)', 'Правый борт (кормовой)', 'Корма',
   'Левый борт (кормовой)', 'Левый борт (носовой)', 'Центральная палуба (цитадель)'];
 // На цитадели всегда стоят жизнеобеспечение и радар (v2, требование пользователя).
@@ -290,6 +295,15 @@ function turnStep(o, want, dt, wMax, spin) {
   // не перескочить курс за один шаг, если вращение уже гасится
   const step = o.wTurn * dt; o.heading += Math.abs(step) > Math.abs(d) && Math.sign(step) === Math.sign(d) && Math.abs(o.wTurn) <= al * dt * 2 ? d : step;
 }
+// ПОВОРОТ В БОЮ СТОИТ СКОРОСТИ (слово пользователя 2026-12-31: «при поворотах в режиме боя сделай потери скорости частичную, которую нужно компенсировать
+// включением тяги, чтоб скорость сохранить»): курс (направление скорости) сменился на dA радиан — скорость × exp(−K·|dA|): 90° — минус 21 %, 180° — минус 38 %.
+// Одно правило на ядро боя (stepShip) и полёт игрока в боевом режиме или в бою (system.js). Аппаратов и ракет не касается. K — ДОПУЩЕНИЕ.
+const BATTLE_TURN = { K: 0.15 };
+function turnLoss(o, vx0, vy0) {
+  const a = Math.hypot(vx0, vy0), b = Math.hypot(o.vx, o.vy); if (!(BATTLE_TURN.K > 0) || a < 1e-6 || b < 1e-6) return;
+  const d = Math.abs(Math.atan2(vx0 * o.vy - vy0 * o.vx, vx0 * o.vx + vy0 * o.vy)); if (!(d > 0)) return;
+  const k = Math.exp(-BATTLE_TURN.K * d); o.vx *= k; o.vy *= k;
+}
 // Ручное вращение: dir = −1 / 0 / +1 — к пределу в свою сторону или к остановке, с той же инерцией.
 function turnHold(o, dir, dt, wMax, spin) {
   const al = wMax / Math.max(0.02, spin || 0), w0 = o.wTurn || 0, want = dir * wMax;
@@ -440,7 +454,15 @@ function thrustK() {
 // Дизайн: { name, fuel?, decks: [[row, col, [модули…]], …] }; модуль — 'ключ' или 'ключ@уровень'.
 // В палубу влезает столько модулей, сколько позволяют её СЛОТЫ: модуль 1 уровня занимает 1 слот,
 // 2 уровня — 2, 3 уровня — 4 (ТЗ §7.0). Что не влезло — не установлено, как и прежде.
+// Раскладка сборки из библиотеки (findDesign) и собственной сборки корабля (shipDesign) не меняется — считается раз и ОБЩАЯ, только читать. Дизайн, который
+// правит конструктор, сюда не входит и считается каждый раз.
+const placedKeep = new WeakMap();
 function designPlaced(d) {
+  const k = placedKeep.get(d); if (k) return k;
+  const out = designPlacedCalc(d); if (k === null) placedKeep.set(d, out);
+  return out;
+}
+function designPlacedCalc(d) {
   const out = [];
   for (const [r, c, mods] of d.decks) {
     let free = deckSlots(r, c);
@@ -794,6 +816,19 @@ const SHIP_LIBRARY = [
     [3, 3, ["armor", "armor", "armor", "gun_kinetic"]],
     [1, 3, ["armor", "armor", "shield", "gun_missile"]],
     [2, 3, ["life_support", "radar", "engine", "generator", "generator", "generator"]]] },
+  //   Дозор (слово пользователя 2027-01-01: «нужны корабли с радарами мощными и РЭБ сборки, чтоб периодически такие корабли появлялись»): дальний радар видит разбой,
+  //     РЭБ 1 ур. глушит двигатели беглеца. Радар 2 ур. — 16 а. е., 4 РЭБ, 3 ракеты: a₀ 17,3; радар 3 ур. — 20 а. е., 4 РЭБ 1 ур. и РЭБ 2 ур. (орудия), 3 ракеты, щит: a₀ 15,3. Состав — ДОПУЩЕНИЕ.
+  { name: "Клипер Дозорный", kind: 'military', task: 'дозор: радар 2 ур., 4 РЭБ против двигателей', role: 'scout', decks: [
+    [2, 2, ["engine", "engine", "generator", "generator"]],
+    [3, 3, ["gun_missile", "gun_missile", "ecm", "ecm"]],
+    [1, 3, ["ecm", "ecm", "gun_missile", "generator"]],
+    [2, 3, ["life_support", "radar@2", "generator", "generator", "battery"]]] },
+  { name: "Эсминец Дозорный", kind: 'military', task: 'дозор: радар 3 ур., 5 РЭБ, щит', role: 'scout', decks: [
+    [2, 2, ["engine", "engine", "generator", "generator"]],
+    [3, 3, ["gun_missile", "gun_missile", "gun_missile", "shield"]],
+    [1, 3, ["ecm", "ecm", "ecm", "ecm"]],
+    [3, 4, ["ecm@2", "generator", "generator"]],
+    [2, 3, ["life_support", "radar@3", "generator"]]] },
   //   Дальний полёт — «через несколько звёзд, слабо вооружены». КОМПЛЕКТАЦИЯ ПОДОБРАНА РАСЧЁТОМ (2026-12-12, слова пользователя:
   //     «подбери оптимальную комплектацию, главное чтоб трюм хотя бы один был»; «зачем ему столько трюмов? может лучше больше
   //     шахтёров, чтоб быстрее добыча была, он же не увезёт столько груза… или оставить генератор для подгазовки»).
@@ -1000,6 +1035,10 @@ const SHIP_LIBRARY = [
   // доп. двигатели и орудия для боя»): «Баржа Вольная» без палубы ЖО и колониального модуля — на их месте РЭБ, орудия, щит; ЖО и радар цитадели обязательны.
   // Двигатель на палубу 1·4 нельзя (кормовее — шахтёры, не двигатели), поэтому там РЭБ и орудия.
   { name: "Баржа Роботов", task: 'вольный корабль роботов: добыча, РЭБ и орудия, без ЖО', decks: [[2,2,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,4,CG],[1,4,['ecm','gun_kinetic','gun_kinetic','shield']],[2,3,['life_support','radar','gun_kinetic','shield','ecm','battery']]] },
+  // КОРАБЛИ АВТОБОТОВ НА ВЫРОСТ (слова пользователя 2026-12-31: «накопив, автобот покупает корабль лучше, разбирая старый»; «автоботы только на атомных реакторах»;
+  // «РЭБ нужна, которая двигатели гасит»): тот же корпус «Баржи Роботов» плюс палубы — РЭБ 1 ур., орудия, щиты, трюм. Состав — ДОПУЩЕНИЕ. По силе — FREE_LADDER.
+  { name: "Крейсер Роботов", task: 'вольный корабль роботов: два реактора, РЭБ против двигателей, 8 орудий', decks: [[2,2,['reactor_atomic@3']],[2,1,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,2,['engine','engine','engine','armor']],[1,2,['engine','engine','engine','armor']],[3,4,CG],[1,4,['ecm','gun_kinetic','gun_kinetic','shield']],[2,4,['gun_missile','gun_missile','gun_kinetic','gun_kinetic']],[2,3,['life_support','radar','gun_kinetic','shield','ecm','gun_kinetic']]] },
+  { name: "Линкор Роботов", task: 'вольный корабль роботов: три реактора, 14 орудий, 4 щита, РЭБ против двигателей', decks: [[2,2,['reactor_atomic@3']],[2,1,['reactor_atomic@3']],[2,0,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,2,['engine','engine','engine','engine']],[1,2,['engine','engine','engine','engine']],[3,1,['engine','engine','armor','armor']],[1,1,['engine','engine','armor','armor']],[3,4,CG],[1,4,CG],[2,4,['gun_missile','gun_missile','gun_kinetic','gun_kinetic']],[3,5,['gun_kinetic','gun_kinetic','gun_missile','shield']],[1,5,['gun_kinetic','gun_kinetic','gun_missile','shield']],[2,5,['gun_kinetic','gun_kinetic','gun_energy','shield']],[2,3,['life_support','radar','gun_kinetic','shield','ecm','ecm']]] },
   { name: "Баржа Вольная", kind: 'transport', task: 'стартовый корабль игрока: торговля, добыча и колония без топлива (реактор 3), носовой щит и кинетика; трюм 10 000, ЖО 6', preset: true, decks: [[2,2,['reactor_atomic@3']],[3,3,['engine','engine','miner','miner']],[1,3,['engine','engine','miner','miner']],[3,4,CG],[1,4,['life_support','life_support','life_support','life_support']],[2,3,['life_support','radar','life_support','shield','colonist','gun_kinetic']]] },
   // ТОРГОВЕЦ NPC С 2026-12-13 (слово пользователя: «торговцам нужен корабль помощнее стартового — баржа», «подбери оптимальный
   // из готовых для полётов к другим колониям»). Готовые баржи держат ЖО 3 суток = скачок 0,33 кпк, а прыжками такой длины
@@ -1282,6 +1321,7 @@ function loadDesigns() {
   try {
     const s = JSON.parse(Core.store.get(SHIPS_KEY));
     if (Array.isArray(s) && s.length) {
+      for (let i = s.length - 1; i >= 0; i--) if (s[i].name === BASE_DESIGN) s.splice(i, 1);   // станция — не корабль игрока
       for (const d of s) for (const deck of d.decks || []) {
         if (Array.isArray(deck[2])) deck[2] = deck[2].map(migrateModule).filter(Boolean);
         if (Array.isArray(deck.modules)) deck.modules = deck.modules.map(migrateModule).filter(Boolean);
@@ -1308,7 +1348,7 @@ function loadDesigns() {
         if (L && ups.some(u => u.from.includes(JSON.stringify(d.decks)))) d.decks = JSON.parse(JSON.stringify(L.decks)); }
       // Тип и задача у заводских кораблей — из библиотеки (у сохранённых до 2026-12-13 их нет); оснастку не трогаем.
       for (const d of s) { const L = SHIP_LIBRARY.find(x => x.name === d.name); if (L && L.kind && !d.kind) { d.kind = L.kind; d.task = L.task; } }
-      for (const nm of [START_DESIGN, SUPPLY_DESIGN, FREE_DESIGN].concat(ROLE_DESIGNS)) if (!s.some(d => d.name === nm)) {
+      for (const nm of [START_DESIGN, SUPPLY_DESIGN].concat(FREE_LADDER, ROLE_DESIGNS)) if (!s.some(d => d.name === nm)) {
         const st = SHIP_LIBRARY.find(d => d.name === nm);
         if (st) s.push(JSON.parse(JSON.stringify(st)));
       }
@@ -1324,31 +1364,70 @@ function loadDesigns() {
   return JSON.parse(JSON.stringify(SHIP_LIBRARY));
 }
 function saveDesigns(list) { Core.store.setJson(SHIPS_KEY, list); }
+// УДАЛЁННЫЕ СБОРКИ (2027-01-01): из списков пропали, но построенный по ним корабль остаётся собой. Прежде findDesign подставлял ему START_DESIGN — без реактора, а без
+// энергии экипаж гибнет сразу. Чертёж хранится отдельно, его видит только findDesign.
+const GONE_KEY = SHIPS_KEY + '.gone';
+function dropDesigns(ds) {
+  const names = ds.map(d => d.name), G = Core.store.json(GONE_KEY, []).filter(d => !names.includes(d.name));
+  Core.store.setJson(GONE_KEY, G.concat(JSON.parse(JSON.stringify(ds))));
+}
+let goneCache = { raw: undefined, by: null };
+function goneDesign(name) {
+  const raw = Core.store.get(GONE_KEY); if (!raw) return null;
+  if (goneCache.raw !== raw) { const by = new Map(); for (const d of Core.store.json(GONE_KEY, [])) { by.set(d.name, d); placedKeep.set(d, null); } goneCache = { raw, by }; }
+  return goneCache.by.get(name) || null;
+}
 // Стартовый корабль игрока — самый быстрый из стартового флота v2 (4 малых дизайна), пока игрок
 // не выбрал другой в конструкторе.
 const START_DESIGN = 'Баржа Стартовая';   // до 2026-12-07 — «Фрегат Стартовый» (остался в библиотеке)
 const SUPPLY_DESIGN = 'Шаттл Снабжения';
 const PLAYER_START_DESIGN = 'Баржа Вольная';
-const FREE_DESIGN = 'Баржа Роботов';   // вольный корабль (автобот)
+const FREE_DESIGN = 'Баржа Роботов', FREE_LADDER = ['Баржа Роботов', 'Крейсер Роботов', 'Линкор Роботов'], BASE_DESIGN = 'Станция Пиратская';   // вольный корабль (автобот), его замены по силе, станция автоботов в бою
+// ПИРАТСКАЯ СТАНЦИЯ — 60 ПАЛУБ (слова пользователя 2026-12-31: «два производства 3 уровня, две фермы 3 уровня, ускоритель, колониальные модули, заселённые роботами,
+// реактор, который всё это тянет, трюмы, чтоб хранить 100 000 материала, мощный радар 3 уровня и РЭБ-системы, оружейные модули всех типов во все стороны с перевесом
+// в сторону ангаров и ракет, заполни всё пространство станции»; «космодром там тоже нужен»). BASE_MAP — диск 8 × 8 без углов, столбец — к «носу», строка — поперёк.
+// Обод (24 палубы): в каждом из шести секторов ангар H, ракеты M, кинетика с лучами G, щит S. Внутри: A — ускоритель (10 палуб), P / p — производства, F / f — фермы,
+// Y — космодром (по 2), T — трюм (10 × 10 000), R — реакторы 3 ур., K — роботы и РЭБ 1 ур., E — РЭБ 3 ур., Ц — цитадель. Раскладка и уровни орудий — ДОПУЩЕНИЕ.
+// Палубы построек несут постройку четвёртым полем { kind, lvl, id }: модулей корабля на них нет, прочность — как у палубы трюма уровня постройки (ДОПУЩЕНИЕ, bldDur).
+const BASE_MAP = ['AAAAAY', 'AAAAAY', 'PPRЦFF', 'ppRRff', 'TTKETT', 'TTTTTT'];
+const BASE_BLD = { A: ['accel', 3, 'a'], P: ['prod', 3, 'p1'], p: ['prod', 3, 'p2'], F: ['farm', 3, 'f1'], f: ['farm', 3, 'f2'], Y: ['port', 3, 'y'] };
+let _baseD = null;
+function baseDesign() {
+  if (_baseD) return _baseD;
+  const b = STATION_GRID.base, n = STATION_GRID.n, T1 = ['cargo', 'cargo', 'cargo', 'cargo'], decks = [], ring = [0, 0, 0, 0, 0, 0];
+  const IN = { T: T1, R: ['reactor_atomic@3'], K: ['colonist', 'colonist', 'ecm', 'ecm'], E: ['ecm@3'], 'Ц': ['radar@3', 'ecm@2'] };
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const er = r === 0 || r === n - 1, ec = c === 0 || c === n - 1; if (er && ec) continue;
+    if (!er && !ec) { const x = BASE_MAP[r - 1][c - 1], B = BASE_BLD[x]; decks.push(B ? [b + r, b + c, [], { kind: B[0], lvl: B[1], id: B[2] }] : [b + r, b + c, IN[x].slice()]); continue; }
+    const s = deckSector(b + r, b + c), k = ring[s]++;                                                     // обод: четыре палубы каждого сектора
+    const M = [['hangar@' + (1 + s % 3)], s % 2 ? ['gun_missile@3'] : ['gun_missile@2', 'gun_missile@2'], ['gun_kinetic@2', 'gun_energy@2'], ['shield@3']];
+    decks.push([b + r, b + c, M[k]]);
+  }
+  return (_baseD = { name: BASE_DESIGN, station: true, task: 'пиратская станция автоботов', decks });
+}
+const bldMods = B => B ? new Array(B.lvl === 1 ? DECK_SLOTS : B.lvl === 2 ? 2 : 1).fill('cargo@' + B.lvl) : [];
+const bldDur = B => B ? partDurability('cargo', B.lvl) * bldMods(B).length : 0;
 const TRADER_DESIGN = 'Баржа Торговая';    // с 2026-12-13 (слово пользователя: «торговцам нужен корабль помощнее — баржа»); прежде «Клипер Торговый»
 const RESCUE_DESIGN = 'Буксир Аккумуляторный';   // спасатель торговца и станции (всё 1 ур.; до 2026-12-18 — «Буксир Спасательный», 3 ур.)
 const TRADER_DESIGN2 = 'Клипер Дальний';   // второй корабль торговца — близкие полёты (там же)   // корабль торговца NPC (ТЗ §8.38, План «Торговцы NPC»)   // старт игрока торговцем у колонии NPC (План «Старт торговцем», этап 1); NPC — START_DESIGN   // второй корабль стартовой колонии — подвоз внутри системы
 // Корабли под цели (2026-12-08): дизайн по роли. Гражданские — шахтёрский, колониальный, снабжения и
 // стартовые без роли; военные — охрана и оборона; дальний — разведка через несколько звёзд.
 const ROLE_DESIGN = { guard: 'Клипер Охраны', defense: 'Эсминец Обороны', explorer: 'Клипер Дальний',
-  miner: 'Баржа Шахтёрская', colonial: 'Баржа Поселенческая', rescue: 'Буксир Ремонтный', hauler: 'Клипер Грузовой' };
-const ROLE_DESIGNS = Object.values(ROLE_DESIGN);
+  scout: 'Клипер Дозорный', miner: 'Баржа Шахтёрская', colonial: 'Баржа Поселенческая', rescue: 'Буксир Ремонтный', hauler: 'Клипер Грузовой' };
+const SCOUT_DESIGN3 = 'Эсминец Дозорный';   // дозор с радаром 3 ур. — когда компоненты 3 ур. есть на складе
+const ROLE_DESIGNS = Object.values(ROLE_DESIGN).concat(SCOUT_DESIGN3);
 // Типы кораблей по назначению (группы библиотеки конструктора, решение пользователя 2026-12-13).
 const SHIP_KINDS = [['transport', 'Транспортные'], ['mining', 'Добывающие'], ['military', 'Военные'], ['colonial', 'Колониальные (колонисты и армии)']];
 // В КОНСТРУКТОР — ВСЕ СБОРКИ (слово пользователя 2026-12-28: «добавляй все сборки в конструктор»): готовые (preset), типовые и лучевые лучшие (typ / beam,
 // tools/battle-types.js), дальние (far, tools/far-ships.js) и оставшиеся опытные («Опыт …») дописываются в библиотеку игрока один раз (ouro.v3.ships.seeded).
 const PRESET_DESIGNS = () => SHIP_LIBRARY.filter(d => d.preset || d.typ || d.beam || d.far || /^Опыт /.test(d.name)).map(d => d.name);
-const ROLE_NAME = { guard: 'охрана', defense: 'оборона', explorer: 'дальний полёт', miner: 'добыча и логистика',
+const ROLE_NAME = { guard: 'охрана', scout: 'дозор', defense: 'оборона', explorer: 'дальний полёт', miner: 'добыча и логистика',
   colonial: 'колониальный', sys: 'снабжение системы', hauler: 'грузовой', rescue: 'спасение' };
 // грузовые — по имени: в сохранённых библиотеках у этих сборок роли нет, и корабль без роли не получал ни одного рейса (2026-12-25)
 const HAULERS = ['Клипер Грузовой', 'Клипер Грузовой Дальний'];   // своя система — на топливе; чужая звезда — с реактором
 const shipRole = ship => (findDesign(ship.design) || {}).role || (HAULERS.includes(ship.design) ? 'hauler' : null);
-const militaryRole = r => r === 'guard' || r === 'defense';
+const militaryRole = r => r === 'guard' || r === 'defense' || r === 'scout';
+const militaryDesign = name => { const d = findDesign(name) || {}; return d.name === name && (d.kind === 'military' || militaryRole(d.role)); };   // военная сборка — по типу или роли (счёт выпуска, World.countYard)
 // Корабль только для своей системы (роль сборки 'sys'): в межзвёздные задания не идёт.
 const sysOnlyShip = ship => ['sys', 'sysB'].includes((findDesign(ship.design) || {}).role);   // sysB — аккумуляторный, только своя система
 // КЭШ ПО СОХРАНЁННОЙ СТРОКЕ (2026-12-09): findDesign зовётся на каждый расчёт корабля (Ship.stats — каждый
@@ -1357,10 +1436,13 @@ const sysOnlyShip = ship => ['sys', 'sysB'].includes((findDesign(ship.design) ||
 // сохранил правку); вызывающие findDesign дизайн только читают.
 let designCache = { raw: undefined, list: null };
 function findDesign(name) {
+  if (name === BASE_DESIGN) return baseDesign();   // станция — не корабль: в библиотеке и конструкторе её нет
   const raw = Core.store.get(SHIPS_KEY);
   if (designCache.raw !== raw || !designCache.list) designCache = { raw, list: loadDesigns() };
-  const L = designCache.list;
-  return L.find(d => d.name === name) || L.find(d => d.name === START_DESIGN) || L[0];
+  // по имени — указателем, а не перебором двух сотен сборок (ускорение прогона 2026-12-31); при одинаковых именах — первая, как у перебора
+  const L = designCache.list; let by = designCache.by;
+  if (!by) { by = designCache.by = new Map(); for (const d of L) { if (!by.has(d.name)) by.set(d.name, d); placedKeep.set(d, null); } }
+  return by.get(name) || goneDesign(name) || by.get(START_DESIGN) || L[0];
 }
 
 // СВОЯ СБОРКА У КАЖДОГО КОРАБЛЯ (ТЗ §7.0, План §0д, решение пользователя 2026-12-09: меню корабля
@@ -1389,10 +1471,10 @@ function shipDesign(ship) {
   const decks = d.decks.map(dk => {
     const own = ship.mods && ship.mods[dk[0] + ',' + dk[1]];
     if (dead && dead.includes(dk[0] + ':' + dk[1])) return [dk[0], dk[1], []];
-    return [dk[0], dk[1], Array.isArray(own) ? own.slice() : (dk[2] || []).slice()];
+    const o = [dk[0], dk[1], Array.isArray(own) ? own.slice() : (dk[2] || []).slice()]; if (dk[3]) o.push(dk[3]); return o;   // dk[3] — постройка палубы станции
   });
   const out = Object.assign({}, d, { decks });
-  shipDesignCache.set(ship, { sig, src: d, out });
+  shipDesignCache.set(ship, { sig, src: d, out }); placedKeep.set(out, null);
   return out;
 }
 // ---------- БАК В ШТУКАХ И ЗАРЯД АККУМУЛЯТОРОВ (решение пользователя 2026-12-10) ----------

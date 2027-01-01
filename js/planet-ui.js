@@ -329,9 +329,20 @@ const PlanetUI = (() => {
   }
   // причина «−1» — строкой под сводкой (жалоба пользователя 2026-12-30: «пишет, что житель умрёт, но почему — узнать невозможно»)
   function popWhy(c) { const P = Colony.popNext && Colony.popNext(c, ctxRef.surf, Date.now()); return P && P.d < 0 && P.why ? '<div class="note bad">−1 житель: ' + esc(P.why) + '</div>' : ''; }
+  // ПИРАТСКАЯ СТАНЦИЯ (Npc.Free.baseCol): ни содержания, ни жителей — казна, роботы, трюм, палубы
+  function panelBase(F) {
+    const c = F.col, W = F.pirate.want, s = Npc.Free.baseShip(F.pirate), D = findDesign(s.design).decks, dead = (s.deckDead || []).length, hurt = Object.keys(s.deckDmg || {}).filter(k => !(s.deckDead || []).includes(k)).length;
+    return '<div class="ph">Станция — <span style="color:' + F.color + '">' + F.who + '</span></div><div class="kv">' +
+      row('Фракция', 'нет, принимает всех') + row('Казна', n0(Math.round(c.crypto || 0)) + ' крипты') +
+      row('Роботы', c.botsWork + ' из ' + c.crewPeople + ' рабочих мест') + row('Трюм', n0(Math.round(Colony.used(c))) + ' из ' + n0(Colony.capacity(c))) +
+      row('Палубы', dead || hurt ? '<b style="color:#f85149">разбито ' + dead + ', повреждено ' + hurt + '</b>' : 'целы, ' + D.length) +
+      row('Работа по заказу', Math.round(Colony.jobShare(c) * 100) + ' % цены') + row('Комиссия биржи', Math.round(Npc.feeAt(F.pirate.id) * 100) + ' % со своей стороны') +
+      row('Космодром', c.yard ? (c.yard.role === 'own' ? 'строит станции: ' : 'заказ: ') + esc(c.yard.name) : W ? (W.miss && c.crypto >= W.price ? 'ждёт частей на бирже для ' : 'станция копит на ') + esc(W.name) + ', нужно ' + n0(W.price) : 'свободен') + '</div>' + colTasks();
+  }
   function panelColony() {
     const F = !col ? foreign() : null, col0 = col || (F && F.col);
     if (!col0) return '<div class="ph">Колония</div><div class="note">Колонии здесь нет.</div>';
+    if (F && F.pirate) return panelBase(F);
     const d = Colony.dashboard(col0, ctxRef.surf);
     const m = x => n0(Math.round(x)) + ' крипты';
     return '<div class="ph">Колония' + (F ? ' — <span style="color:' + F.color + '">' + F.who + '</span>' : '') + '</div>' +
@@ -464,6 +475,8 @@ const PlanetUI = (() => {
   }
   function panelStock() {
     const col = shownCol();
+    const FP = foreign(); if (FP && FP.pirate) { const C = Npc.Free.baseShip(FP.pirate).cargo || {}, K = Object.keys(C).filter(k => C[k] >= 1).sort((a, b) => C[b] - C[a]);   // трюм станции: содержания и нехватки у неё нет
+      return '<div class="ph">Трюм станции</div><div class="wh">' + K.map(k => '<span>' + resName(k) + '</span><span class="v">' + n0(Math.round(C[k])) + '</span><span></span>').join('') + '</div>' + (K.length ? '' : '<div class="note">Пусто.</div>'); }
     if (!col) return '<div class="ph">Склад</div><div class="note">Колонии здесь нет.</div>';
     const tabs = '<div class="whtabs">' + WH_TABS.map(t =>
       '<button class="vt' + (whTab === t[0] ? ' on' : '') + '" data-wh="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>';
@@ -742,6 +755,7 @@ const PlanetUI = (() => {
   let tradeMsg = '', tradeQ = {};   // введённое игроком количество — раздел перерисовывается каждую секунду
   document.addEventListener('input', e => { const q = e.target.dataset && e.target.dataset.q; if (q && q.startsWith('trade:')) tradeQ[q.slice(6)] = e.target.value; });
   function tradeView(F, ship, st, here) {
+    if (F.col.pirate) return '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span></h4>' + (tradeMsg ? '<div class="note">' + tradeMsg + '</div>' : '') + ExchangeUI.html(tbl, ship, F.col.star, F.col.planet);   // своих цен у станции нет — общая биржа
     const free = Ship.cargoFree(tbl, ship, st), Q = (Colony.tradeQuoteFor ? Colony.tradeQuoteFor(F.col, ctxRef.surf, Colony.me()) : Colony.tradeQuote(F.col, ctxRef.surf)) || [], wallet = World.crypto || 0;   // цены — по отношению фракции (Dip)
     let h = '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span></h4>' +
       '<div class="sub">деньги ' + (F.col.station ? 'станции' : 'колонии') + ' ' + n0(F.col.crypto || 0) + ' · ваши ' + n0(wallet) + '</div>' +
@@ -950,7 +964,7 @@ const PlanetUI = (() => {
   function jobView(F) {
     const ship = World.active(), here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && ship.landed;
     let h = '<h4>Заказ производствам — <span style="color:' + F.color + '">' + F.who + '</span></h4>' + (jobMsg ? '<div class="note">' + esc(jobMsg) + '</div>' : '') +
-      '<div class="note">Сырьё по рецепту — с вашего склада у этой колонии, затем из трюма ' + (here ? 'корабля' : '(корабль должен сесть здесь)') + '. Работают свободные мощности — после работы самой колонии. Работа — ' + Math.round(Colony.RENT.JOB * 100) + ' % цены. Заказ выдаётся целиком: в трюм вашего корабля, если он стоит здесь, что не влезло — на ваш склад у колонии (забрать кнопкой «→ трюм» в меню корабля).</div>';
+      '<div class="note">Сырьё по рецепту — с вашего склада у этой колонии, затем из трюма ' + (here ? 'корабля' : '(корабль должен сесть здесь)') + '. Работают свободные мощности — после работы самой колонии. Работа — ' + Math.round(Colony.jobShare(F.col) * 100) + ' % цены. Заказ выдаётся целиком: в трюм вашего корабля, если он стоит здесь, что не влезло — на ваш склад у колонии (забрать кнопкой «→ трюм» в меню корабля).</div>';
     const mine = Colony.jobEta(F.col, Colony.me(), Date.now());   // выдаются целиком: готово из скольких и когда (Colony.jobEta)
     const eta = at => !isFinite(at) ? 'ждёт свободной мощности' : (s => s <= 0 ? 'вот-вот' : 'через ' + (s < 3600 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : Math.floor(s / 3600) + ' ч ' + Math.round(s % 3600 / 60) + ' мин'))(Math.round((at - Date.now()) / 1000));
     if (mine.length) h += '<div class="sect"><div class="rg-h">Ваши заказы — выдаются целиком на ваш склад у колонии</div>' + mine.map(j => kv(j.name, n0(j.done) + ' из ' + n0(j.n) + ' · ' + eta(j.at))).join('') + '</div>';
@@ -1175,7 +1189,7 @@ const PlanetUI = (() => {
   // ПОСМОТРЕТЬ КОРАБЛЬ (js/design-view.js): схема палуб и модулей, характеристики — попапом
   const dvBtn = (attr, v) => ' <button class="dv-open" ' + attr + '="' + esc(v) + '" title="схема палуб, модули и характеристики">схема</button>';
   function yardForeign(F) {
-    const C = F.col, me = Colony.me(), cash = World.crypto || 0, D = loadDesigns();
+    const C = F.col, me = Colony.me(), cash = World.crypto || 0, D = loadDesigns(), A = World.active(), here = !!A && A.landed && A.star === ctxRef.gstar.id && A.planet === ctxRef.planet.index;
     let h = '<h4>Верфь — <span style="color:' + F.color + '">' + esc(F.who) + '</span></h4>' + (yardMsg ? '<div class="note">' + esc(yardMsg) + '</div>' : '');
     const ready = (C.shipsReady || []).filter(x => x.owner === me);
     if (ready.length) h += '<div class="sect"><div class="rg-h">Готово по вашему заказу</div>' + kv(ready.map(x => esc(x.name)).join(', '), '') +
@@ -1187,6 +1201,19 @@ const PlanetUI = (() => {
         D.map(d => { const q0 = Colony.shipOrderQuote(C, d.name), q = q0.ok && Colony.dipK ? Object.assign({}, q0, { price: Math.ceil(q0.price * Colony.dipK(C)) }) : q0;   // наценка порога (Dip)
           return '<div class="trade-row' + (q.ok ? '' : ' zero') + '"><span>' + esc(d.name) + dvBtn('data-dview', d.name) + ' <i style="opacity:.7">' + (q.ok ? hrs(q.ticks) : esc(q.err)) + '</i></span>' +
             '<b>' + (q.ok ? n0(q.price) : '—') + '</b><button data-yorder="' + esc(d.name) + '" ' + (q.ok && cash >= q.price ? '' : 'disabled') + '>Заказать</button></div>'; }).join('') + '</div>';
+    }
+    // КОСМОДРОМ ПИРАТСКОЙ СТАНЦИИ (Npc.Free.yardQuote, Npc.baseYardOrder): части — с общей биржи, работа 40 %, для всех; список — как у банка станции
+    if (C.pirate) {
+      const port = Colony.live(C).find(b => b.kind === 'port'), libNames = new Set(SHIP_LIBRARY.map(x => x.name));
+      const line = d => { const q = Npc.Free.yardQuote(tbl, d.name, C), no = q.err || q.miss || C.yard;
+        return '<div class="trade-row' + (no ? ' zero' : '') + '"><span>' + esc(d.name) + dvBtn('data-dview', d.name) + ' <i style="opacity:.7">' + (q.err ? esc(q.err) : q.miss ? 'на бирже нет: ' + esc(Object.keys(q.miss).map(k => resName(k) + ' ' + Math.ceil(q.miss[k])).join(', ')) : hrs(q.ticks)) + '</i></span><b>' + (q.err ? '—' : n0(q.price)) + '</b><button data-yorder="' + esc(d.name) + '" ' + (!no && here && cash >= q.price ? '' : 'disabled') + '>Заказать</button></div>'; };
+      const grp = (id, title, list) => { const open = clsOpen[id] === true; return '<details data-cls="' + esc(id) + '"' + (open ? ' open' : '') + '><summary>' + esc(title) + ' · ' + list.length + '</summary>' + (open ? list.map(line).join('') : '') + '</details>'; };
+      h += '<div class="sect"><div class="rg-h">Заказать на космодроме станции · части с общей биржи, работа ' + Math.round(Npc.Free.BASE_YARD_K * 100) + ' %</div>' + mineOrder +
+        (port && port.off ? '<div class="note bad">Космодром разбит — станция чинится.</div>' : '') + (C.yard && C.yard.owner !== me ? '<div class="note">Космодром занят: ' + esc(C.yard.name) + '</div>' : '') +
+        (here ? '' : '<div class="note">Чтобы заказать, пристыкуйте сюда активный корабль.</div>') +
+        grp('py:own', 'Ваши сборки', D.filter(d => !libNames.has(d.name) && designPlaced(d).some(m => m.key === 'engine')));
+      for (const [k, title] of SHIP_KINDS) { const L = SHIP_LIBRARY.filter(d => d.kind === k && !/^(Опыт|Тип) /.test(d.name) && designPlaced(d).some(m => m.key === 'engine')); if (L.length) h += grp('py:' + k, title, L); }
+      return h + '</div>';
     }
     // КОРАБЛИ У БАНКА СТАНЦИИ (слова пользователя 2026-12-30: «продавать у банка только оснащённые сборки (транспортные, добывающие, военные,
     // колониальные)»; «самым первым пунктом — заказать свою сборку, чтоб игрок мог собрать как ему нужно»): сначала ВАШИ сборки из конструктора
@@ -1216,7 +1243,7 @@ const PlanetUI = (() => {
     // КОРАБЛИ ЛОТАМИ (Npc.shipLots — все станции): купить чужой, снять свой; выставить свой, стоящий у этой станции (комиссия 10 % вперёд, 7 суток)
     if (C.station && typeof Npc !== 'undefined' && Npc.shipLots) {
       const T = World.traderList().find(t => t.station && t.station.star === C.star && t.station.planet === C.planet), gs = World.galaxy().stars, now = Date.now();
-      const who = o => o === me ? 'вы' : /^trader:/.test(o) ? 'торговец #' + (+o.split(':')[1] - Npc.TRADER_ID) : /^npc:/.test(o) ? 'колония ' + ((gs[+o.split(':')[1]] || {}).name || '') : (World.playerName && World.playerName(o)) || o;
+      const who = o => o === me ? 'вы' : /^trader:/.test(o) ? 'торговец #' + (+o.split(':')[1] - Npc.TRADER_ID) : /^npc:/.test(o) ? 'колония ' + World.npcTitle(o) : (World.playerName && World.playerName(o)) || o;
       const left = L => { const ms = L.t + Npc.SHIP_LOT.DAYS * 86400000 - now, d = Math.floor(ms / 86400000); return d >= 1 ? d + ' сут ' + Math.floor(ms % 86400000 / 3600000) + ' ч' : Math.max(0, Math.floor(ms / 3600000)) + ' ч'; };
       const lots = Npc.shipLots().slice().sort((a, b) => a.price - b.price);
       h += '<div class="sect"><div class="rg-h">Корабли на продаже · все станции · с экипажем и баком</div>' + (lots.length ? lots.map(L =>
@@ -1319,7 +1346,7 @@ const PlanetUI = (() => {
       }
       if (b.dataset.yorder || b.dataset.ybuy) {
         const F = foreign(); if (!F) return; const purse = World.purse(), name = b.dataset.yorder || b.dataset.ybuy;
-        const r = b.dataset.yorder ? Colony.shipOrder(F.col, name, Colony.me(), 'order', v => { if (purse.get() < v) return false; purse.set(purse.get() - v); return true; })
+        const r = b.dataset.yorder && F.col.pirate ? Npc.baseYardOrder(tbl, name, F.col, Colony.me(), purse) : b.dataset.yorder ? Colony.shipOrder(F.col, name, Colony.me(), 'order', v => { if (purse.get() < v) return false; purse.set(purse.get() - v); return true; })
           : Npc.bankShipBuy(tbl, name, F.col, purse, Date.now());
         yardMsg = r.err ? 'Не вышло: ' + r.err : (b.dataset.yorder ? 'Заказано: ' + name + ' за ' + n0(r.price) + ' — соберут за ' + hrs(r.ticks) : 'Куплен ' + name + ' за ' + n0(r.price) + ' — в вашем флоте здесь');
         World.save(); render(); return;
@@ -1530,6 +1557,8 @@ const PlanetUI = (() => {
     for (const t of (typeof World.traderList === 'function' ? World.traderList() : []))
       if (t.station && t.station.star === st && t.station.planet === pl)
         return { col: Npc.stationPurse ? Npc.stationPurse(t) : t.station, color: Npc.traderColor(t), who: 'станция торговца #' + (t.id - Npc.TRADER_ID) };   // кошелёк станции — торговца
+    for (const p of (typeof World.pirateList === 'function' ? World.pirateList() : []))
+      if (p.star === st && p.planet === pl && !(p.ship && p.ship.dead)) return { col: Npc.Free.baseCol(p), color: '#c9ced8', who: 'пиратская станция автоботов', pirate: p };
     return null;
   }
   // Полная подпись постройки на глобусе: имя, уровень, хозяин.
@@ -1540,6 +1569,7 @@ const PlanetUI = (() => {
     const out = [];
     if (!ctxRef) return out; // карта рисуется раньше, чем догрузится таблица компонентов
     const F = !col ? foreign() : null;
+    if (F && F.pirate) for (const m of Npc.Free.baseMarks(F.pirate)) out.push(Object.assign({ kind: 'b', span: 1, color: F.color }, m));   // палубы модулей станции: орудия, ангары, щиты
     if (F) {
       for (const b of Colony.live(F.col)) out.push({ q: b.q, r: b.r, kind: 'b', model: b.kind, span: deckSpan(COL_BUILDING[b.kind]), label: bldLabel(b, F.who), color: F.color });
       for (const st of Colony.sites(F.col)) out.push({ q: st.q, r: st.r, kind: 'site', span: deckSpan(COL_BUILDING[st.kind]), ring: Colony.siteDone(st), text: '', color: F.color });

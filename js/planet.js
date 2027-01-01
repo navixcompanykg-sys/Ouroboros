@@ -305,18 +305,24 @@
   //
   // Повторный щелчок по той же кнопке показывает следующий по добыче гекс, и так по кругу; щелчок
   // по другой кнопке счёт сбрасывает.
-  const jump = { key: null, idx: 0 };
+  // СНЯТЫЕ В ЭТОМ ТАКТЕ ГЕКСЫ ПРОПУСКАЕМ (слово пользователя 2027-01-01: «пропускай те, с которых уже добыли ресурсы») — кто бы ни снял; журнал тот же, что
+  // запирает съём и гасит гекс на шаре (Ship.hexesTaken), со следующим тактом они возвращаются. Помним САМ ГЕКС, а не номер: снятый
+  // выпадает из списка, и по номеру следующий щелчок перескакивал бы через гекс.
+  const jump = { key: null, hex: null };
   const resSum = key => surf.hexes.reduce((a, h) => a + (h.res[key] || 0), 0);
   // Какие шахты берут этот ресурс на этом гексе (пусто — не та местность). Таблица шахт одна,
   // COL_MINES/mineKeys из colony.js.
   const minesFor = (key, h) => typeof COL_MINES === 'undefined' ? []
     : Object.keys(COL_MINES).filter(m => mineKeys(m, h).includes(key));
-  function freeHexes(key) {
+  const byRes = key => (a, b) => (b.res[key] || 0) - (a.res[key] || 0) || surf.hexes.indexOf(a) - surf.hexes.indexOf(b);
+  const takenNow = () => new Set(Ship.hexesTaken(gstar.id, planet.index, Date.now()).map(t => t.q + ',' + t.r));
+  function freeHexes(key, all) {
+    const taken = all ? null : takenNow();
     const col = typeof PlanetUI !== 'undefined' ? PlanetUI.colony() : null;
     return surf.hexes
-      .filter(h => (h.res[key] || 0) > 0)
+      .filter(h => (h.res[key] || 0) > 0 && !(taken && taken.has(h.q + ',' + h.r)))
       .filter(h => minesFor(key, h).some(m => !col || !Colony.hexSpot(col, m, h)))
-      .sort((a, b) => (b.res[key] || 0) - (a.res[key] || 0));
+      .sort(byRes(key));
   }
   function renderLayers() {
     // Список живёт ВНУТРИ панели планеты, а её рисует planet-ui — при первом вызове контейнера
@@ -332,13 +338,14 @@
       `<button class="chip wide${layer === 'terrain' ? ' on' : ''}" data-l="terrain">Местность</button>` +
       '<div class="rlist">' + RESOURCES.map(r => {
         const sum = resSum(r.key), free = sum > 0 ? freeHexes(r.key) : [];
-        const here = jump.key === r.key && free.length;
+        const at = jump.key === r.key ? free.indexOf(jump.hex) : -1;
         const tip = sum <= 0 ? 'На этой планете его нет'
           : free.length ? `Свободных гексов ${free.length}: показать лучший, ещё раз — следующий`
+          : sum > 0 && freeHexes(r.key, true).length ? 'Все подходящие гексы уже сняты в этом такте — вернутся со следующим'
           : 'Есть на планете, но поставить шахту негде';
         return `<button class="chip rl${layer === r.key ? ' on' : ''}${sum > 0 ? '' : ' zero'}" ` +
           `data-j="${r.key}" title="${tip}"><span>${r.name}</span>` +
-          `<i>${here ? (jump.idx + 1) + '/' + free.length : sum > 0 ? f2(sum) : 'нет'}</i></button>`;
+          `<i>${at >= 0 ? (at + 1) + '/' + free.length : sum > 0 ? f2(sum) : 'нет'}</i></button>`;
       }).join('') + '</div>';
     if (box._h !== html) { box._h = html; box.innerHTML = html; }
   }
@@ -365,8 +372,9 @@
     // Ресурса нет или шахту ставить негде — слой всё равно переключаем: карту посмотреть можно всегда.
     if (!free.length) { layer = key; jump.key = null; renderLayers();
       if (typeof PlanetUI !== 'undefined') PlanetUI.render(); return; }
-    if (jump.key !== key) { jump.key = key; jump.idx = 0; } else jump.idx = (jump.idx + 1) % free.length;
-    const h = free[jump.idx];
+    const last = jump.key === key ? jump.hex : null, cmp = byRes(key);
+    const h = last && free.find(x => cmp(last, x) < 0) || free[0];
+    jump.key = key; jump.hex = h;
     layer = key; selected = h;
     faceHex(h);
     renderLayers();

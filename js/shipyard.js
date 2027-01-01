@@ -80,10 +80,12 @@
   $('b-del').onclick = () => {
     if (list.length <= 1) return;
     if (!confirm(`Удалить «${design().name}»?`)) return;
+    dropDesigns([design()]);   // корабли, построенные по ней, остаются как есть
     list.splice(cur, 1); cur = Math.min(cur, list.length - 1); selDeck = null; save(); render();
   };
   $('b-reset').onclick = () => {
     if (!confirm('Вернуть исходную библиотеку (26 кораблей v2)? Ваши правки и новые корабли пропадут.')) return;
+    dropDesigns(list.filter(d => !SHIP_LIBRARY.some(x => x.name === d.name)));
     list = JSON.parse(JSON.stringify(SHIP_LIBRARY)); saveDesigns(list);
     cur = Math.max(0, list.findIndex(d => d.name === (World.design() || START_DESIGN))); selDeck = null; render();
   };

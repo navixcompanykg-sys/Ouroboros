@@ -101,7 +101,7 @@ const World = WORLD_SHARED || (() => {
   };
   function startPlanetIndex(starId, strict) {
     const st = galaxy().stars[starId]; if (!st) return null;
-    const ps = generateSystem(st).planets;
+    const ps = systemOf(st).planets;
     const live = p => p.habitable && PLANET_TYPES[p.type].landable && p.life !== 'none';
     let i = ps.findIndex(p => live(p) && 2 * startQ(p, st) - 1 >= Math.max(2 * START_Q - 1, START_GROW));
     if (i < 0 && strict) return null;        // посев NPC без запасных вариантов — ищем другую звезду
@@ -212,7 +212,7 @@ const World = WORLD_SHARED || (() => {
   function setCurrent(id) {
     // Флот — ДО сравнения: на новой игре fleet() сам ставит state.star и корабль на стартовую планету. Раньше сравнение шло
     // первым, initFleet срабатывал внутри ветки, и только что поставленный корабль тут же терял планету (найдено 2026-12-13).
-    fleet();
+    fleet(); { const A = jailed(); if (A && A.star !== id) return; }
     if (state.star !== id) { state.ship = null; const a = active(); a.planet = null; a.landed = false; a.mine = null; }
     state.star = id; active().star = id; towSync(); save();
   }
@@ -225,7 +225,10 @@ const World = WORLD_SHARED || (() => {
     t.star = a.star; t.planet = a.planet; t.landed = a.landed; t.sx = a.sx; t.sy = a.sy;
   }
   // Где корабль внутри системы текущей звезды: номер планеты и сел ли он на неё.
+  // АРЕСТ (js/law.js): сутки корабль стоит на планете колонии — ни взлёта, ни перелёта
+  const jailed = () => { const a = active(); return a && a.arrest && Date.now() < a.arrest.until ? a.arrest : null; };
   function setShip(planet, landed) {
+    { const A = jailed(); if (A && !(landed && planet === A.planet)) return; }
     state.ship = planet == null ? null : { planet, landed: !!landed };
     const a = active();
     a.planet = planet == null ? null : planet; a.landed = !!landed;
@@ -264,7 +267,7 @@ const World = WORLD_SHARED || (() => {
   function takeArrival() { const a = state.arrival || null; delete state.arrival; save(); return a; }
   // Межзвёздный перелёт в межзвёздном пространстве (карта галактики): откуда, куда, где и с какой скоростью.
   const travel = () => state.travel || null;
-  function setTravel(t) { if (t) state.travel = t; else delete state.travel; save(); }
+  function setTravel(t) { if (t && jailed()) return; if (t) state.travel = t; else delete state.travel; save(); }
 
   // ---------- КОЛОНИИ ----------
   // Ключ — звезда и номер планеты. Колония живёт по реальному времени (js/colony.js), поэтому
@@ -300,7 +303,12 @@ const World = WORLD_SHARED || (() => {
     const [star, planet] = k.split(':').map(Number);
     return { star, planet, col };
   });
-  function putNpc(star, planet, col) { npcs()[colKey(star, planet)] = col; save(); }
+  function putNpc(star, planet, col) { npcs()[colKey(star, planet)] = col; ownMap = null; save(); }
+  // КЛЮЧ КОЛОНИИ NPC — 'npc:<звезда>'; у независимой субколонии («Рак 1», col.childNo) — 'npc:<звезда>:<планета>' (col.owner): она может стоять у той же
+  // звезды, что и главная. Искать колонию по ключу — только npcOf, самим ключ не разбирать. npcTitle — «Рак 1» или имя звезды.
+  const npcKey = e => (e.col && e.col.owner) || 'npc:' + e.star;
+  const npcOf = o => npcList().find(e => npcKey(e) === String(o)) || null;
+  function npcTitle(o) { const e = npcOf(o), g = galaxy().stars[+String(o).split(':')[1]]; return (e && e.col && e.col.title) || (g ? g.name : 'NPC'); }
   function dropNpc(star, planet) { delete npcs()[colKey(star, planet)]; save(); }
 
   function colonyList() {
@@ -325,7 +333,7 @@ const World = WORLD_SHARED || (() => {
       const own = (c, alt) => typeof Colony !== 'undefined' && Colony.colOwner ? Colony.colOwner(c) : alt;
       for (const e of colonyList()) if (built(e.col)) ownMap[e.star + ':' + e.planet] = own(e.col, 'player');
       for (const e of npcList()) {
-        const who = 'npc:' + e.star;
+        const who = npcKey(e);
         if (built(e.col)) ownMap[e.star + ':' + e.planet] = own(e.col, who);
         for (const k in (e.col && e.col.npcSubs) || {}) if (built(e.col.npcSubs[k])) ownMap[k] = own(e.col.npcSubs[k], who);
       }
@@ -386,7 +394,7 @@ const World = WORLD_SHARED || (() => {
   // Ship.startCheck (иначе стартовый по умолчанию), к кошельку — остаток бюджета. Без opts — прежний старт (сервер сетевой игры, старые вызовы).
   function restart(opts) {
     opts = opts || {};
-    const L0 = typeof npcList === 'function' ? npcList() : (state.npc || []), mine = opts.sign != null ? L0.filter(x => (x.col || x).npcSlot === +opts.sign) : [];
+    const L0 = typeof npcList === 'function' ? npcList() : (state.npc || []), mine = opts.sign != null ? L0.filter(x => (x.col || x).npcSlot === +opts.sign && !(x.col || x).childNo) : [];
     const L = mine.length ? mine : L0, e = L.length ? L[Math.floor(Math.random() * L.length)] : null;
     const chk = opts.design && typeof Ship !== 'undefined' && Ship.startCheck && typeof partsTable === 'function' && partsTable() ? Ship.startCheck(partsTable(), findDesign(opts.design)) : null;
     const design = chk && chk.ok ? opts.design : PLAYER_START_DESIGN, change = chk && chk.ok ? Math.max(0, Math.floor(chk.budget - chk.price)) : 0;
@@ -397,7 +405,7 @@ const World = WORLD_SHARED || (() => {
     if (opts.sign != null && ZODIAC[+opts.sign]) state.faction = +opts.sign;
     // гражданство на старте — своей фракции; прежние отношения новый старт не переносит (всё с нуля)
     state.dip = null; dip();
-    state.pickStart = false;
+    state.pickStart = false; delete state.pickBack;
     state.travel = null; state.arrival = null;
     if (e) state.star = e.star;
     const planet = e ? e.planet : startPlanetIndex(state.star);
@@ -412,6 +420,15 @@ const World = WORLD_SHARED || (() => {
   // ПИРАТСКИЕ СТАНЦИИ АВТОБОТОВ (Npc.Free.bases) и счёт событий вольных (пиратство, бои, выбросы, подбор) — общий мир
   const pirateList = () => (state.pirates = state.pirates || []);
   const freeStat = () => (state.freeStat = state.freeStat || {});
+  // СЧЁТ КОРАБЛЕЙ МИРА (слово пользователя 2027-01-01: «сбитые в бою корабли… считай» и «сколько выпущено военных кораблей в счётчик добавь») — там же, в freeStat:
+  //   fightDown — сбито в бою, fightDown_<чей> — по хозяину (player, col, trader, free, pirate); yardShips — выпущено космодромами, yardWar — из них военных.
+  // Сбитый считается один раз за гибель (ship.fell = deadAt; поднятый остов, сбитый снова, — новая): гибель пишут разные места — закон, живой бой экрана и сервера, автоохрана. Только счёт, ничего не решает.
+  const countUp = k => { const S = freeStat(); S[k] = (S[k] || 0) + 1; };
+  function countDown(ship, owner) { if (!ship || ship.fell && ship.fell === ship.deadAt) return; ship.fell = ship.deadAt || Date.now(); const o = String(owner || '').split(':')[0];
+    countUp('fightDown'); countUp('fightDown_' + ({ player: 'player', npc: 'col', trader: 'trader', free: 'free' }[o] || 'pirate')); }
+  function countYard(name) { countUp('yardShips'); if (militaryDesign(name)) countUp('yardWar'); }
+  // ЗАКОН (js/law.js): преступления, требования кораблям игроков, задания «уничтожить» и «охрана», бои, сообщения — общий мир
+  function law() { const L = state.law = state.law || { n: 0 }; for (const k of ['crimes', 'asks', 'missions', 'fights', 'msgs']) L[k] = L[k] || []; L.paid = L.paid || {}; return L; }
   // экран выбора старта: нужен ли (новая игра, «Начать заново»), выбранная фракция (номер знака или null)
   const pickStart = () => !!state.pickStart;
   // ДИПЛОМАТИЯ (Dip в npc.js): события отношений, гражданства, запреты добычи, права добычи, стычки, учтённые колонии, оборот, журнал
@@ -421,7 +438,9 @@ const World = WORLD_SHARED || (() => {
     D.cit = D.cit || (state.faction != null ? [state.faction] : []); D.log = D.log || [];
     return D;
   }
-  function askStart() { state.pickStart = true; save(); }
+  // back — выбор открыт кнопкой «Начать заново» при живых кораблях: возврат в меню отменяет его (cancelStart), до «Начать» ничего не потеряно
+  function askStart(back) { state.pickStart = true; if (back && (state.fleet || []).some(s => !s.dead)) state.pickBack = true; else delete state.pickBack; save(); }
+  function cancelStart() { if (!state.pickBack) return; delete state.pickBack; state.pickStart = false; save(); }
   const faction = () => state.faction != null && ZODIAC[state.faction] ? state.faction : null;
 
   return {
@@ -445,13 +464,13 @@ const World = WORLD_SHARED || (() => {
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
-    hitAt, setHitAt, hitLeft, pickStart, askStart, faction, dip, freeList, pirateList, freeStat,
+    hitAt, setHitAt, hitLeft, pickStart, askStart, cancelStart, faction, dip, freeList, pirateList, freeStat, countDown, countYard, law,
     ship: () => state.ship || null,
     currentStarId,
     currentStar: () => galaxy().stars[currentStarId()],
     fleet, active, addShip, setActive, activeId: () => active().id,
     startStarId, startZone, startPlanetIndex,   // где игрок начал: там его стартовая колония
-    colony, putColony, colonyList, npcList, putNpc, dropNpc, save, traderList, putTrader, dropTrader, exchange,
+    colony, putColony, colonyList, npcList, putNpc, dropNpc, npcKey, npcOf, npcTitle, save, traderList, putTrader, dropTrader, exchange,
     galaxyUrl: () => `index.html?g=${seed}`,
     systemUrl: id => `system.html?g=${seed}&star=${id}`,
     planetUrl: (id, p) => `planet.html?g=${seed}&star=${id}&p=${p}`,

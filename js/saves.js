@@ -6,11 +6,11 @@
 // и таблицы (parts, prices — они и так в data/) не входят: загрузка игры их не трогает.
 const Saves = (() => {
   const wall = () => new Date().getTime();   // настенное время: Date.now у мира из прогона сдвинут (world.js, state.clock)
-  const GAME_KEYS = ['ouro.v3', 'ouro.v3.ships', 'ouro.v3.alerts'];
+  const GAME_KEYS = ['ouro.v3', 'ouro.v3.ships', 'ouro.v3.ships.gone', 'ouro.v3.alerts'];
   const SLOTS = ['auto', '1', '2', '3'];
   const AUTO_MS = 10 * 60 * 1000, LAST = 'ouro.v3.autosaveAt';   // время последнего автосохранения — общее для всех экранов
   // ГОТОВЫЕ МИРЫ — лежат в проекте (data/world-*.json, собирает tools/run2save.js): только загрузка, поверх них не пишем. Читаются по нажатию — файлы большие.
-  const WORLDS = [];   // готовых миров сейчас нет (data/world-d40.json удалён по слову пользователя 2026-12-30: «удали лишнее, что уже всё равно не загрузить»)
+  const WORLDS = [{ slot: 'world-d20', name: 'Мир на 20-е сутки', note: '12 колоний, 12 торговцев, 78 автоботов и пиратские станции; знак и корабль выберете сами' }];
   const file = slot => WORLDS.some(w => w.slot === slot) ? 'data/' + slot + '.json' : 'data/save-' + slot + '.json';
   // Короткая сводка для списка: мир, кошелёк, корабли, колонии — из снимка мира, без генерации галактики
   function summary(raw) {

@@ -54,6 +54,7 @@ const npcList = () => World.npcList();
 
 vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/npc.js'), 'utf8').replace(/^const /gm, 'var '),
   ctx, { filename: 'js/npc.js' });
+vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/law.js'), 'utf8').replace(/^const /gm, 'var '), ctx, { filename: 'js/law.js' });   // закон и разбой — после npc.js
 
 // Поверхности пересоздаются из seed и кэшируются — как в js/heartbeat.js.
 const cache = {};

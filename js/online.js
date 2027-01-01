@@ -87,6 +87,7 @@
     for (const e of World.npcList()) { const key = e.star + ':' + e.planet; m.set(e.col, 'n|' + key); for (const k in e.col.npcSubs || {}) m.set(e.col.npcSubs[k], 'ns|' + key + '|' + k); }
     for (const t of World.traderList()) { m.set(t, 't|' + t.id); if (t.ship) m.set(t.ship, 'ts|' + t.id + '|1'); if (t.ship2) m.set(t.ship2, 'ts|' + t.id + '|2'); if (t.rescue) m.set(t.rescue, 'ts|' + t.id + '|r');
       const S = t.station; if (S) { m.set(S, 'st|' + t.id); for (const k in S.npcSubs || {}) m.set(S.npcSubs[k], 'sts|' + t.id + '|' + k); for (const s of S.fleet || []) m.set(s, 'sf|' + t.id + '|' + s.id); } }
+    if (typeof Npc !== 'undefined' && World.pirateList) for (const p of World.pirateList()) m.set(Npc.Free.baseCol(p), 'pi|' + p.id);   // пиратская станция: заказы, склад внаём, космодром
     m.set(World.exchange(), 'x');
     for (const k in World.raw().ocol || {}) m.set(World.raw().ocol[k], 'oc|' + k);
     where = m;
@@ -127,13 +128,13 @@
     return r.ret;
   }
   // Действия, которые всегда меняют общий мир (биржа, задания банка, груз в космосе), и действия над чужим предметом (колония NPC, станция)
-  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'shipLotList', 'shipLotBuy', 'shipLotBack'], World: ['lootTake', 'lootAdd', 'amTake', 'restart'],   // новый старт (выбор знака и корабля) — у сервера: место корабля его
-    Dip: ['citBuy', 'mineBuy', 'ransom', 'landBuy'] };   // дипломатия: деньги — в казну колонии фракции (общий мир)
+  const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'baseYardOrder', 'shipLotList', 'shipLotBuy', 'shipLotBack'], World: ['lootTake', 'lootAdd', 'amTake', 'restart'],   // новый старт (выбор знака и корабля) — у сервера: место корабля его
+    Dip: ['citBuy', 'mineBuy', 'ransom', 'landBuy'], Law: ['reply', 'began', 'ended', 'demand', 'tribute', 'msg', 'hire', 'setTask', 'take', 'drop'] };   // дипломатия: деньги — в казну колонии фракции (общий мир)
   const WHEN_SHARED = { Colony: ['trade', 'taskPost', 'taskCancel', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder', 'yardTake'],
     Ship: ['refuel', 'recharge', 'load', 'unload', 'unloadOne', 'tpFill'] };
   function wrap() {
     // Colony, Ship, Npc, World — объявлены const в своих файлах: на window их нет, берём по имени
-    const OBJ = { Colony: typeof Colony !== 'undefined' ? Colony : null, Ship: typeof Ship !== 'undefined' ? Ship : null, Npc: typeof Npc !== 'undefined' ? Npc : null, World, Dip: typeof Dip !== 'undefined' ? Dip : null };
+    const OBJ = { Colony: typeof Colony !== 'undefined' ? Colony : null, Ship: typeof Ship !== 'undefined' ? Ship : null, Npc: typeof Npc !== 'undefined' ? Npc : null, World, Dip: typeof Dip !== 'undefined' ? Dip : null, Law: typeof Law !== 'undefined' ? Law : null };
     for (const [o, list] of Object.entries(ALWAYS)) for (const n of list) { const O = OBJ[o]; if (!O || typeof O[n] !== 'function') continue; const f = O[n];
       O[n] = function (...a) { const r = call(o + '.' + n, a); return r === undefined && a.some(x => typeof x === 'function') ? f.apply(this, a) : r; }; }
     for (const [o, list] of Object.entries(WHEN_SHARED)) for (const n of list) { const O = OBJ[o]; if (!O || typeof O[n] !== 'function') continue; const f = O[n];

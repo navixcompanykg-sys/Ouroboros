@@ -17,6 +17,14 @@ function hashSeed(h) {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+// СИСТЕМА ДЛЯ РАСЧЁТОВ — ОБЩАЯ, ИЗ ПАМЯТИ (ускорение прогона 2026-12-31): система звезды неизменна, а такт мира спрашивал её заново десятки тысяч раз (≈ 20 % времени).
+// Ответ — ТОЛЬКО ЧИТАТЬ; кому нужна своя копия (экран системы, бой) — generateSystem. Держим последние SYS_KEEP звёзд.
+const SYS_KEEP = 1000, sysKept = new Map();
+function systemOf(gstar) {
+  let s = sysKept.get(gstar); if (s) return s;
+  s = generateSystem(gstar); if (sysKept.size >= SYS_KEEP) sysKept.delete(sysKept.keys().next().value);
+  sysKept.set(gstar, s); return s;
+}
 // gstar — звезда из generateGalaxy: тип, имя, зона и seed уже заданы галактикой.
 function generateSystem(gstar) {
   const rng = mulberry32(gstar.seed);

@@ -6,7 +6,7 @@
 // карте галактики — сообщение появится и там, и на экране планеты, пока его не закроют.
 const Notify = (() => {
   const KEY = 'ouro.v3.alerts';
-  const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (_) { return []; } };
+  const read = () => { try { return (JSON.parse(localStorage.getItem(KEY)) || []).filter(a => !a.till || a.till > Date.now()); } catch (_) { return []; } };   // till — короткая заметка: показана до этого времени
   const write = a => { if (typeof World !== 'undefined' && World.sandbox && World.sandbox()) return; try { localStorage.setItem(KEY, JSON.stringify(a.slice(0, 12))); } catch (_) {} };   // песочница боевой комнаты — не пишем
 
   let host = null;
@@ -51,12 +51,15 @@ const Notify = (() => {
       : World.systemUrl(ship.star) + '&pick=' + ship.id;
   }
   const shipAlert = (ship, id, text, kind) => push({ id: 'ship' + ship.id + ':' + id, text, kind, url: shipUrl(ship) });
+  // Короткая заметка (ответ на требование, сообщение игрока, отношение фракции): сама исчезает через sec. Текст может прийти от другого игрока — экранируем.
+  let noteN = 0; const escT = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  function toast(text, sec = 20) { push({ id: 'note' + Date.now() + '-' + (++noteN), text: escT(text), till: Date.now() + sec * 1000 }); setTimeout(render, sec * 1000 + 50); }
   // оповещения логики игры приходят событием ядра (js/core.js): логика экрана не знает
-  if (typeof Core !== 'undefined') Core.on('shipAlert', a => shipAlert(a.ship, a.id, a.text, a.kind));
+  if (typeof Core !== 'undefined') Core.on('shipAlert', a => shipAlert(a.ship, a.id, a.text, a.kind)), Core.on('note', a => toast(a.text));
 
   // На загрузке экрана показываем то, что накопилось.
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render);
   else render();
 
-  return { push, drop, clear, render, shipUrl, shipAlert, list: read };
+  return { push, toast, drop, clear, render, shipUrl, shipAlert, list: read };
 })();

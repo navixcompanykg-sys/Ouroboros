@@ -767,7 +767,19 @@ body.map #gun-menu { align-self: flex-end; }
 #exall .xa-r span:last-child { text-align: right; }
 
 /* ВЫБОР СТАРТА (start.html, js/start.js): круг знаков зодиака, в середине — корабль */
-body.start { overflow: auto; background: #070b16; }
+body.start { overflow: hidden auto; background: #070b16; }
+/* фон выбора старта: галактика под кругом знаков, метки колоний — над ним (js/start-bg.js) */
+#st-main { position: relative; }
+#st-main > * { position: relative; z-index: 1; }
+#st-main > .st-gal { position: absolute; z-index: 0; pointer-events: none; opacity: .5; }
+#st-main > .st-gal-top { z-index: 2; opacity: 1; }
+#st-main > h1, #st-main > .note { text-shadow: 0 0 6px #070b16, 0 0 12px #070b16; }
+.zc-el em { font-style: normal; }
+@media (max-width: 560px) { .zc-el em { display: none; } }   /* в малом круге стихия и жители в строку не влезают; стихия — в подсказке знака */
+#st-menu { float: right; display: inline-flex; align-items: center; min-height: 38px; padding: 0 14px; margin-left: 12px; border-radius: 9px; border: 1px solid rgba(127,176,255,.35); background: #1b2440; color: #dce7ff; text-decoration: none; }
+#st-menu:hover { border-color: #7fb0ff; }
+#st-main .lnk { color: #7fb0ff; }
+.zc-mid::before { content: ''; position: absolute; inset: -14%; z-index: -1; border-radius: 50%; background: radial-gradient(closest-side, rgba(7,11,22,.8) 40%, rgba(7,11,22,0)); }
 #st-main { max-width: 760px; margin: 0 auto; padding: 16px 16px 40px; box-sizing: border-box; }
 #st-main h1 { font-size: 22px; margin: 6px 0 8px; }
 #st-main h3 { margin: 18px 0 6px; font-size: 15px; }

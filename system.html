@@ -95,12 +95,14 @@
     <button id="pt-eco" title="По дуге под притяжением звезды: дольше, топлива — доля «Быстро»">Экономно</button>
     <button id="pt-dock" class="primary" hidden>Стыковка</button>
     <button id="pt-land" class="primary" hidden title="Долететь «Быстро» и сразу пристыковаться">Лететь и сесть</button>
+    <button id="pt-base" class="bad" hidden title="Подлететь и начать бой со станцией и вольными кораблями у неё">Атаковать</button>
   </div>
   <div id="pt-ship" class="pt-ship" hidden>
     <button data-sa="follow" title="Двигаться за кораблём, сближаясь">Следовать</button>
     <button data-sa="attack" class="bad" title="Сближаться и начать бой, как только цель войдёт в дальность орудий">Атаковать</button>
-    <button data-sa="talk" title="Окно сообщений">Общение</button>
+    <button data-sa="talk" title="Выкуп, найм, сообщение">Общение</button>
     <button data-sa="scan" title="Характеристики корабля и содержимое трюма">Сканировать</button>
+    <button data-sa="kill" class="primary" hidden title="Задание банка: уничтожить за 30 минут">Взять задание</button>
   </div>
 </div>
 
@@ -145,14 +147,17 @@
 <script src="js/routes.js"></script>
 <script src="js/notify.js"></script>
 <script src="js/npc.js"></script>
+<script src="js/law.js"></script>
 <script src="js/autotask.js"></script>
 <script src="js/heartbeat.js"></script>
 <script src="js/lib/three.js"></script>
 <script src="js/scene3d.js"></script>
 <script src="js/battle-sim.js"></script>
+<script src="js/battle-net.js"></script>
 <script src="js/battle-draw.js"></script>
 <script src="js/design-view.js"></script>
 <script src="js/diplomacy-ui.js"></script>
+<script src="js/law-ui.js"></script>
 <script src="js/system.js"></script>
 <script>setTimeout(() => { const h = document.getElementById('hint'); if (h) h.style.opacity = 0; }, 8000);</script>
 <script src="js/saves.js"></script>

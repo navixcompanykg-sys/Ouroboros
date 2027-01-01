@@ -5,6 +5,7 @@
 //   DesignView.show(design, title, { edit: { check(d) → html, onSave(d) } }) — ПЕРЕСБОРКА (слово пользователя 2026-12-31: «не вижу тут функционала пересобрать
 //   корабль»): на копии сборки модули палуб меняются по правилам конструктора — форма закреплена, слоты палубы, размер модуля по уровню (partSlotSize),
 //   в цитадели жизнеобеспечение и радар обязательны, двигатель — только если кормовее в том же ряду палубы целиком из двигателей; итог пересчитывается сразу,
+//   ok(d) → bool — без него сохранить можно любую; false — кнопка «Сохранить и выбрать» закрыта.
 //   check — проверка вызывающего (старт: Ship.startCheck), onSave — сохранить копию под своим именем.
 const DesignView = (() => {
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -111,7 +112,7 @@ const DesignView = (() => {
     if (!box || !cur) return;
     box.querySelector('.dv-body').innerHTML = '<div class="dv-grid">' + grid(cur.d) + '</div><div class="dv-stats">' + stats(cur.d) + '</div>';
     const F = box.querySelector('.dv-foot'); if (F) F.innerHTML = edit ? '<div class="dv-check">' + (edit.check ? edit.check(cur.d) : '') + '</div>' +
-      '<div class="dv-save"><input type="text" value="' + esc(cur.d.name) + '" data-en="1" aria-label="Имя сборки"><button class="primary" data-es="1">Сохранить и выбрать</button></div>' : '';
+      '<div class="dv-save"><input type="text" value="' + esc(cur.d.name) + '" data-en="1" aria-label="Имя сборки"><button class="primary" data-es="1"' + (edit.ok && !edit.ok(cur.d) ? ' disabled title="Сборка не подходит — причина строкой выше"' : '') + '>Сохранить и выбрать</button></div>' : '';
   }
   function show(d, title, opts) {
     if (!d || !d.decks) return;
@@ -124,7 +125,7 @@ const DesignView = (() => {
     box.addEventListener('click', e => {
       if (e.target === box || e.target.closest('.dv-x')) { close(); return; }
       const x = e.target.closest('[data-erm]'); if (x && edit) { editAct(x); return; }
-      const sv = e.target.closest('[data-es]'); if (sv && edit) { const nm = (box.querySelector('[data-en]').value || '').trim() || cur.d.name; const D = Object.assign({}, cur.d, { name: nm }); const f = edit.onSave; close(); if (f) f(D); return; }
+      const sv = e.target.closest('[data-es]'); if (sv && edit && !sv.disabled) { const nm = (box.querySelector('[data-en]').value || '').trim() || cur.d.name; const D = Object.assign({}, cur.d, { name: nm }); const f = edit.onSave; close(); if (f) f(D); return; }
       const b = e.target.closest('[data-dv]'); if (b) { sel = sel === b.dataset.dv ? null : b.dataset.dv; draw(); }
     });
     box.addEventListener('change', e => { const el = e.target; if (edit && el.matches('select[data-ek],select[data-et],select[data-ea]')) editAct(el); });

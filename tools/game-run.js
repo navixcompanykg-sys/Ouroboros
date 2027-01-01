@@ -1,4 +1,5 @@
 // ПРОГОН РЕАЛЬНОГО МИРА ИГРЫ С УСКОРЕНИЕМ (слово пользователя 2026-12-29: «прогоны делай на реальном мире с ускорением по 3 дня для теста»).
+// --every=N — сохранение мира каждые N суток прогона рядом с --out (файл-dN.json): сбой не теряет прогон, с любого можно продолжить.
 // node tools/game-run.js [сохранение игры] [--days=3] [--out=файл.json] [--rand=зерно] [--only=npc,…]
 // Берёт сохранение игры (по умолчанию data/save-auto.json), грузит те же скрипты, что страница, и крутит тот же Npc.beat, что пульс игры
 // (js/heartbeat.js warmUp), такт за тактом; часы Date.now — игровые. Своих расчётов нет — только счёт: жители и здания колоний NPC, доля
@@ -25,7 +26,7 @@ const ctx = { Math: GMath, console, Date: GDate, JSON, Object, Array, Number, St
 ctx.globalThis = ctx; ctx.window = ctx;
 vm.createContext(ctx);
 for (const f of ['js/core.js', 'js/data.js', 'js/gen.js', 'js/galaxy-gen.js', 'js/hexsphere.js', 'js/surface.js', 'js/ships.js', 'js/components.js', 'js/parts-preset.js',
-  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js', 'js/combat.js', 'js/streams.js', 'js/scene3d.js', 'js/battle-sim.js', 'js/autotask.js'])
+  'js/world.js', 'js/colony.js', 'js/routes.js', 'js/npc.js', 'js/law.js', 'js/combat.js', 'js/streams.js', 'js/scene3d.js', 'js/battle-sim.js', 'js/autotask.js'])
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^const /gm, 'var ').replace(/^let /gm, 'var '), ctx, { filename: f });
 const tbl = ctx.loadParts(JSON.parse(fs.readFileSync(path.join(ROOT, 'data/parts.json'), 'utf8')));
 ctx.Colony.setHoldUnit(ctx.partParam(tbl, 'cargo', 'capSolid', 1) + ctx.partParam(tbl, 'cargo', 'capGas', 1));
@@ -37,7 +38,7 @@ const { World, Npc, COL } = ctx;
 const ONLY = opt('only') ? opt('only').split(',') : null;
 const surfaces = {};
 const surfaceOf = (star, planet) => { const k = star + ':' + planet; if (surfaces[k] !== undefined) return surfaces[k];
-  const g = World.galaxy().stars[star], p = g && ctx.sysBody(ctx.generateSystem(g), planet); return (surfaces[k] = p ? ctx.generateSurface(p, g) : null); };
+  const g = World.galaxy().stars[star], p = g && ctx.sysBody(ctx.systemOf(g), planet); return (surfaces[k] = p ? ctx.generateSurface(p, g) : null); };
 
 const FLY = new Set(['out', 'back', 'hop', 'sup-out', 'sup-back', 'l-fly', 'l-out', 'l-back', 'l-hop']), MINE = new Set(['mine', 'mine-stop', 'wait', 'l-stay']);
 const sum = () => { const L = World.npcList(); let pop = 0, bld = 0, prod = 0; for (const { col } of L) { pop += col.pop || 0; const live = (col.buildings || []).filter(b => !b.dead); bld += live.length; prod += live.some(b => b.kind === 'prod') ? 1 : 0; }
@@ -65,7 +66,7 @@ if (args.includes('--charge')) { for (const t of World.traderList()) { const P =
 const kindsAll = () => { const o = {}, add = c => { for (const b of (c && c.buildings) || []) if (!b.dead) o[b.kind] = (o[b.kind] || 0) + 1; };
   for (const { col } of World.npcList()) { add(col); for (const k in col.npcSubs || {}) add(col.npcSubs[k]); }
   for (const t of World.traderList()) if (t.station) { add(t.station); for (const k in t.station.npcSubs || {}) add(t.station.npcSubs[k]); } return o; };
-const kinds0 = kindsAll();
+const kinds0 = kindsAll(), stat0 = Object.assign({}, World.freeStat());
 const before = sum(), rows0 = World.npcList().map(({ star, planet, col }) => ({ id: star + ':' + planet, pop: col.pop, bld: (col.buildings || []).filter(b => !b.dead).length }));
 const time = { fly: 0, mine: 0, idle: 0 }, seenStar = {}, viaPortal = {}; let flights = 0;
 const ACC = { est: 0, paid: 0, sum: 0, at: {}, fly: 0, by: {} }; let a0acc = () => null;
@@ -73,8 +74,14 @@ const ACC = { est: 0, paid: 0, sum: 0, at: {}, fly: 0, by: {} }; let a0acc = () 
   ctx.Colony.energyPay = (c, q) => { ACC.paid++; ACC.sum += q; return p0(c, q); }; }
 const t0 = Date.now ? process.hrtime.bigint() : 0, end = S.at + DAYS * 86400000;
 let errs = 0;
+// ГИБЕЛЬ КОЛОНИИ — ключ колонии исчез из мира (погибшую npc.js снимает и сеет новую): по тексту оповещений её не видно.
+const died = []; let keys0 = new Set(World.npcList().map(e => World.npcKey(e)));
+const snap = file => { World.save(); fs.writeFileSync(file, JSON.stringify(Object.assign({}, S, { at: NOW, keys: { 'ouro.v3': store['ouro.v3'], 'ouro.v3.alerts': store['ouro.v3.alerts'] || '[]' } }))); };
+const EVERY = +(opt('every') || 0); let nextSnap = S.at + EVERY * 86400000;
 for (NOW = S.at; NOW < end; NOW = Math.min(end, NOW + COL.TICK_MS)) {
+  if (EVERY && OUT && NOW >= nextSnap) { const d = Math.round((nextSnap - S.at) / 86400000); snap(OUT.replace(/\.json$/, '') + '-d' + d + '.json'); nextSnap += EVERY * 86400000; console.log('сутки ' + d + ' · ' + JSON.stringify(sum()) + ' · ' + (Number(process.hrtime.bigint() - t0) / 1e9).toFixed(0) + ' с'); }
   try { ctx.Core.tick(NOW, { tbl, surfaceOf, budget: 0, only: ONLY }); } catch (e) { if (errs++ < 5) console.log('сбой такта: ' + (e && e.stack || e).toString().split('\n').slice(0, 3).join(' | ')); }
+  { const k = new Set(World.npcList().map(e => World.npcKey(e))); for (const x of keys0) if (!k.has(x)) died.push(x + ' (сутки ' + ((NOW - S.at) / 86400000).toFixed(1) + ')'); keys0 = k; }
   // ПЕРЕЛЁТЫ ЧЕРЕЗ ПОРТАЛ: корабль сменил звезду, а между старой и новой — связь порталов (Colony.portalLink)
   { const all = []; for (const { col } of World.npcList()) all.push(...(col.fleet || [])); for (const t of World.traderList()) { all.push(t.ship, t.ship2); if (t.station) all.push(...(t.station.fleet || [])); }
     for (const x of all) { if (!x || x.dead || x.star == null) continue; const was = seenStar[x.id]; seenStar[x.id] = x.star; if (was != null && was !== x.star) { flights++; if (ctx.Colony.portalLink(was, x.star, 0)) viaPortal[was + '→' + x.star] = (viaPortal[was + '→' + x.star] || 0) + 1; else if (a0acc(was, 0)) { ACC.fly++; const who = x.trader != null || String(x.owner || '').startsWith('trader') ? 'торговцы' : 'колонии'; ACC.by[who] = (ACC.by[who] || 0) + 1; } } } }
@@ -86,7 +93,14 @@ const trips = notes.filter(n => /^Авторейс #/.test(n.text)), empty = tri
 const T = time.fly + time.mine + time.idle || 1, pc = x => (100 * x / T).toFixed(0) + ' %';
 console.log('Реальный мир ' + (S.title || '') + ' · ' + DAYS + ' сут · ' + (Number(process.hrtime.bigint() - t0) / 1e9).toFixed(0) + ' с' + (errs ? ' · сбоев ' + errs : ''));
 console.log('колоний NPC ' + before.cols + ' → ' + after.cols + ' · жителей ' + before.pop + ' → ' + after.pop + ' · зданий ' + before.bld + ' → ' + after.bld + ' · с производством ' + before.prod + ' → ' + after.prod);
-console.log('начато строек ' + builds + ' · смертей колоний ' + notes.filter(n => /Колония погибла|вымерла/.test(n.text)).length);
+console.log('начато строек ' + builds + ' · смертей колоний ' + died.length + (died.length ? ': ' + died.join(', ') : ''));
+// СБИТО И ВЫПУЩЕНО за прогон (World.countDown/countYard, счёт лежит в мире — freeStat)
+{ const F = World.freeStat(), d = k => (F[k] || 0) - (stat0[k] || 0), war = World.npcList().reduce((a, { col }) => a + (col.fleet || []).filter(s => !s.dead && ctx.militaryDesign(s.design)).length, 0);
+  console.log('СБИТО В БОЮ: ' + d('fightDown') + ' (колоний ' + d('fightDown_col') + ', торговцев ' + d('fightDown_trader') + ', автоботов ' + d('fightDown_free') + ', пиратских станций ' + d('fightDown_pirate') + ', игроков ' + d('fightDown_player') + ')');
+  console.log('ЗАКОН: разбоев ' + d('crime') + ', видели ' + d('seen') + ', погонь ' + d('chase') + ' (под огнём ' + d('fleeFire') + ', ушли ' + d('escape') + ', арестов ' + d('arrest') + ', откупились ' + d('repaid') + '); патруль победил ' + d('lawWon') + ', проиграл ' + d('lawLost'));
+  console.log('АВТОБОТЫ: отремонтировано ' + d('botFixed') + ' за счёт банка на ' + d('botFixSum') + ', вылетов на ремонт ' + d('botFixFly'));
+  { const z = ((World.exchange().stats || {}).glut) || { days: 0, n: 0, sum: 0, by: {} }; console.log('БАНК ВЫКУПИЛ ИЗЛИШЕК СЫРЬЯ (с начала мира): ' + Math.round(z.n) + ' ед. на ' + Math.round(z.sum) + ' за ' + z.days + ' выкупов; ' + Object.entries(z.by).map(([k, v]) => k + ' ' + Math.round(v.n)).join(', ')); }
+  console.log('ВЫПУЩЕНО КОСМОДРОМАМИ: ' + d('yardShips') + ', из них военных ' + d('yardWar') + ' · военных у колоний сейчас ' + war); }
 console.log('корабли колоний: в полёте ' + pc(time.fly) + ', на съёме ' + pc(time.mine) + ', ждут ' + pc(time.idle));
 console.log('авторейсов «нужды» ' + trips.length + ', из них пустых ' + empty + (trips.length ? ' (' + (100 * empty / trips.length).toFixed(0) + ' %)' : ''));
 { const TL = World.traderList().filter(t => t.station); const dry = TL.filter(t => !(((t.station.comp || {}).equip1 || 0) >= 1)).length; console.log('станций торговцев ' + TL.length + ', без буров на складе ' + dry); }
@@ -111,4 +125,4 @@ if (NOTES) { const kind = c => c && c.station ? 'станция' : c && c.role =
   for (const n of notes) { const key = String(n.text).replace(/«[^»]*»/g, ' ').replace(/[#0-9][0-9 .,]*/g, ' ').split(/[:—(]/)[0].trim().split(/\s+/).slice(0, 2).join(' '); const k = kind(n.col) + ' · ' + key; agg[k] = (agg[k] || 0) + 1; }
   console.log('ЗАПИСИ ЖУРНАЛОВ ПО ВИДАМ:'); for (const [k, v] of Object.entries(agg).sort((a, b) => a[0].localeCompare(b[0]))) console.log('  ' + String(v).padStart(6) + ' · ' + k); }
 for (const r of rows1) { const a = rows0.find(x => x.id === r.id); console.log('  ' + r.id.padEnd(8) + ' жителей ' + (a ? a.pop : '—') + ' → ' + r.pop + ' · зданий ' + (a ? a.bld : '—') + ' → ' + r.bld); }
-if (OUT) { World.save(); fs.writeFileSync(OUT, JSON.stringify(Object.assign({}, S, { at: NOW, keys: { 'ouro.v3': store['ouro.v3'], 'ouro.v3.alerts': store['ouro.v3.alerts'] || '[]' } }))); console.log('снимок: ' + OUT); }
+if (OUT) { snap(OUT); console.log('снимок: ' + OUT); }

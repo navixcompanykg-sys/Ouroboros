@@ -291,7 +291,6 @@
   // Угловая скорость корабля на орбите парковки, рад/с: виток ≈ 30 с (было 0,9 — виток за 7 с,
   // пользователь: «крутится очень быстро»). Орбита парковки условная, не по Кеплеру.
   const DEPART_TOL = 0.15;     // рад (~9°): допуск «скорость кружения смотрит на цель» при сходе с орбиты
-  const STATION_SPIN = 0.25;   // рад/с: вращение станции (рисунок) и пристыкованного к ней корабля
   const PARK_ORBIT_W = 0.2 / ORBIT_SLOW;   // кружение у планеты медленнее в ORBIT_SLOW раз (data.js), как планеты и луны
   // Уход с орбиты и захват на орбиту — плавные (пользователь: «корабль как останавливается и
   // начинает лететь»): настоящий импульс длится доли секунды, но орбита парковки нарисована в
@@ -406,7 +405,7 @@
     document.body.appendChild(box);
     box.addEventListener('click', e => { const b = e.target.closest('[data-w]'); if (!b) return; box.remove();
       if (b.dataset.w === 'pay') { const r = Dip.ransom(i, W); if (r.err) { say('Выкуп не прошёл: ' + r.err); return; } say('Выкуп ' + r.price.toLocaleString('ru') + ' — отношение −79'); warOk = sys.gstar.id + ':' + idx; startLanding(); return; }
-      if (b.dataset.w === 'fight') { const a = World.active(); Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен обороной вражеской планеты' });
+      if (b.dataset.w === 'fight') { const a = World.active(); Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен обороной вражеской планеты' }); World.countDown(a, World.me());
         wreckOut(a, { x: ship.x, y: ship.y, heading: ship.heading || 0 }); shipLost(a, 'бой', true); World.save(); } });
     return true;
   }
@@ -420,6 +419,7 @@
   function startTakeoff() {
     if (ship.state !== 'landed') return;
     if (sosBlock()) return;
+    { const A = typeof Law !== 'undefined' && Law.arrested(World.active()); if (A) { say('Корабль под арестом: работает на колонию ещё ' + Math.ceil((A.until - Date.now()) / 3600000) + ' ч'); return; } }
     { const R = World.active().refit; if (R) { if (!Colony.refitStep(World.active(), Date.now())) { say('Идёт перестройка корабля — взлёт через ' + Math.ceil((R.until - Date.now()) / 60000) + ' мин'); return; } World.save(); } }   // перестройка — корабль стоит
     const T = takeoffOf(ship.planet), cost = T.thrust * ship.accel;
     if (cost > 0 && isFinite(ship.fuelMax) && ship.fuel < cost) {
@@ -846,7 +846,7 @@
   let fight = null, ROOM = null;   // ROOM — боевая комната на карте системы (roomInit ниже)
   const FIGHT_DT = 0.05, FIGHT_FAR = 2 * radarRange(1), FIGHT_LOST = 15;
   // хозяин корабля NPC — ключ вражды: колония — по звезде, торговец — по номеру
-  const hostKey = v => v.kind === 'free' ? v.ship.owner : v.kind === 'trader' ? 'trader:' + ((String(v.owner || '').match(/#(\d+)/) || [])[1] || v.home) : 'npc:' + v.home;
+  const hostKey = v => v.kind === 'free' ? v.ship.owner : v.kind === 'trader' ? 'trader:' + ((String(v.owner || '').match(/#(\d+)/) || [])[1] || v.home) : v.okey || 'npc:' + v.home;
   // ВРАЖДЕБНЫЕ НАПАДАЮТ САМИ, КОГДА ШАНСЫ ВЫШЕ (слово пользователя 2026-12-27: «атакуют сами тогда, когда шансы победы выше, для чего нужно оценивать
   // соотношение урона и прочности кораблей»): раз в HOST_DT с корабли враждебного хозяина, видящие игрока радаром (radarRange 1 ур.), считают размен
   // Combat.trade (combat.js: урон в секунду с дальностями и спадом, прочность; несколько — складываются): прочность — оставшаяся (палубы минус урон) плюс заряд
@@ -899,43 +899,79 @@
     for (const k in groups) { const G = groups[k], foe = G.map(v => profNow(v.ship)).filter(Boolean), me = profNow(a, a.shieldQ); if (!foe.length || !me) continue;
       if (!foe.some(p => p.guns.length)) continue;
       const t = Combat.trade(Combat.side(foe), me, 'ratio', 'attack'); hostLast = { key: k, edge: t.edge, meHp: me.hp, foeHp: foe.reduce((x, p) => x + p.hp, 0), n: G.length };
-      if (t.edge >= HOST_EDGE) { if (fightStart(G[0].ship.id)) hzFeed('На вас напали: ' + (G[0].owner || 'враждебные корабли') + ' — у них перевес (размен ' + (t.edge === Infinity ? '∞' : t.edge.toFixed(1).replace('.', ',')) + ')', true); return; } }
+      if (t.edge >= HOST_EDGE) { if (fightStart(G[0].ship.id, true)) hzFeed('На вас напали: ' + (G[0].owner || 'враждебные корабли') + ' — у них перевес (размен ' + (t.edge === Infinity ? '∞' : t.edge.toFixed(1).replace('.', ',')) + ')', true); return; } }
   }
   const fightShip = id => fight && !fight.room && fight.byNpc.get(id);
-  function fightStart(npcId) {
-    if (window.OURO_NET) return netStart(npcId, null);   // сетевая игра — бой считает сервер
+  // ОДНА СТОРОНА: корабли одного хозяина; вольный и пиратская станция, у которой он стоит (js/law.js — станция защищает своих)
+  const flies = v => !!(v.at && v.at.fly), allied = (u, v) => !!(u.owner && u.owner === v.owner) || u.kind === 'free' && v.kind === 'free' && (u.base || v.base) && !flies(u) && !flies(v) && u.ship.planet === v.ship.planet;
+  const myHired = () => typeof Law !== 'undefined' && Law.hired ? new Set(Law.hired(World.me()).map(s => s.id)) : new Set();
+  function fightStart(npcId, def) {
+    if (window.OURO_NET) return netStart(npcId, null, def);   // сетевая игра — бой считает сервер
+    if (fight && fight.local) return joinLocal(npcId, def);   // в системе уже дерутся корабли мира — вступаем против цели
     const v = npcView.find(x => x.ship.id === npcId), P0 = v && npcPosAt(v, simT); if (!v || !P0) return null;
     const a = World.active(), d = shipDesign(a), C = a.cargo || {}, ammo = {};
     for (const k of ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3']) ammo[k] = C[k] || 0;
     const ships = [{ key: 'me', design: d.name, side: 0, ext: true, x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, h: shipH(), deckDmg: a.deckDmg || {}, ammo }];
-    const R = radarRange(1), join = [];
+    const R = radarRange(1), join = [], HI = myHired(); if (HI.has(npcId)) { say('Это ваш нанятый корабль'); return null; }
     for (const u of npcView) { if (u.ship.dead || npcGrounded(u)) continue; const Q = npcPosAt(u, simT); if (!Q || !isFinite(Q.w.x) || !isFinite(Q.w.y)) continue;
-      if (u !== v && !(u.owner && u.owner === v.owner && Math.hypot(Q.w.x - P0.w.x, Q.w.y - P0.w.y) <= R)) continue;
+      const help = HI.has(u.ship.id) && Math.hypot(Q.w.x - ship.x, Q.w.y - ship.y) <= FIGHT_FAR;   // нанятый рядом — на моей стороне
+      if (!help && u !== v && !(allied(u, v) && Math.hypot(Q.w.x - P0.w.x, Q.w.y - P0.w.y) <= R)) continue;
       const tr = npcTrack(u.ship.id, simT), sd = shipDesign(u.ship); if (!sd) continue;
-      ships.push({ key: 'n' + u.ship.id, design: sd.name, side: 1, wing: String(u.owner || u.ship.id), x: Q.w.x, y: Q.w.y, vx: tr ? tr.vx : 0, vy: tr ? tr.vy : 0, heading: Q.h, deckDmg: u.ship.deckDmg || {} });
+      ships.push({ key: 'n' + u.ship.id, design: sd.name, side: help ? 0 : 1, wing: String(u.owner || u.ship.id), x: Q.w.x, y: Q.w.y, vx: tr ? tr.vx : 0, vy: tr ? tr.vy : 0, heading: Q.h, deckDmg: u.ship.deckDmg || {}, ...(u.ship.base ? { body: u.ship.planet, sysT: simT } : {}) });
       join.push(u); }
     let B; try { B = BattleSim.skirmish({ sys, star: sys.gstar, tbl: partsTable(), seed: (Date.now() % 100000) + 1, ships }); } catch (e) { say('Бой не начался: ' + e.message); return null; }
     const me = B.ships.find(x => x.ext), byNpc = new Map();
     for (const u of join) { const x = B.ships.find(y => y.key === 'n' + u.ship.id); if (x) byNpc.set(u.ship.id, x); }
     for (const h of me.shields) { const q = (a.shieldQ || {})[h.id]; if (q != null) h.charge = Math.min(h.cap, q); }
-    fight = { B, me, byNpc, views: join, acc: 0, farT: 0, owner: v.owner };
+    fight = { B, me, byNpc, views: join, acc: 0, farT: 0, owner: v.owner, def: !!def };
     if (World.setHostile) World.setHostile(hostKey(v));   // хозяин атакованного — враждебен
-    if (typeof Dip !== 'undefined') for (const u of join) Dip.aggress(hostKey(u), u.ship.id);   // дипломатия: −1 фракции за стычку (Dip.aggress)
+    if (typeof Dip !== 'undefined') for (const u of join) if (!HI.has(u.ship.id)) Dip.aggress(hostKey(u), u.ship.id);   // дипломатия: −1 фракции за стычку (Dip.aggress)
     hzFeed('Бой: «' + (v.ship.design || 'корабль') + ' #' + v.ship.id + '»' + (join.length > 1 ? ' и ещё ' + (join.length - 1) + ' корабля того же хозяина' : '') + ' — отвечают огнём', true);
     return fight;
+  }
+  // ---------- бой кораблей мира на этом экране (одиночная игра; Law.battle → Law.liveHook) ----------
+  // Смотрит игрок — считает боевое ядро страницы, корабля игрока в бою нет (fight.local, форма зрителя, как в сети); открыл огонь — вступает против цели.
+  const LAW_MAX = 600;   // с: дольше — расходятся (ДОПУЩЕНИЕ, как у сервера NPC_BAT_MAX)
+  function lawLive(f, A, Bs) {
+    if (window.OURO_NET || fight || ROOM || !sys || f.star !== sys.gstar.id || A.concat(Bs).some(x => Colony.isHuman(x.owner))) return false;
+    const list = Law.entries(f, A, Bs, Date.now()); if (!list) return false;
+    let B; try { B = BattleSim.skirmish({ sys, star: sys.gstar, tbl: partsTable(), seed: (Date.now() % 100000) + 1, ships: list }); } catch (e) { return false; }
+    const byNpc = new Map(); for (const x of B.ships) if (x.key && x.key[0] === 'n') byNpc.set(+x.key.slice(1), x);
+    fight = { net: true, local: true, law: f.id, B, me: null, meId: null, byNpc, views: [], all: A.concat(Bs), acc: 0, farT: 0, t0: B.t };
+    hzFeed('В системе бой: ' + Law.who(A[0].owner) + ' против — ' + Law.who(Bs[0].owner), true); return true;
+  }
+  function localStep(dt) {
+    const F = fight, B = F.B; F.acc += Math.min(dt, 1); let n = 0; while (F.acc >= FIGHT_DT && n < 40) { keepPrev(B); BattleSim.step(B, FIGHT_DT); F.acc -= FIGHT_DT; n++; }
+    const live = k => B.ships.some(x => x.side === k && !x.craft && BattleSim.alive(x)); if (live(0) && live(1) && B.t - F.t0 < LAW_MAX && !B.over) return;   // B.over при живых сторонах — затишье: ядро дальше не шагает (AI.LULL)
+    localEnd(live(0) && !live(1) ? 0 : live(1) && !live(0) ? 1 : null);
+  }
+  function localEnd(win) {
+    const F = fight; if (!F || !F.all) return []; fight = null; drawCPanel();
+    const L = F.all.map(x => ({ x, s: F.byNpc.get(x.ship.id) })).filter(q => q.s), dead = Law.writeBack(L, sys.gstar.id, Date.now(), 'уничтожен в бою');
+    for (const q of L) if (!q.s.dead) q.x.ship.backFrom = { x: q.s.x, y: q.s.y, t: simT };
+    Law.fought(partsTable(), F.law, win, dead); hzFeed('Бой в системе окончен' + (dead.length ? ' · уничтожено кораблей: ' + dead.length : ''), true); World.save(); return dead;
+  }
+  function joinLocal(npcId, def) {
+    const F = fight, T = F.byNpc.get(npcId), a = World.active(), d = a && shipDesign(a); if (!T || !d) return null;
+    const C = a.cargo || {}, ammo = {}; for (const k of ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3']) ammo[k] = C[k] || 0;
+    const [me] = BattleSim.join(F.B, [{ key: 'me', design: d.name, side: 1 - T.side, ext: true, x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading, h: shipH(), deckDmg: a.deckDmg || {}, ammo }], partsTable()).filter(x => !x.craft);
+    for (const h of me.shields) { const q = (a.shieldQ || {})[h.id]; if (q != null) h.charge = Math.min(h.cap, q); }
+    Object.assign(F, { net: false, local: false, me, def: !!def, farT: 0 });
+    const v = F.all.find(x => x.ship.id === npcId); if (v) { if (World.setHostile) World.setHostile(v.owner); if (typeof Dip !== 'undefined') Dip.aggress(v.owner, npcId); }
+    hzFeed('Вы вступили в бой', true); return F;
   }
   function fightFire(T, guns, opts) {
     const id = +T.key.slice(2); let S;
     if (window.OURO_NET && !(fight && fight.room)) {   // сетевая игра: огонь — серверу; нет боя или меня в нём нет — запрос боя с этой целью
       const ids = guns.map(g => g.id), S0 = T.live ? plShip(T.live) : fightShip(id);
       if (fight && fight.me && S0 && (!T.live || S0.side !== fight.me.side)) { if (!BattleSim.alive(S0)) { if (!opts.quiet) say('Цель уже уничтожена'); return 0; }
-        fight.me.target = S0.id; Online.send({ t: 'bfire', star: sys.gstar.id, fire: { target: S0.id, ids } }); }
+        fight.me.target = S0.id; Online.send({ t: 'bfire', ts: simT, star: sys.gstar.id, fire: { target: S0.id, ids } }); }
       else if (T.live ? !netPvp(T.live, { ids }) : !netStart(id, { npc: id, ids })) return 0;
       takeHit(); World.save();
       if (!opts.quiet) say('Огонь по «' + T.name + '»: орудия ' + guns.length + ' — стреляют, как только цель в секторе и на дальности');
       return guns.length; }
     if (fight && fight.room) S = BattleSim.ship(fight.B, id);   // боевая комната: цель — корабль ядра по номеру
-    else { if (!fight && !fightStart(id)) return 0; S = fightShip(id);
+    else { if ((!fight || fight.local) && !fightStart(id)) return 0; S = fightShip(id);
       if (!S) { fightEnd('новая цель'); if (!fightStart(id)) return 0; S = fightShip(id); } }
     if (!S || !BattleSim.alive(S)) { if (!opts.quiet) say('Цель уже уничтожена'); return 0; }
     const me = fight.me; me.target = S.id;
@@ -946,6 +982,7 @@
   }
   function fightStep(dt) {
     if (!fight) return;
+    if (fight.local) return localStep(dt);
     if (fight.net) return netStep(dt);
     const a = World.active(), { B, me } = fight;
     // ГИБЕЛЬ ВНЕ ОРУЖИЯ В КОМНАТЕ (слово пользователя 2026-12-28: «когда умирает игрок в бою в комнате, комната зависает», «в частности после того, как разбился
@@ -969,12 +1006,13 @@
     if (me.hitT !== hit0 && (me.decks.reduce((x, d) => x + (d.dmg || 0), 0) > hull0 + 1e-6 || me.shotT !== shot0)) takeHit();
     if (fight.room) { roomCheck(); return; }
     if (!BattleSim.alive(me)) {
-      Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою' }); wreckOut(a, me); shipLost(a, 'бой', me.decks.some(d => d.sector === CITADEL_SECTOR && d.dead));
+      Object.assign(a, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою' }); World.countDown(a, World.me()); wreckOut(a, me); shipLost(a, 'бой', me.decks.some(d => d.sector === CITADEL_SECTOR && d.dead));
       fightEnd('корабль игрока погиб'); return;
     }
     // конец: врагов не осталось или игрок оторвался
-    const foes = [...fight.byNpc.values()].filter(x => BattleSim.alive(x));
+    const foes = [...fight.byNpc.values()].filter(x => BattleSim.alive(x) && x.side !== me.side);
     if (!foes.length) { fightEnd('противник уничтожен или ушёл'); return; }
+    if (B.over) { fightEnd('минута без попаданий — разошлись'); return; }   // затишье: ядро остановилось (AI.LULL)
     const near = Math.min(...foes.map(x => Math.hypot(x.x - ship.x, x.y - ship.y)));
     fight.farT = near > FIGHT_FAR ? fight.farT + dt : 0;
     if (fight.farT > FIGHT_LOST) fightEnd('оторвались от противника');
@@ -985,33 +1023,40 @@
   // вместимости трюма уцелевших палуб к полной (cargoCapacity). Живёт World.WRECK_MS, как прочие останки; разбирают его спасатели NPC (npc.js) и — этап 4 — игрок.
   const wreckOut = (sh, x) => Ship.wreckOut(sh, sys.gstar.id, x.x, x.y, x.heading, Date.now());   // остов и груз — ядро (colony.js Ship.wreckOut)
   function fightEnd(why) {
+    if (fight && fight.local) { localEnd(null); return; }   // ушёл из системы — бой кораблей мира кончается вничью тем, что было
     if (fight && fight.net) { fight = null; drawCPanel(); return; }
-    if (!fight || fight.room) return; const f = fight; fight = null; drawCPanel();
+    if (!fight || fight.room) return; const f = fight;
+    if (f.all) {   // вступал в бой кораблей мира: вышел из него, а обе стороны ещё живы — бой идёт дальше без меня
+      const live = k => f.B.ships.some(x => x !== f.me && x.side === k && !x.craft && BattleSim.alive(x)), side = f.me.side, id0 = World.active().id; if (BattleSim.alive(f.me)) f.me.fled = true; if (World.active().dead && World.active().sx == null) wreckOut(World.active(), f.me);
+      Object.assign(f, { net: true, local: true, me: null }); hzFeed('Вы вышли из боя: ' + why, true); if (live(0) && live(1)) { drawCPanel(); return; }
+      const dead = localEnd(live(0) ? 0 : live(1) ? 1 : null).filter(q => f.byNpc.get(q.id).side !== side); if (typeof Dip !== 'undefined') for (const q of dead) Dip.kill(q.o, q.id); if (!f.def) Law.killedBy(World.me(), id0, sys.gstar.id, dead); return; }
+    fight = null; drawCPanel();
     const a = World.active(); if (a && a.dead && !BattleSim.alive(f.me) && a.sx == null) wreckOut(a, f.me);
-    let dead = 0;
+    let dead = 0; const killed = [];
     for (const u of f.views) { const x = f.byNpc.get(u.ship.id); if (!x) continue;
       const M = u.ship.deckDmg = u.ship.deckDmg || {}; for (const d of x.decks) if (d.dmg > 0) M[d.key] = d.dmg;
       u.ship.deckDead = x.decks.filter(d => d.dead).map(d => d.key);
-      if (x.dead) { dead++; Object.assign(u.ship, { dead: true, deadAt: Date.now(), deadWhy: 'уничтожен в бою с игроком' }); wreckOut(u.ship, x); if (typeof Dip !== 'undefined') Dip.kill(hostKey(u), u.ship.id); }
+      if (x.dead) { dead++; const mine = x.side === f.me.side, val = Npc.Free ? Math.round(Npc.Free.goodsVal(u.ship.cargo || {})) : 0; Object.assign(u.ship, { dead: true, deadAt: Date.now(), deadWhy: mine ? 'погиб в бою, охраняя игрока' : 'уничтожен в бою с игроком' }); World.countDown(u.ship, hostKey(u)); const r = wreckOut(u.ship, x); if (!mine) { killed.push({ o: hostKey(u), id: u.ship.id, val, goods: r && r.goods }); if (typeof Dip !== 'undefined') Dip.kill(hostKey(u), u.ship.id); } }
       else u.ship.backFrom = { x: x.x, y: x.y, t: simT }; }   // выживший — плавно на свой маршрут (npcPosAt)
+    if (typeof Law !== 'undefined') { Law.ended(sys.gstar.id); if (killed.length && !f.def && a) Law.killedBy(World.me(), a.id, sys.gstar.id, killed); }   // закон: сбитый корабль колонии или торговца — преступление
     hzFeed('Бой окончен: ' + why + (dead ? ' · уничтожено кораблей: ' + dead : ''), true);
     World.save();
   }
   // БОЙ В СЕТЕВОЙ ИГРЕ — У СЕРВЕРА (ТЗ §11.7): страница просит бой (bstart — атакованный и корабли того же хозяина в радаре, места по общему времени),
-  // сервер считает его и 10 раз в секунду шлёт состояние всем в системе; страница держит ЗЕРКАЛО боя (fight.B в форме ядра — его рисуют drawFight,
+  // сервер считает его и 10 раз в секунду шлёт перемены всем в системе (js/battle-net.js: выстрелы — событиями, приказы — с меткой времени ts); страница держит ЗЕРКАЛО боя (fight.B в форме ядра — его рисуют drawFight,
   // drawNpcShips, панель боя) и ничего не считает. Свой корабль в зеркале (внешний, owner — я, sid — активный корабль): из него — итог в корабль
   // (Ship.battleSync, как прежде), готовность орудий, запрет посадки; режимы орудий, отмеченные цели и ручной прицел — серверу (bctl). Погиб — гибель
   // корабля (остов и груз кладёт сервер); вышел из боя — дальше зритель. Зритель (меня в бою нет) видит бой целиком, панели боя у него нет.
-  const netFight = () => ({ net: true, bid: null, B: { t: simT, seed: 0, over: false, ships: [], shots: [], fx: [], debris: [] }, me: null, meId: null, byNpc: new Map(), views: [], acc: 0, dt: 0.1, ctlT: 0 });
-  function netStart(npcId, fire) {
+  const netFight = () => ({ net: true, bid: null, ...BatNet.view(simT), me: null, meId: null, byNpc: new Map(), views: [], acc: 0, dt: 0.1, ctlT: 0 });
+  function netStart(npcId, fire, def) {
     const v = npcView.find(x => x.ship.id === npcId), P0 = v && npcPosAt(v, simT); if (!v || !P0) return null;
     if (!Online.live) { say('Нет связи с сервером — бой недоступен'); return null; }
     const R = radarRange(1), list = [];
     for (const u of npcView) { if (u.ship.dead || npcGrounded(u)) continue; const Q = npcPosAt(u, simT); if (!Q || !isFinite(Q.w.x) || !isFinite(Q.w.y)) continue;
-      if (u !== v && !(u.owner && u.owner === v.owner && Math.hypot(Q.w.x - P0.w.x, Q.w.y - P0.w.y) <= R)) continue;
+      if (u !== v && !(allied(u, v) && Math.hypot(Q.w.x - P0.w.x, Q.w.y - P0.w.y) <= R)) continue;
       const tr = npcTrack(u.ship.id, simT); list.push({ id: u.ship.id, x: Q.w.x, y: Q.w.y, vx: tr ? tr.vx : 0, vy: tr ? tr.vy : 0, hd: Q.h }); }
     liveStep(0, true);   // свежее движение — серверу раньше запроса
-    Online.send({ t: 'bstart', star: sys.gstar.id, list, fire });
+    Online.send({ t: 'bstart', ts: simT, star: sys.gstar.id, list, fire, def: !!def });
     if (World.setHostile) World.setHostile(hostKey(v));
     if (typeof Dip !== 'undefined') Dip.aggress(hostKey(v), v.ship.id);
     if (!fight) fight = netFight(); fight.asked = true;
@@ -1024,7 +1069,7 @@
   function netPvp(L, fire) {
     if (!Online.live) { say('Нет связи с сервером — бой недоступен'); return null; }
     liveStep(0, true);
-    Online.send({ t: 'bstart', star: sys.gstar.id, pvp: L, fire });
+    Online.send({ t: 'bstart', ts: simT, star: sys.gstar.id, pvp: L, fire });
     if (!fight) fight = netFight(); fight.asked = true;
     const r = liveNow(L.me, L.id); hzFeed('Нападение на игрока «' + ((r && r.m.name) || L.me) + '» — бой', true);
     return fight;
@@ -1035,30 +1080,22 @@
     if (fight && !fight.net) return;
     if (!fight || (fight.bid && fight.bid !== m.bid)) fight = netFight();
     const F = fight, B = F.B; F.bid = m.bid;
-    keepPrev(B);
-    for (const d of m.add || []) B.ships[d.id - 1] = { id: d.id, key: d.key, side: d.side, ext: !!d.ext, owner: d.owner, sid: d.sid, name: d.name, design: d.design, r: d.r, len: d.len, craft: d.craft,
-      decks: d.decks.map(([key, dur, sector]) => ({ key, dur, sector, r: +key.split(':')[0], c: +key.split(':')[1], dmg: 0, dead: false })), shields: d.shields.map(([id, cap, mid, deck]) => ({ id, cap, mid, deck, charge: 0, dead: false })),
-      guns: (d.guns || []).map(([id, key, tier, range, dir, deck]) => ({ id, key, tier, range, dir, deck: deck || [0, 0], ready: 0, q: 1, aim: 0 })), stats: {}, ammo: {}, x: 0, y: 0, vx: 0, vy: 0, heading: 0, h: 0, dodge: 0 };
-    for (const r of m.rows) { const x = B.ships[r[0] - 1]; if (!x) continue;
-      Object.assign(x, { x: r[1], y: r[2], vx: r[3], vy: r[4], heading: r[5], h: r[6], dodge: r[7], dead: !!(r[8] & 1), fled: !!(r[8] & 2), docked: !!(r[8] & 4) });
-      r[9].forEach((v, i) => { const d = x.decks[i]; if (d) { d.dead = v < 0; d.dmg = v < 0 ? d.dur : v; } });
-      r[10].forEach((v, i) => { const h = x.shields[i]; if (h) { h.dead = v < 0; h.charge = Math.max(0, v); } });
-      if (r[11] != null) x.side = r[11]; }
-    for (const e of m.ext || []) { const x = B.ships[e.id - 1]; if (!x) continue; Object.assign(x, { ammo: e.ammo || {}, hitT: e.hitT, shotT: e.shotT, target: e.target, fledWhy: e.why });
-      for (const g of e.guns) { const G = x.guns.find(y => y.id === g[0]); if (G) Object.assign(G, { ready: g[1], q: g[2], beam: g[3] ? {} : null, aim: g[4], dead: !!g[5], mag: g[6], burst: g[7] ? {} : null }); } }
-    B.shots = m.shots.map(q => ({ kind: q[0], tier: q[1], x: q[2], y: q[3], h: q[4], vx: q[5], vy: q[6], vh: q[7], x0: q[8], y0: q[9] }));
-    B.fx = B.fx.filter(f => m.bt - f.t < 2).concat(m.fx || []); B.debris = (m.debris || []).map(d => ({ x: d[0], y: d[1], h: d[2] })); B.t = m.bt; B.ecmLinks = (m.ecm || []).map(e => ({ from: e[0], to: e[1], tier: e[2] }));
+    keepPrev(B); const bt0 = B.t; BatNet.read(F, m);   // формат — battle-net.js
+    if (!m.full) F.dt = Math.max(0.05, Math.min(0.4, m.bt - bt0));   // показ — между двумя последними сообщениями: редкие — длиннее шаг, без рывков
     F.byNpc = new Map(); for (const x of B.ships) if (x && x.key && x.key[0] === 'n') F.byNpc.set(+x.key.slice(1), x);
     const a = World.active(), mine = a && B.ships.find(x => x && x.ext && x.owner === Online.net.me && x.sid === a.id);
     if (mine && F.meId == null && !mine.dead && !mine.fled) { F.meId = mine.id;
       // ВЕРНУЛСЯ В ИДУЩИЙ БОЙ (корабль без связи вёл ИИ боя — ТЗ §11.7): корабль страницы — туда, где он в бою, в ручной режим
-      if (Math.hypot(mine.x - ship.x, mine.y - ship.y) > 30) { if (ship.state !== 'manual') manualToggle(); Object.assign(ship, { x: mine.x, y: mine.y, vx: mine.vx, vy: mine.vy, heading: mine.heading }); hzFeed('Связь восстановлена — корабль снова в ваших руках', true); }
-      else if (!F.asked) hzFeed('На вас напали — бой', true); }
+      if (Math.hypot(mine.x - ship.x, mine.y - ship.y) > 30) { if (ship.state !== 'manual') manualToggle(); Object.assign(ship, { x: mine.x, y: mine.y, vx: mine.vx, vy: mine.vy, heading: mine.heading }); if (!mine.ai) hzFeed('Связь восстановлена — корабль снова в ваших руках', true); }
+      else if (!F.asked && !mine.ai) hzFeed('На вас напали — бой', true); }
     F.me = mine && F.meId === mine.id && !mine.dead && !mine.fled ? mine : null;
+    // корабль ведёт ИИ боя (связи не было): страница идёт за ним, пока сервер не вернёт управление
+    if (F.me && mine.ai) { if (ship.state !== 'manual') manualToggle(); Object.assign(ship, { x: mine.x, y: mine.y, vx: mine.vx, vy: mine.vy, heading: mine.heading }); F.ai = true; }
+    else if (F.ai && F.me) { F.ai = false; hzFeed('Связь восстановлена — корабль снова в ваших руках', true); }
     F.acc = 0; F.fresh = true;
     netStep(0);   // гибель и выход — сразу, даже если это последнее сообщение боя
     if (m.over && fight === F && typeof Dip !== 'undefined') for (const id of m.dead || []) { const v = npcView.find(x => x.ship.id === id); if (v) Dip.kill(hostKey(v), id); }   // дипломатия: сбитый корабль фракции −4 (участник боя)
-    if (m.over && fight === F) { fight = null; drawCPanel(); hzFeed('Бой окончен: ' + m.why + (m.dead && m.dead.length ? ' · уничтожено кораблей: ' + m.dead.length : ''), true); }
+    if (m.over && fight === F) { if (F.asked && typeof Law !== 'undefined') Law.ended(sys.gstar.id); fight = null; drawCPanel(); hzFeed('Бой окончен: ' + m.why + (m.dead && m.dead.length ? ' · уничтожено кораблей: ' + m.dead.length : ''), true); }
   }
   function netStep(dt) {
     const F = fight; if (!F || !F.net) return; F.acc += dt;
@@ -1073,7 +1110,7 @@
     const P = gunPrefs(), mode = {}; for (const g of me.guns) mode[g.id] = gunMode(g, P); for (const e of shipEcms()) mode[e.id] = gunMode(e, P);   // и режимы РЭБ
     const prio = prioList.map(simIdOf).filter(x => x != null); if (prio.length) me.target = prio[0];
     const A = me.manualAim && me.manualAim.until >= B.t ? me.manualAim : null;
-    F.ctlT += dt; if (F.ctlT >= (A ? 0.15 : 0.5) || !!A !== !!F.aimSent) { F.ctlT = 0; F.aimSent = !!A; Online.send({ t: 'bctl', star: sys.gstar.id, mode, prio, ghost: ship.state !== 'manual', aim: A ? { id: A.id, x: A.x, y: A.y, h: A.h } : null }); }   // нажали или отпустили кнопку — серверу сразу
+    F.ctlT += dt; if (F.ctlT >= (A ? 0.15 : 0.5) || !!A !== !!F.aimSent) { F.ctlT = 0; F.aimSent = !!A; Online.send({ t: 'bctl', ts: simT, star: sys.gstar.id, mode, prio, ghost: ship.state !== 'manual', aim: A ? { id: A.id, x: A.x, y: A.y, h: A.h } : null }); }   // нажали или отпустили кнопку — серверу сразу
     if (!F.fresh) return; F.fresh = false;
     const dmg = {}, shields = {}; for (const d of me.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of me.shields) shields[h.id] = h.charge;
     const lost = Ship.battleSync(a, { dmg, dead: me.decks.filter(d => d.dead).map(d => d.key), shields, ammo: me.ammo });
@@ -1084,6 +1121,11 @@
     F.hit0 = me.hitT; F.shot0 = me.shotT; F.hull0 = hull;
   }
   if (window.Online && Online.onBattle) Online.onBattle(m => netBattle(m));
+  // закон (js/law.js): бои кораблей мира — на этом экране; требование истекло или игрок выбрал бой — бой начинает страница
+  if (typeof Law !== 'undefined') { Law.liveHook = lawLive;
+    if (typeof LawUI !== 'undefined') LawUI.onAttack = a => { if (fight && fight.me || !sys || a.star !== sys.gstar.id || (World.active() || {}).id !== a.toSid || ['landed', 'landing'].includes(ship.state)) return false;
+      if (Colony.isHuman(a.from)) return !!(window.OURO_NET && liveNow(a.from, a.sid) && netPvp({ me: a.from, id: a.sid }));   // требовал игрок — бой с ним у сервера (ТЗ §11.7)
+      if (!npcView.some(v => v.ship.id === a.sid)) npcView = Npc.shipsView(Date.now()); return !!fightStart(a.sid, a.kind === 'demand'); }; }
   // ОСТОВЫ В ЭТОЙ СИСТЕМЕ: погибшие корабли игрока, колоний NPC, торговцев и их станций с местом в космосе (sx, sy), не разобранные, не на тросе, моложе
   // World.WRECK_MS. Рисунок — серый корпус из уцелевших палуб; наведение — что это и сколько палуб уцелело.
   let wreckDrawn = [];
@@ -1123,8 +1165,9 @@
   let roomDrawn = [];
   function drawFight() {
     if (!fight) return; const B = fight.B, dF = fight.dt || FIGHT_DT, lag = Math.max(0, dF - fight.acc), back = lerpIn(B, 1 - lag / dF); roomDrawn = [];
+    if (fight.net && !fight.local) BatNet.shotsAt(fight, B.t - dF + Math.min(fight.acc, dF * 2));   // выстрелы — по событиям, на мгновение показа
     try {
-      BattleDraw.shots(ctx, B, toScreen, lag); BattleDraw.fx(ctx, B, toScreen, kAt); if (BattleDraw.ecm) BattleDraw.ecm(ctx, B, toScreen, kAt);   // РЭБ: радиолуч и всполохи
+      BattleDraw.shots(ctx, B, toScreen, fight.net && !fight.local ? 0 : lag); BattleDraw.fx(ctx, B, toScreen, kAt); if (BattleDraw.ecm) BattleDraw.ecm(ctx, B, toScreen, kAt);   // РЭБ: радиолуч и всполохи
       for (const x of B.ships) { if (!BattleSim.alive(x)) continue; const hh = BattleDraw.hOf(x), p = toScreen(x.x, x.y, hh); if (p.behind) continue;
         // корпус корабля комнаты — как корабль NPC на карте (3D — сеткой по палубам, 2D — силуэтом палуб), в цвете стороны; корабль игрока рисует игра
         if (fight.room && !x.craft && !x.ext && x.D) { const st = BattleDraw.SIDE[x.side], rl = shipLod(shipPx(x.D, x.x, x.y, hh));
@@ -1326,6 +1369,7 @@
   const cpShare = S => { let d = 0, t = 0; for (const x of S.decks) { t += x.dur; d += Math.min(x.dur, x.dmg || 0); } const sh = S.shields.reduce((a, h) => a + h.charge, 0), shT = S.shields.reduce((a, h) => a + h.cap, 0);
     return { hull: t ? 1 - d / t : 0, sh: shT ? sh / shT : null }; };
   function cpDecks(g, S, x0, y0, cell) {
+    const st = S.decks.length && S.decks[0].r >= STATION_GRID.base ? STATION_GRID.base : 0; if (st) { cell = cell * DECK_ROWS / STATION_GRID.n; x0 -= st * cell; y0 -= st * cell; }   // станция — сетка 8 × 8 в той же высоте
     const gunDeck = {}; for (const q of S.guns) gunDeck[q.deck[0] + ':' + q.deck[1]] = Math.max(gunDeck[q.deck[0] + ':' + q.deck[1]] || 0, q.tier);
     const shDeck = new Set(S.shields.map(h => h.deck));
     for (const d of S.decks) { const x = x0 + d.c * cell, y = y0 + d.r * cell, w = cell - 2;
@@ -1341,7 +1385,7 @@
     const now = performance.now(); if (!force && now - cpT < 100) return; cpT = now;
     if (cpEl.hidden) cpEl.hidden = false;
     const { B, me } = fight, dpr = window.devicePixelRatio || 1, W = 264;
-    const tgt = B.ships.find(x => x.id === me.target && BattleSim.alive(x)) || (fight.room || fight.net ? fight.B.ships.filter(x => x && !x.craft && x.side !== me.side) : [...fight.byNpc.values()]).filter(x => BattleSim.alive(x)).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
+    const tgt = B.ships.find(x => x.id === me.target && BattleSim.alive(x)) || (fight.room || fight.net ? fight.B.ships.filter(x => x && !x.craft && x.side !== me.side) : [...fight.byNpc.values()].filter(x => x.side !== me.side)).filter(x => BattleSim.alive(x)).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
     const perRow = 13, gunRows = Math.ceil(me.guns.length / perRow) || 0, H = cpMin ? 20 : 150 + gunRows * 20;
     if (cpCv.width !== Math.round(W * dpr) || cpCv.height !== Math.round(H * dpr)) { cpCv.width = Math.round(W * dpr); cpCv.height = Math.round(H * dpr); cpCv.style.height = H + 'px'; document.body.style.setProperty('--cpanel', cpEl.getBoundingClientRect().height + 'px'); }
     const g = cpCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
@@ -1862,7 +1906,7 @@
     }
     else if (s.state === 'coast') updateCoast(dt);
     else if (s.state === 'manual') {                 // ручное управление клавишами (R)
-      manualStep(s, dt);
+      { const vx0 = s.vx, vy0 = s.vy; manualStep(s, dt); turnLoss(s, vx0, vy0); }   // боевой режим: смена курса стоит скорости (ships.js)
       propagate(s, dt, MU_SUN * sys.star.mass);
     }
     else if (s.state === 'mstop') manualStop(s, dt);
@@ -1879,7 +1923,7 @@
       }
       if (streamGuard(s, dt)) { propagate(s, dt, MU_SUN * sys.star.mass); s.thrust = false; s.th = 0; return; }   // поток — щитом к нему, по инерции
       const before = s.fuelUsed || 0;
-      const ev = flightStep(s, simT, dt);
+      const vx0 = s.vx, vy0 = s.vy, ev = flightStep(s, simT, dt); if (fight && fight.me) turnLoss(s, vx0, vy0);
       useFuel((s.fuelUsed || 0) - before);
       if (ev && ev.jump) {
         addFx('out', ev.jump.x, ev.jump.y, ev.jump.h, { veil: false });
@@ -2924,6 +2968,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       const rr = B.r * (a.landed ? 0.6 : 1.25);
       w = { x: p.x + Math.cos(ang) * rr, y: p.y + Math.sin(ang) * rr }; h = ang + Math.PI / 2;
       if (a.landed) L = 6;
+      if (v.base) { w = p; h = 0; }   // пиратская станция — на своём теле, рисуется станцией (drawStations)
     }
     // ПОСЛЕ СТЫЧКИ — ПЛАВНО НА МАРШРУТ: BACK_T с от места, где корабль кончил бой, к точке маршрута (иначе он прыгал на неё)
     const bf = v.ship.backFrom; if (bf && w) { const k = (tt - bf.t) / BACK_T; if (k < 0 || k >= 1) delete v.ship.backFrom; else { const e = k * k * (3 - 2 * k); w = { x: bf.x + (w.x - bf.x) * e, y: bf.y + (w.y - bf.y) * e }; } }
@@ -2944,18 +2989,22 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const c = planetPos(b, simT);
     return Math.max(h, parkH(b, Math.hypot(w.x - c.x, w.y - c.y), S3.shipLen(d)));
   }
+  // цели взятых заданий «уничтожить» и грабители охраняемой системы — видны и вне радара (js/law.js Law.marked)
+  // WANT — на кого есть невзятое задание: метка, когда корабль и так виден (в радаре)
+  let LM = new Set(), WANT = new Map(), lmAt = 0; function lawMarks(now) { if (now - lmAt < 1000) return; lmAt = now; if (typeof Law === 'undefined' || !Law.marked) return; LM = Law.marked();
+    WANT = new Map(World.law().missions.filter(m => m.kind === 'kill' && !m.res && !m.by && m.target.owner !== World.me()).map(m => [m.target.sid, m])); }
   function drawNpcShips() {
     if (typeof Npc === 'undefined' || !Npc.shipsView || ROOM) return;   // боевая комната: только корабли боя
     const now = Date.now();
     if (now - npcViewAt > 1000) { npcViewAt = now; try { npcView = Npc.shipsView(now); } catch (_) { npcView = []; } }
     const here = sys.gstar.id; npcDrawn = [];
-    radarZones();
+    radarZones(); lawMarks(now);
     let i = 0;
     for (const v of npcView) {
       const F = fightShip(v.ship.id); if (F && !BattleSim.alive(F)) continue;   // погиб в стычке
       const P = F ? { w: { x: F.x, y: F.y }, h: F.heading, L: 7 } : npcPosAt(v, simT); i++;
-      if (!P || (!F && npcGrounded(v)) || v.ship.dead) continue;
-      if (!F && !inRadar(P.w.x, P.w.y)) continue;   // вне радара ваших кораблей — не видно (ВИДИМОСТЬ ПО РАДАРУ)
+      if (!P || (!F && npcGrounded(v)) || v.ship.dead || v.base) continue;
+      if (!F && !inRadar(P.w.x, P.w.y) && !LM.has(v.ship.id)) continue;   // вне радара ваших кораблей — не видно (ВИДИМОСТЬ ПО РАДАРУ)
       const { h } = P, d = typeof shipDesign === 'function' ? shipDesign(v.ship) : null;
       let { w, L } = P, hh = 0;
       if (v3) {                                       // на слое по размеру, в секторе поля — у камней
@@ -2967,6 +3016,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       const s = toScreen(w.x, w.y, hh);
       if (s.x < -20 || s.y < -20 || s.x > cam.W + 20 || s.y > cam.H + 20) continue;
       const trader = v.kind === 'trader';
+      if (LM.has(v.ship.id) || WANT.has(v.ship.id)) { ctx.save(); ctx.strokeStyle = '#ff4d4d'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.arc(s.x, s.y, 22, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = '#ff8a8a'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillText(LM.has(v.ship.id) ? 'цель задания' : 'разыскивается', s.x, s.y - 28); ctx.restore(); }
       // МЕТКА ХОЗЯИНА ПОД КОРАБЛЁМ (слово пользователя 2026-12-18): цвет колонии; колония — круг, торговец — ромб; контур без
       // заливки, корабль рисуется поверх.
       const oc = Npc.shipColor ? Npc.shipColor(v) : null;
@@ -3093,7 +3143,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       }
       const kinds = new Set(((col && col.buildings) || []).filter(x => !x.dead).map(x => x.kind));
       const glow = col && col.pirate ? '255,60,60' : kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
-      const rot = simT * STATION_SPIN + b.index, owner = col && col.pirate ? '#c9ced8' : col && col.station && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
+      const rot = stationRot(b.index, simT), owner = col && col.pirate ? '#c9ced8' : col && col.station && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
       if (v3) stMesh.push({ id: b.index, x: bp.x, y: bp.y, r: stationR3(b), rot, glow, owner, blink: Math.floor(Date.now() / 600) % 2 === 0 });
       else {
       if (glow) {
@@ -3333,8 +3383,9 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     for (const { b, col } of stationsHere()) { const p = planetPos(b, simT), s = toScreen(p.x, p.y), dd = Math.hypot(s.x - sx, s.y - sy); if (dd < stD) { stD = dd; stHit = { b, col }; } }
     if (stHit && stD + 3 < pD) {
       const T = (World.traderList ? World.traderList() : []).find(x => x.station === stHit.col), b = stHit.b;
-      const PA = stHit.col && stHit.col.pirate, ar = PA && PA.arms ? Object.entries(PA.arms).map(([k, n]) => ({ gun_kinetic: 'кинетика', gun_missile: 'ракеты', shield: 'щиты', ecm: 'РЭБ' }[k] || k) + ' ' + n).join(', ') : '';
-      const who = PA ? 'пиратская станция автоботов · вооружена: ' + ar : T ? 'торговец #' + (T.id - Npc.TRADER_ID) : stHit.col && stHit.col.npc ? 'колония NPC' : 'станция';
+      const PA = stHit.col && stHit.col.pirate, PC = PA && Npc.Free.baseCol(PA), arm = PA ? designPlaced(shipDesign(PA.ship)).reduce((o, m) => (o[m.key] = (o[m.key] || 0) + 1, o), {}) : {},
+        ar = [['hangar', 'ангары'], ['gun_missile', 'ракеты'], ['gun_kinetic', 'кинетика'], ['gun_energy', 'лучи'], ['shield', 'щиты'], ['ecm', 'РЭБ']].filter(x => arm[x[0]]).map(x => x[1] + ' ' + arm[x[0]]).join(', ');
+      const who = PA ? 'пиратская станция автоботов · вооружена: ' + ar + ' · производства внаём всем, ' + Math.round(Colony.jobShare(PC) * 100) + ' % за работу · буров на складе: ' + Math.floor((((PA.ship || {}).cargo) || {}).equip1 || 0) : T ? 'торговец #' + (T.id - Npc.TRADER_ID) : stHit.col && stHit.col.npc ? 'колония NPC' : 'станция';
       return { key: 'st' + b.index, name: b.name, at: () => planetPos(b, simT), open: () => openPoint({ planet: b }, b.name, who) };
     }
     // Севших на планету на карте нет; стоящий у станции — щелчок выбирает станцию.
@@ -3456,16 +3507,22 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const T = pt.target, st = T.planet && T.planet.station, here = st && ship.planet && ship.planet.index === T.planet.index;
     $('pt-land').hidden = !st || here || !!(ship.after && ship.after.land === T.planet.index);
     const isShip = T.follow != null || pt.sub === 'корабль игрока';
-    $('pt-ship').hidden = !isShip;
-    if (isShip) { const atk = $('pt-ship').querySelector('[data-sa="attack"]'); atk.disabled = T.follow == null || !shipGuns().length; atk.textContent = ship.attack && ship.attack.id === T.follow ? 'Атака…' : 'Атаковать'; }
+    $('pt-ship').hidden = !isShip; { const B = T.planet && baseHere(T.planet.index), bt = $('pt-base'); if (bt) { bt.hidden = !B; bt.disabled = !shipGuns().length; } }
+    if (isShip) { const atk = $('pt-ship').querySelector('[data-sa="attack"]'); atk.disabled = T.follow == null || !shipGuns().length; atk.textContent = ship.attack && ship.attack.id === T.follow ? 'Атака…' : 'Атаковать';
+      const kb = $('pt-ship').querySelector('[data-sa="kill"]'), m = T.follow != null && WANT.get(T.follow); if (kb) { kb.hidden = !m; if (m) kb.textContent = 'Задание: ' + m.price.toLocaleString('ru'); } }
   }
+  // ПИРАТСКАЯ СТАНЦИЯ — ЦЕЛЬ: атака станции — подлёт и бой с ней и вольными у неё
+  const baseHere = i => npcView.find(v => v.base && v.ship.star === sys.gstar.id && v.ship.planet === i) || null;
+  if ($('pt-base')) $('pt-base').onclick = () => { const T = pt && pt.target, v = T && T.planet && baseHere(T.planet.index); if (!v) return; pt = null; renderPt(); orderFlyTo({ planet: T.planet }, 'fast'); ship.attack = { id: v.ship.id, name: 'Пиратская станция' }; say('Атака пиратской станции: бой начнётся в дальности орудий'); };
   $('pt-land').onclick = () => { if (!pt || !pt.target.planet) return; const p = pt.target.planet; pt = null; renderPt(); orderFlyTo({ planet: p }, 'fast'); ship.after = { land: p.index }; };
   $('pt-ship').addEventListener('click', e => {
     const b = e.target.closest('[data-sa]'); if (!b || !pt) return; const T = pt.target, a = b.dataset.sa, name = pt.title;
     if (a === 'follow') { const t = Object.assign({}, T); pt = null; renderPt(); flyCapped(t, null, 100); ship.attack = null; return; }
     if (a === 'attack') { if (T.follow == null) return; const t = Object.assign({}, T); pt = null; renderPt(); flyCapped(t, null, 100); ship.attack = { id: t.follow, name }; say('Атака: сближаемся с «' + name + '» — бой начнётся в дальности орудий'); return; }
-    if (a === 'talk') { say('Связь с «' + name + '»: обмен сообщениями пока недоступен'); return; }
+    if (a === 'talk') { const v = T.follow != null ? npcView.find(x => x.ship.id === T.follow) : null, L = pick && pick.live;
+      if (typeof LawUI !== 'undefined' && (v || L)) LawUI.talk(v ? { owner: hostKey(v), id: v.ship.id, name, kind: v.kind, star: sys.gstar.id } : { owner: L.me, id: L.id, name, kind: 'player', star: sys.gstar.id }); return; }
     if (a === 'scan') { scanShip(T, name); return; }
+    if (a === 'kill') { const m = WANT.get(T.follow), r = m && Law.take(m.id, World.active().id); say(r ? r.err || r.ok : 'Задание закрыто'); lmAt = 0; ptExtra(); return; }
   });
   function scanShip(T, name) {
     if (typeof DesignView === 'undefined') return;
@@ -3484,7 +3541,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   }
   // атака: цель в дальности орудий — бой (тот же fightStart, что и первый выстрел)
   function attackStep() {
-    const A = ship.attack; if (!A || fight) { if (fight) ship.attack = null; return; }
+    const A = ship.attack; if (!A || fight && (fight.me || fight.room)) { if (A) ship.attack = null; return; }   // бой чужих кораблей (зритель) атаке не мешает — вступаем в него
     const k = npcTrack(A.id, simT); if (!k) { ship.attack = null; say('Атака отменена: цель ушла'); return; }
     const R = Math.max(0, ...shipGuns().map(g => g.range || 0)); if (!(R > 0)) { ship.attack = null; return; }
     if (Math.hypot(k.x - ship.x, k.y - ship.y) <= R) { ship.attack = null; if (fightStart(A.id)) say('Бой с «' + A.name + '»'); }

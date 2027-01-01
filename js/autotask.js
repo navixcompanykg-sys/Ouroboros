@@ -25,11 +25,11 @@ const AutoTask = (() => {
   function surfOf(env, star, planet) {
     if (env && env.surfaceOf) return env.surfaceOf(star, planet);
     const k = star + ':' + planet; if (SURF[k] !== undefined) return SURF[k];
-    const g = World.galaxy().stars[star], b = g && sysBody(generateSystem(g), planet);
+    const g = World.galaxy().stars[star], b = g && sysBody(systemOf(g), planet);
     return (SURF[k] = b ? generateSurface(b, g) : null);
   }
   const say = (ship, text) => { if (ship.task) ship.task.status = text; };
-  const bodyName = (star, planet) => { const g = World.galaxy().stars[star], b = g && sysBody(generateSystem(g), planet); return b ? b.name : g ? g.name : '—'; };
+  const bodyName = (star, planet) => { const g = World.galaxy().stars[star], b = g && sysBody(systemOf(g), planet); return b ? b.name : g ? g.name : '—'; };
 
   // ---------- перелёт (и флот вместе с ведущим) ----------
   function fuelHave(ship) { const T = Ship.tankOf(ship); if (!T) return Infinity; return shipFuel(ship) + ((ship.cargo || {})[T.key] || 0) / Math.max(1, T.units || 1); }
@@ -60,12 +60,18 @@ const AutoTask = (() => {
 
   // ---------- бой (охрана, конвой, патруль) ----------
   const hostile = o => typeof World.hostile === 'function' && World.hostile(o);
+  // нанятые автоботы (js/law.js Law.hire) исполняют задачи как свои корабли; в сетевой игре их ведёт только сервер — они в общем мире
+  const NET = () => typeof OURO_NET !== 'undefined' && OURO_NET;
+  const own = () => World.fleet().concat(typeof Law !== 'undefined' && Law.hired && !NET() ? Law.hired(World.me()).filter(s => !Law.engaged(s.id)) : []);
+  // чужие корабли для боя: и вольные, и пиратские станции; летящий между телами — не цель. Враг — враждебный хозяин или разыскиваемый по взятому заданию
+  const others = () => (Npc.battleShips ? Npc.battleShips() : Npc.allShips()).filter(x => !x.ship.leg && !(x.bot && (x.bot.job && x.bot.job.kind === 'fly' || x.bot.hire && x.bot.hire.by === World.me() || x.bot.arrest)));
   function radarAt(env, ship) { const d = shipDesign(ship); const tiers = designPlaced(d).filter(p => p.key === 'radar').map(p => p.tier); return tiers.length ? radarRange(Math.max(...tiers)) : 0; }
-  const orbitA = (star, planet) => { const g = World.galaxy().stars[star], b = g && planet != null && sysBody(generateSystem(g), planet); return b ? b.a || 0 : 0; };
+  const orbitA = (star, planet) => { const g = World.galaxy().stars[star], b = g && planet != null && sysBody(systemOf(g), planet); return b ? b.a || 0 : 0; };
   function enemies(env, ship) {
     if (typeof Npc === 'undefined' || !Npc.allShips) return [];
     const R = radarAt(env, ship), a0 = orbitA(ship.star, ship.planet);
-    return Npc.allShips().filter(x => x.ship.star === ship.star && !x.ship.dead && !x.ship.leg && hostile(x.owner) && Math.abs(orbitA(x.ship.star, x.ship.planet) - a0) <= R);
+    const W = typeof Law !== 'undefined' && Law.marked ? Law.marked() : new Set();
+    return others().filter(x => x.ship.star === ship.star && !x.ship.dead && (hostile(x.owner) || W.has(x.ship.id)) && Math.abs(orbitA(x.ship.star, x.ship.planet) - a0) <= R);
   }
   function hurt(ship, f) {
     if (!(f > 0)) return; const M = ship.deckDmg = ship.deckDmg || {}, dead = ship.deckDead = ship.deckDead || [];
@@ -85,18 +91,18 @@ const AutoTask = (() => {
     const foes = enemies(env, ship); if (!foes.length) return false;
     // сетевая игра: автобой считает сервер (один исход на всех, страница не тормозит) — итог придёт поправкой
     if (typeof OURO_NET !== 'undefined' && OURO_NET) { say(ship, 'враг в радиусе радара — бой ведёт сервер'); return true; }
-    const g = World.galaxy().stars[ship.star], sys = generateSystem(g), tb = TBL(env);
-    const mine = World.fleet().filter(s => !s.dead && !s.leg && s.star === ship.star && s.planet === ship.planet && (s === ship || s.task && MILITARY.has(s.task.kind)));
-    const near = Npc.allShips().filter(x => !x.ship.dead && !x.ship.leg && x.ship.star === ship.star && foes.some(f => f.owner === x.owner) && Math.abs(orbitA(x.ship.star, x.ship.planet) - orbitA(ship.star, ship.planet)) <= radarAt(env, ship) * 1.5);
+    const g = World.galaxy().stars[ship.star], sys = systemOf(g), tb = TBL(env);
+    const mine = own().filter(s => !s.dead && !s.leg && s.star === ship.star && s.planet === ship.planet && (s === ship || s.task && MILITARY.has(s.task.kind)));
+    const near = others().filter(x => !x.ship.dead && x.ship.star === ship.star && foes.some(f => f.owner === x.owner) && Math.abs(orbitA(x.ship.star, x.ship.planet) - orbitA(ship.star, ship.planet)) <= radarAt(env, ship) * 1.5);
     const posOf = s => { const b = s.planet != null ? sysBody(sys, s.planet) : null; return b ? bodyPos(sys, b, 0) : { x: 0, y: 0 }; };
     const P0 = posOf(ship), reach = Math.max(1, ...designPlaced(shipDesign(ship)).filter(p => /^gun_/.test(p.key)).map(p => (GUN_RANGE[p.key] || [4])[p.tier - 1] || 4)) * gunRangeUnit();
     const L = [], who = new Map();
     mine.forEach((s, i) => { const d = shipDesign(s); if (!d) return; const C = s.cargo || {}, ammo = {}; for (const k of AMMO_KEYS) ammo[k] = C[k] || 0;
-      L.push({ key: 'p' + s.id, design: d.name, side: 0, wing: 'me', x: P0.x + i * 0.3, y: P0.y, heading: 0, deckDmg: s.deckDmg || {}, ammo }); who.set('p' + s.id, { ship: s, mine: true }); });
+      L.push(Object.assign({ key: 'p' + s.id, design: d.name, side: 0, wing: 'me', x: P0.x + i * 0.3, y: P0.y, heading: 0, deckDmg: s.deckDmg || {} }, s.robot ? {} : { ammo })); who.set('p' + s.id, { ship: s, mine: true }); });
     near.forEach((x, i) => { const d = shipDesign(x.ship); if (!d) return; let p = posOf(x.ship);
       if (Math.hypot(p.x - P0.x, p.y - P0.y) < reach * 0.5) p = { x: P0.x + reach * 0.9, y: P0.y + i * 0.3 };
-      const C = x.ship.cargo || {}, ammo = {}; for (const k of AMMO_KEYS) ammo[k] = C[k] || 0;
-      L.push({ key: 'n' + i, design: d.name, side: 1, wing: String(x.owner), x: p.x, y: p.y, heading: Math.PI, deckDmg: x.ship.deckDmg || {}, ammo }); who.set('n' + i, { ship: x.ship, owner: x.owner }); });
+      // боезапас корабля мира — штатный (как в бою на экране системы): в трюмах у них снарядов нет, и с пустым трюмом они не стреляли бы
+      L.push({ key: 'n' + i, design: d.name, side: 1, wing: String(x.owner), x: p.x, y: p.y, heading: Math.PI, deckDmg: x.ship.deckDmg || {} }); who.set('n' + i, { ship: x.ship, owner: x.owner }); });
     if (!L.some(e => e.side === 0) || !L.some(e => e.side === 1)) return false;
     let B; try { B = BattleSim.skirmish({ sys, star: g, tbl: tb, seed: (Math.floor(t / 1000) % 1000000) + 1, ships: L }); } catch (e) { say(ship, 'бой не начался: ' + (e && e.message || e)); return quickFight(env, ship, t); }
     for (const x of B.ships) { const w = who.get(x.key); if (!w || !w.mine) continue; for (const h of x.shields || []) { const q = (w.ship.shieldQ || {})[h.id]; if (q != null) h.charge = Math.min(h.cap, q); } }
@@ -113,10 +119,10 @@ const AutoTask = (() => {
     for (const x of B.ships) { const w = who.get(x.key); if (!w) continue; const s = w.ship;
       const dmg = {}, shields = {}; for (const d of x.decks) if (d.dmg > 0) dmg[d.key] = d.dmg; for (const h of x.shields || []) shields[h.id] = h.charge;
       Ship.battleSync(s, { dmg, dead: x.decks.filter(d => d.dead).map(d => d.key), shields, ammo: x.ammo });
-      if (!BattleSim.alive(x)) { Object.assign(s, { dead: true, deadAt: t, deadWhy: w.mine ? 'погиб в бою автоохраны' : 'уничтожен охраной игрока', sos: null });
+      if (!BattleSim.alive(x)) { Object.assign(s, { dead: true, deadAt: t, deadWhy: w.mine ? 'погиб в бою автоохраны' : 'уничтожен охраной игрока', sos: null }); World.countDown(s, w.mine ? World.me() : w.owner);
         Ship.wreckOut(s, ship.star, x.x, x.y, x.heading, t);   // остов из уцелевших палуб и контейнер с долей груза
         if (w.mine) lost++; else kills++; } }
-    ship = World.fleet().find(s => s.id === F.lead) || ship;
+    ship = own().find(s => s.id === F.lead) || ship;
     const T = ship.task; if (T) { T.kills = (T.kills || 0) + kills; T.lastFight = { t, sec: Math.round(B.t), kills, lost, foes: near.length, won: B.winner === 0 }; }
     say(ship, 'бой ' + Math.round(B.t) + ' с: уничтожено ' + kills + ' из ' + near.length + (lost ? ', потеряно ' + lost : '') + (B.winner === 0 ? ' — победа' : B.winner === 1 ? ' — поражение' : ''));
     return true;
@@ -129,13 +135,13 @@ const AutoTask = (() => {
     const me = Combat.profile(tb, shipDesign(ship), 1), foe = Combat.side([Combat.profile(tb, shipDesign(x.ship), 1)]);
     const best = Combat.matrix(me, foe).reduce((a, b) => b.edge > a.edge ? b : a);
     if (best.edge >= 1) {
-      Object.assign(x.ship, { dead: true, deadAt: t, deadWhy: 'уничтожен охраной: ' + name(ship), sos: null, route: null, mine: null });
+      Object.assign(x.ship, { dead: true, deadAt: t, deadWhy: 'уничтожен охраной: ' + name(ship), sos: null, route: null, mine: null }); World.countDown(x.ship, x.owner);
       hurt(ship, isFinite(best.ttkMe) ? Math.min(1, best.ttkFoe / best.ttkMe) : 0);
       say(ship, 'уничтожил врага: ' + (x.ship.design || 'корабль') + ' (' + x.owner + ')');
       ship.task.kills = (ship.task.kills || 0) + 1;
     } else {
       hurt(x.ship, isFinite(best.ttkFoe) ? Math.min(1, best.ttkMe / best.ttkFoe) : 0);
-      Object.assign(ship, { dead: true, deadAt: t, deadWhy: 'погиб в бою: ' + (x.ship.design || 'враг') + ' (' + x.owner + ')' });
+      Object.assign(ship, { dead: true, deadAt: t, deadWhy: 'погиб в бою: ' + (x.ship.design || 'враг') + ' (' + x.owner + ')' }); World.countDown(ship, World.me());
       say(ship, 'погиб в бою');
     }
     return true;
@@ -161,7 +167,7 @@ const AutoTask = (() => {
     const G = World.galaxy().stars, me = G[ship.star];
     const stars = [ship.star].concat(G.filter(s => s.id !== ship.star).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y)).slice(0, NEAR_STARS).map(s => s.id));
     for (const star of stars) {
-      const sys = generateSystem(G[star]); let best = null;
+      const sys = systemOf(G[star]); let best = null;
       for (const b of (sys.bodies || sys.planets)) {
         if (Colony.mineForeign && Colony.mineForeign(Colony.me(), star, b.index)) continue;
         const sf = surfOf(env, star, b.index); if (!sf) continue;
@@ -191,7 +197,7 @@ const AutoTask = (() => {
     if (!fight(env, ship, t)) say(ship, 'охраняет: ' + bodyName(ship.star, ship.planet) + (ship.task.kills ? ' · уничтожено ' + ship.task.kills : ''));
   }
   function convoy(env, ship, t) {
-    const T = ship.task, E = World.fleet().find(s => s.id === T.escort && !s.dead);
+    const T = ship.task, E = own().find(s => s.id === T.escort && !s.dead && s !== ship);
     if (!E) return say(ship, 'сопровождать некого');
     if (E.leg) { if (!ship.leg) { const to = E.leg.to; if (!go(env, ship, to, t)) return; } return; }
     if (!same(ship, E)) { go(env, ship, place(E), t); return; }
@@ -209,7 +215,7 @@ const AutoTask = (() => {
 
   // ---------- шаг такта ----------
   function step(t, env) {
-    const L = World.fleet().filter(s => !s.dead && !s.route);
+    const L = own().filter(s => !s.dead && !s.route && !(s.arrest && t < s.arrest.until));   // арестованный работает на колонию (js/law.js)
     for (const s of L) legStep(s, t);
     for (const s of L) {
       if (s.leg || !s.task) continue;

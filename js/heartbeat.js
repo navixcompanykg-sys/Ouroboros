@@ -15,7 +15,7 @@
     if (surfaces[k] !== undefined) return surfaces[k];
     const gstar = World.galaxy().stars[star];
     if (!gstar) return (surfaces[k] = null);
-    const p = sysBody(generateSystem(gstar), planet);
+    const p = sysBody(systemOf(gstar), planet);
     return (surfaces[k] = p ? generateSurface(p, gstar) : null);
   }
 

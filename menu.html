@@ -192,7 +192,7 @@
 // заново в том же мире»): подтверждение → выбор старта (start.html, World.askStart → World.restart снимает флот, колонии, склады внаём и заказы игрока)
 document.getElementById('b-restart').onclick = () => {
   if (!confirm('Начать заново в этом мире?\n\nВаш флот, колонии, склады у колоний NPC и заказы пропадут; дипломатия начнётся с нуля. Мир — колонии NPC, торговцы, биржа — останется.\nДальше — выбор знака и корабля.')) return;
-  World.askStart(); location.href = 'start.html';
+  World.askStart(true); location.href = 'start.html';
 };
 </script>
 <script>Saves.autosave();   // автосохранение раз в 10 минут поверх data/save-auto.json (js/saves.js)</script>

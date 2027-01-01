@@ -831,7 +831,13 @@
   function drawTasks() {
     for (const T of tasksNow()) { if (T.ex || !gal.stars[T.star]) continue; const p = starPos(gal.stars[T.star]);
       ctx.strokeStyle = 'rgba(255,200,70,0.9)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2); ctx.stroke(); }
+    // РОЗЫСК И ОХРАНА (js/law.js, слово пользователя 2026-12-31: «не через меню, а меткой в системе и на карте»): красный пунктир — где разбой или цель, у взятого — где цель сейчас
+    for (const m of lawHere()) { const p = starPos(gal.stars[m.at]); ctx.save(); ctx.strokeStyle = m.by === World.me() ? '#ff3b3b' : 'rgba(255,110,90,0.75)'; ctx.lineWidth = m.by === World.me() ? 2.5 : 1.5; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.arc(p.x, p.y, 15, 0, Math.PI * 2); ctx.stroke(); ctx.restore(); }
   }
+  let lawL = [], lawAt = 0;
+  function lawHere() { const now = Date.now(); if (now - lawAt < 1000 || typeof Law === 'undefined' || !World.law) return lawL; lawAt = now;
+    lawL = World.law().missions.filter(m => !m.res && (!m.by || m.by === World.me())).map(m => { const x = m.by && m.kind === 'kill' ? Law.find(m.target.owner, m.target.sid) : null; return Object.assign({ at: x && gal.stars[x.ship.star] ? x.ship.star : m.star }, m); }).filter(m => gal.stars[m.at]);
+    return lawL; }
   function renderTasks() {
     const cur = World.currentStar(), nf = v => Math.round(v).toLocaleString('ru');
     const name = k => { const r = RAW_ALL.find(x => x.key === k); return r ? r.name : FUEL[k] ? FUEL[k].name : Colony.compName(k.slice(0, -1), +k.slice(-1)); };
@@ -878,6 +884,7 @@
         `<div><span>Сектор</span>${s.sectorKey}</div>` +
         `<div><span>От центра</span>${fmt(s.r)} кпк</div>` +
         `<div><span>От корабля</span>${here ? 'здесь' : fmt(distKpc(s, cur)) + ' кпк'}</div>` +
+        (() => { const M = lawHere().filter(m => m.at === s.id); return M.length ? `<div><span>Розыск и охрана</span>${M.length} <button type="button" onclick="LawUI.list()">Открыть</button></div>` : ''; })() +
         (here ? '' : (() => {
           const st = flightStats(shipDesign(World.active()), World.active());
           if (!(st.accel > 0)) return '<div><span>Перелёт</span>нет двигателей</div>';
