@@ -10059,7 +10059,7 @@ function portalTpCap(lvl) {
 function shipCost(tbl, design) {
   const out = {};
   for (const m of designPlaced(design)) {
-    const comp = partComp(m.key);
+    const comp = typeof partCostComp === 'function' ? partCostComp(m.key) : partComp(m.key);   // стоимость — состав × PART_PRICE_K (data.js), масса и параметры — по составу
     for (const k in comp) if (comp[k]) Colony.add(out, k + m.tier, comp[k]);
   }
   for (const k in DECK_FRAME) Colony.add(out, k + DECK_TIER, DECK_FRAME[k] * design.decks.length);

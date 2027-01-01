@@ -138,7 +138,7 @@ const SHIP_PART_GROUPS = [
 ];
 const SHIP_PARTS = [
   { key: 'engine',       group: 'drive',   grade: 4,  name: 'Двигатель',
-    comp: { struct: 9, equip: 5, compute: 2 },  tiers: ['химический', 'ионный', 'термоядерный'] },
+    comp: { struct: 9, equip: 4, compute: 2 },  tiers: ['химический', 'ионный', 'термоядерный'] },
   { key: 'generator',    group: 'power',   grade: 5,  name: 'Генератор',
     comp: { struct: 5, equip: 7, compute: 1, energy: 2 },
     tiers: ['1 энергоноситель/с', '3 в секунду', '8 в секунду'] },
@@ -146,7 +146,7 @@ const SHIP_PARTS = [
     comp: { struct: 120, equip: 102, compute: 50, energy: 50 },
     tiers: ['мини: 50 энергии/с', '200 в секунду', '800 в секунду'] },
   { key: 'battery',      group: 'power',   grade: 4,  name: 'Аккумулятор',
-    comp: { energy: 12, struct: 3, equip: 2 } },
+    comp: { energy: 20, struct: 5, equip: 3 } },   // аккумулятор — масса ≈ 400 т (слово пользователя 2027-01-01), цена ×2 исходной — наценкой PART_PRICE_K
   { key: 'gun_kinetic',  group: 'guns',    grade: 7,  name: 'Кинетическое орудие',
     comp: { weapon: 10, struct: 6, equip: 3, compute: 1 },
     tiers: ['автопушка', 'рельсотрон', 'гаусс-пушка'] },
@@ -155,14 +155,14 @@ const SHIP_PARTS = [
     tiers: ['лазер', 'плазмапушка', 'пучковое орудие'] },
   { key: 'gun_missile',  group: 'guns',    grade: 7,  name: 'Ракеты',
     // 2 уровень пользователь обозначил «…» — название ДОПУЩЕНИЕ, механика по уровню задана (§5.4).
-    comp: { weapon: 12, compute: 3, struct: 4, equip: 1 },
+    comp: { weapon: 10, compute: 2, struct: 3, equip: 1 },
     tiers: ['ракеты', 'тяжёлые ракеты', 'торпеды'] },
   { key: 'ecm',          group: 'systems', grade: 1,  name: 'Модуль РЭБ',
     comp: { compute: 8, equip: 4, struct: 2 } },
   { key: 'radar',        group: 'systems', grade: 2,  name: 'Радар',
-    comp: { compute: 6, equip: 5, struct: 3 } },
+    comp: { compute: 3, equip: 3, struct: 2 } },   // радар — примерно вдвое меньше (слово пользователя 2027-01-01)
   { key: 'shield',       group: 'systems', grade: 6,  name: 'Щит',
-    comp: { energy: 7, compute: 3, equip: 4, struct: 2 } },
+    comp: { energy: 9, compute: 3, equip: 4, struct: 2 } },   // щит — масса ≈ 300 т (слово пользователя 2027-01-01), цена ×1,5 — наценкой PART_PRICE_K
   { key: 'armor',        group: 'systems', grade: 12, name: 'Броня',
     comp: { struct: 20, weapon: 12, equip: 7, compute: 3 } },
   { key: 'life_support', group: 'service', grade: 8,  name: 'Жизнеобеспечение',
@@ -172,9 +172,9 @@ const SHIP_PARTS = [
   { key: 'miner',        group: 'service', grade: 5,  name: 'Шахтёр',
     comp: { struct: 7, equip: 7, compute: 1 } },
   { key: 'repair',       group: 'service', grade: 2,  name: 'Ремонтный модуль',
-    comp: { equip: 8, struct: 3, compute: 2 } },
+    comp: { equip: 9, struct: 4, compute: 2 } },   // ремонтный — дороже шахтёра (слово пользователя 2027-01-01)
   { key: 'cargo',        group: 'service', grade: 3,  name: 'Трюм',
-    comp: { struct: 20, equip: 1 } },
+    comp: { struct: 10, equip: 1 } },   // трюм — вдвое меньше компонентов: легче и дешевле (слово пользователя 2027-01-01)
   { key: 'hangar',       group: 'service', grade: 9,  name: 'Ангар',
     comp: { struct: 14, equip: 4, compute: 1 } },
   { key: 'teleport',     group: 'service', grade: 2,  name: 'Телепорт',
@@ -337,7 +337,16 @@ function compValue(key, tier) {
 // НАЦЕНКА МОДУЛЯ К ЦЕНЕ СОСТАВА — по результату в бою (слова пользователя 2026-12-26: «повысь цену ангаров так, чтоб они по цене были
 // результативно схожи доле урона» — «на модульное место» — «увеличивай в 1,5 раза»): ангар × 1,5 (по расчёту выходило × 1,65 — урон на 1 000 крипты, как у среднего орудия; 6 боёв: ангар 1,56,
 // орудия 0,95; слот ангара стоил 4 919 против 9 871 у кинетики и 11 793 у лучей). Масса и прочность — по составу, как были.
-const PART_PRICE_K = { hangar: 1.5 };
+// НАЦЕНКА СТОИМОСТИ К СОСТАВУ (ангар, слово пользователя 2026-12-26): коэффициент умножает ЧИСЛО компонентов, списываемых при постройке (partCostComp →
+// shipCost), и цену (partPrice); масса и параметры — по составу. Цену и массу прочих модулей задаёт сам состав (правки 2027-01-01 — в составе SHIP_PARTS).
+const PART_PRICE_K = { hangar: 1.5, shield: 1.4, battery: 1.2, gun_missile: 1.25 };   // масса — составом, цена — наценкой (слова пользователя 2027-01-01): щит ≈ 300 т и цена ≈ ×1,5; аккумулятор ≈ 400 т и цена ×2; ракеты ≈ 300 т и цена прежняя
+// компоненты, которые стоит модуль при постройке: состав × PART_PRICE_K (округление до целого, не меньше 1 штуки там, где компонент есть)
+function partCostComp(key) {
+  const p = SHIP_PART[key]; if (!p) return {};
+  const K = PART_PRICE_K[key] || 1, out = {};
+  for (const k in p.comp) if (p.comp[k]) out[k] = K === 1 ? p.comp[k] : Math.max(1, Math.round(p.comp[k] * K));
+  return out;
+}
 // ОБШИВКА — конструктивные компоненты 1 ур. сверху состава: масса и цена материала (слово пользователя 2026-12-27: «лучевым кораблям нужна больше скорость —
 // ангары должны быть тяжёлыми (если нужно — добавить материала в цену), чтоб такие корабли не были быстрее лучевых при схожей компоновке, тогда лучевые
 // корабли могут сократить дистанцию»): ангар + 80 → +1 920 т и +16 560 крипты на ангар любого уровня (носитель ≈ 0,8 разгона лучевого корабля — ДОПУЩЕНИЕ).
@@ -347,8 +356,9 @@ function partPrice(key, tier) {
   let v = 0;
   // Цена компонента округляется до целого ДО умножения — так же, как в таблице ТЗ §5.7,
   // иначе итоги расходятся с ней на единицы.
-  for (const k in p.comp) v += p.comp[k] * Math.round(compValue(k, tier));
-  return Math.round(v * (PART_PRICE_K[key] || 1) + (PART_PLATING[key] || 0) * Math.round(compValue('struct', 1)));
+  const c = partCostComp(key);
+  for (const k in c) v += c[k] * Math.round(compValue(k, tier));
+  return Math.round(v + (PART_PLATING[key] || 0) * Math.round(compValue('struct', 1)));
 }
 // Сколько компонентов всего входит в модуль (подпись «состав»).
 function partCompCount(key) {

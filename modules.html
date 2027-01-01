@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#050a14">
+<link rel="icon" href="icon.svg">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#04060c">
+<title>Уроборос · Модули</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+  .ref { max-width: 1100px; margin: 0 auto; display: grid; gap: 12px; }
+  .ref > section { min-width: 0; }   /* широкая таблица прокручивается внутри, страница — нет */
+  .ref table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .ref th, .ref td { padding: 5px 7px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .ref th { color: var(--muted); font-weight: 500; cursor: pointer; user-select: none; position: sticky; top: 0; background: #0b1120; }
+  .ref th:hover { color: #fff; }
+  .ref th.on { color: #fff; }
+  .ref th.on::after { content: ' ▼'; font-size: 10px; }
+  .ref th.on.up::after { content: ' ▲'; }
+  .ref td.name, .ref th.name, .ref td.grp, .ref th.grp { text-align: left; }
+  .ref td.rank { color: var(--muted); width: 34px; }
+  .ref tr.t1 td.c1, .ref tr.t2 td.c2, .ref tr.t3 td.c3 { color: #fff; }
+  .ref .scroll { overflow: auto; max-height: calc(100vh - 190px); }
+  .ref p { font-size: 13px; color: #c6d2e8; margin: 4px 0; }
+  .ref .bar2 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+  .ref .bar2 button { min-height: 30px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,.04); color: #dce6f7; cursor: pointer; }
+  .ref .bar2 button.on { border-color: var(--accent); background: rgba(120,180,255,.16); color: #fff; }
+  .ref .sep { border-left: 1px solid var(--line); }
+</style>
+</head>
+<body class="page">
+<header class="bar">
+  <a class="btn" href="reference.html">← Справочник</a>
+  <h1>Модули кораблей</h1>
+  <a class="btn" href="shipyard.html">Конструктор</a>
+</header>
+<main class="ref">
+  <!-- СПИСОК МОДУЛЕЙ С РАНЖИРОВАНИЕМ (слово пользователя 2027-01-01: «дай полный список модулей с массой и ценой для каждого уровня с ранжированием, можно в
+       справочнике страницу создать»). Числа — те же функции, что считают корабли в игре: partMass, partPrice, partDurability, partSlotSize (data.js). -->
+  <section class="glass panel">
+    <p>Все модули корабля на трёх уровнях: масса (т), цена (крипта), прочность и занятые слоты палубы. Место — по выбранному столбцу: щелчок по заголовку
+      сортирует, повторный — в обратную сторону. Уровень модуля = уровень всех его компонентов; размер модуля растёт с уровнем (1 / 2 / 4 слота).</p>
+    <div class="bar2">Быстро: <button data-s="price1">цена 1 ур.</button><button data-s="price2">цена 2 ур.</button><button data-s="price3">цена 3 ур.</button>
+      <button data-s="mass1">масса 1 ур.</button><button data-s="mass3">масса 3 ур.</button><button data-s="ppt1">цена за тонну 1 ур.</button><button data-s="name">по имени</button></div>
+  </section>
+  <section class="glass panel">
+    <div class="scroll"><table id="t"></table></div>
+    <p id="note" class="muted"></p>
+  </section>
+</main>
+<script src="js/serve-guard.js"></script>
+<script src="js/esc-menu.js"></script>
+<script src="js/core.js"></script>
+<script src="js/data.js"></script>
+<script src="js/store.js"></script>
+<script src="js/ships.js"></script>
+<script src="js/components.js"></script>
+<script src="js/parts-preset.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const f = (x, k = 0) => isFinite(x) ? x.toLocaleString('ru-RU', { minimumFractionDigits: k, maximumFractionDigits: k }) : '—';
+  const TIERS = [1, 2, 3];
+  const grpName = g => ((typeof PART_GROUPS !== 'undefined' ? PART_GROUPS : []).find(x => x.key === g) || {}).name || g || '';
+  const dur = (k, t) => { try { return typeof partDurability === 'function' ? partDurability(k, t) : NaN; } catch (_) { return NaN; } };
+  const rows = SHIP_PARTS.map(p => {
+    const r = { key: p.key, name: p.name, grp: grpName(p.group) };
+    for (const t of TIERS) { r['mass' + t] = partMass(p.key, t); r['price' + t] = partPrice(p.key, t); r['dur' + t] = dur(p.key, t); r['slot' + t] = partSlotSize(t, p.key);
+      r['ppt' + t] = r['mass' + t] > 0 ? r['price' + t] / r['mass' + t] : NaN; }
+    return r;
+  });
+  const COLS = [['rank', '№'], ['name', 'Модуль', 'name'], ['grp', 'Группа', 'grp']]
+    .concat(TIERS.map(t => ['mass' + t, 'Масса, ' + t + ' ур.']), TIERS.map(t => ['price' + t, 'Цена, ' + t + ' ур.']),
+      TIERS.map(t => ['ppt' + t, 'Цена/т, ' + t + ' ур.']), TIERS.map(t => ['dur' + t, 'Прочность, ' + t + ' ур.']), TIERS.map(t => ['slot' + t, 'Слотов, ' + t + ' ур.']));
+  let key = 'price1', down = true;
+  try { const s = JSON.parse(localStorage.getItem('ouro.v3.modsort') || 'null'); if (s && COLS.some(c => c[0] === s.key)) { key = s.key; down = !!s.down; } } catch (_) { /* приватный режим */ }
+  function render() {
+    const L = rows.slice().sort((a, b) => key === 'name' || key === 'grp' ? (down ? -1 : 1) * String(b[key]).localeCompare(String(a[key]), 'ru') * -1
+      : (down ? 1 : -1) * ((isFinite(b[key]) ? b[key] : -Infinity) - (isFinite(a[key]) ? a[key] : -Infinity)));
+    const tier = /\d$/.test(key) ? +key.slice(-1) : 0, sep = k => /^(mass1|price1|ppt1|dur1|slot1)$/.test(k) ? ' sep' : '';
+    $('t').innerHTML = '<tr>' + COLS.map(([k, h, c]) => `<th data-k="${k}" class="${c || ''}${k === key ? ' on' + (down ? '' : ' up') : ''}${sep(k)}">${h}</th>`).join('') + '</tr>' +
+      L.map((r, i) => `<tr class="t${tier}">` + COLS.map(([k, , c]) => k === 'rank' ? `<td class="rank">${i + 1}</td>` : c ? `<td class="${c}">${r[k]}</td>`
+        : `<td class="c${k.slice(-1)}${sep(k)}">${f(r[k], /^ppt/.test(k) ? 1 : 0)}</td>`).join('') + '</tr>').join('');
+    document.querySelectorAll('.bar2 button').forEach(b => b.classList.toggle('on', b.dataset.s === key));
+    $('note').textContent = 'Модулей: ' + rows.length + '. Место — по столбцу «' + COLS.find(c => c[0] === key)[1] + '», ' + (down ? 'от большего к меньшему' : 'от меньшего к большему') + '.';
+    try { localStorage.setItem('ouro.v3.modsort', JSON.stringify({ key, down })); } catch (_) { /* не запомнится */ }
+  }
+  $('t').addEventListener('click', e => { const th = e.target.closest('th'); if (!th || th.dataset.k === 'rank') return;
+    if (th.dataset.k === key) down = !down; else { key = th.dataset.k; down = key !== 'name' && key !== 'grp'; } render(); });
+  document.querySelector('.bar2').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; key = b.dataset.s; down = key !== 'name'; render(); });
+  render();
+})();
+</script>
+</body>
+</html>
