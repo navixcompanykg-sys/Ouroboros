@@ -13,7 +13,7 @@ const PlanetUI = (() => {
   let rTarget = 'need', rScan = null;   // раздел «Рейсы»: цель и последний скан (кэш на 10 с)
 
   // Раздел открыт поверх карты (sectOpen) и окно гекса (hexOpen) — состояние экрана планеты.
-  let sectOpen = false, hexOpen = null;
+  let sectOpen = false, hexOpen = null, sectShown = null;   // sectShown — какой раздел сейчас нарисован
   // Подвкладка склада (решение пользователя 2026-12-10): что лежит, что добывается, что делают.
   let whTab = 'have';
   const VIEWS = [['ship', 'Корабль'], ['wh', 'Склад'], ['build', 'Строительство'],
@@ -134,7 +134,10 @@ const PlanetUI = (() => {
     // Раздел — поверх карты, открывается кнопкой снизу.
     $('sect-wrap').hidden = !sectOpen;
     const typing = document.activeElement && /^(INPUT|SELECT)$/.test(document.activeElement.tagName) && $('sect-body').contains(document.activeElement);
-    if (sectOpen && !typing) {             // игрок печатает число — раздел не перерисовываем, иначе поле теряет фокус
+    // сменили раздел — перерисовать, даже если курсор остался в поле прежнего (прежде «Задания» показывали биржу, где стоял курсор, 2027-01-02)
+    if (sectOpen && (!typing || sectShown !== view)) {   // игрок печатает число — раздел не перерисовываем, иначе поле теряет фокус
+      sectShown = view;
+      tradeSnap = null; $('sect-note').hidden = true;   // снимок цен и кнопку «Запомнить цены» задаёт биржа (tradeView) при отрисовке
       put('sect-body', (view === 'ship' ? shipView(ship, st, here, sel) + (col ? '<div class="sect"><div class="rg-h">Автоуправление колонии</div>' + whAuto(col) + '</div>' : '')
         : view === 'wh' ? whView(ship, st, here)
         : view === 'build' ? buildView(ship, here, sel)
@@ -775,8 +778,9 @@ const PlanetUI = (() => {
   function tradeView(F, ship, st, here) {
     if (F.col.pirate) return '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span></h4>' + (tradeMsg ? '<div class="note">' + tradeMsg + '</div>' : '') + ExchangeUI.html(tbl, ship, F.col.star, F.col.planet);   // своих цен у станции нет — общая биржа
     const free = Ship.cargoFree(tbl, ship, st), Q = (Colony.tradeQuoteFor ? Colony.tradeQuoteFor(F.col, ctxRef.surf, Colony.me()) : Colony.tradeQuote(F.col, ctxRef.surf)) || [], wallet = World.crypto || 0;   // цены — по отношению фракции (Dip)
+    $('sect-note').hidden = false;
     tradeSnap = { star: F.col.star, planet: F.col.planet, name: F.who, rows: Q.map(q => { const ck = q.colKey || q.key; return { key: q.key, have: /^[a-z]+[123]$/.test(ck) && !RESOURCES.some(r => r.key === ck) ? ((F.col.comp || {})[ck] || 0) : ((F.col.stock || {})[ck] || 0), buyQty: q.buyQty, bid: q.bid, sellQty: q.sellQty, ask: q.ask }; }) };
-    let h = '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span> <button data-act="pricenote" title="Записать цены этой биржи в журнал заданий — хранится сутки">Запомнить цены</button></h4>' +
+    let h = '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span></h4>' +
       '<div class="sub">деньги ' + (F.col.station ? 'станции' : 'колонии') + ' ' + n0(F.col.crypto || 0) + ' · ваши ' + n0(wallet) + '</div>' +
       (tradeMsg ? '<div class="note">' + tradeMsg + '</div>' : '') +
       '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи. Число справа — сколько у вас в трюме; склад колонии — «у колонии» в строке.' +
@@ -1523,7 +1527,6 @@ const PlanetUI = (() => {
       if (err) alert(err); else modal = null;
     }
     if (a === 'closemodal') modal = null;
-    if (a === 'pricenote') { const r = tradeSnap ? World.notePrices(tradeSnap) : { err: 'нечего записать' }; tradeMsg = r.ok ? 'Цены записаны в журнал заданий (' + (tradeSnap.name || '') + ', система ' + ((World.galaxy().stars[tradeSnap.star] || {}).name || '') + ') — хранятся сутки' : r.err; World.save(); }
     if (a === 'repairorder') {
       const R = repairQ(), r = R ? Colony.repairOrder(R.ship, R.at, World.purse(), ctxRef.surf) : { err: 'корабль не здесь' };
       if (typeof GainPop !== 'undefined') GainPop.show(r.ok ? 'Заказ к ремонту: ' + r.placed.map(x => Colony.compName(x.key.slice(0, -1), +x.key.slice(-1)) + ' ' + x.qty).join(', ') + (r.err ? ' · не всё: ' + r.err : '') : 'Заказ не вышел: ' + r.err, [], !r.ok);
@@ -1669,6 +1672,7 @@ const PlanetUI = (() => {
   document.addEventListener('click', e => {
     if (e.target.id === 'hex-x' || e.target.id === 'hex-wrap') { hexOpen = null; render(); }
     if (e.target.id === 'sect-x' || e.target.id === 'sect-wrap') { sectOpen = false; render(); }
+    if (e.target.id === 'sect-note') { const r = tradeSnap ? World.notePrices(tradeSnap) : { err: 'нечего записать' }; tradeMsg = r.ok ? 'Цены записаны в журнал заданий (' + (tradeSnap.name || '') + ', система ' + ((World.galaxy().stars[tradeSnap.star] || {}).name || '') + ') — хранятся сутки' : r.err; World.save(); render(); }
   });
   return { init, render, openHex, tick, marks, colony: () => col, shown: () => col || (foreign() || {}).col || null, table: () => tbl, lowOrbit: () => lowOrbit };
 })();

@@ -393,6 +393,8 @@ body.planet #sect { width: min(560px, 94vw); }
 body.planet #hexpop .rail-x, body.planet #sect .rail-x {
   display: block; position: absolute; right: 8px; top: 8px; width: 28px; min-height: 28px; padding: 0;
 }
+body.planet #sect .rail-note { right: 42px; }   /* «Запомнить цены» — слева от крестика (биржа) */
+body.planet #sect .rail-note[hidden] { display: none; }
 
 /* быстрая добыча: счётчик над планетой и всплывающие цифры съёма (js/planet-ui.js quickBar, gainPop) */
 body.planet #quick { position: absolute; z-index: 4; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
