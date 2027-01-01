@@ -879,7 +879,7 @@
   function renderTasks() {
     const cur = World.currentStar(), nf = v => Math.round(v).toLocaleString('ru');
     const name = k => { const r = RAW_ALL.find(x => x.key === k); return r ? r.name : FUEL[k] ? FUEL[k].name : Colony.compName(k.slice(0, -1), +k.slice(-1)); };
-    const dist = id => distKpc(gal.stars[id], cur), L = tasksNow().map(T => { const at = T.haul ? T.at[0] : T.ex ? T.at.slice().sort((a, b) => dist(a.star) - dist(b.star))[0] : T; return Object.assign({ go: at, d: dist(at.star) }, T); }).sort((a, b) => a.d - b.d);
+    const dist = id => distKpc(gal.stars[id], cur), L = tasksNow().map(T => { const at = T.leg2 ? T.at[0] || T : T.ex ? T.at.slice().sort((a, b) => dist(a.star) - dist(b.star))[0] : T; return Object.assign({ go: at, d: dist(at.star) }, T); }).filter(T => !T.leg2 || (T.at || []).length).sort((a, b) => a.d - b.d);   // доставка (второй этап, забор с вахты) — место груза (станция у получателя или вахта)
     $('c-swatch').style.background = 'radial-gradient(circle, transparent 45%, #ffc846 50%, #ffc846 62%, transparent 66%)';
     $('c-name').textContent = 'Задания'; $('c-type').textContent = 'Платит банк игры, везти можно частями';
     $('c-facts').innerHTML = `<div><span>Открыто</span>${L.length}</div>`;

@@ -493,7 +493,7 @@
   // взлёт»): смета — Colony.repairQuote (компоненты модулей повреждённых палуб в доле урона), в подсказке кнопки — цена или почему нельзя.
   // Ремонт выбранной палубы (слово пользователя 2026-12-26: «нет кнопки ремонта палубы при её выделении»): та же смета, только эта палуба.
   // откуда компоненты ремонта: из трюма, со склада колонии (Colony.repairQuote fromHold/fromCol)
-  const repWhere = q => [Object.keys(q.fromHold || {}).length ? 'из трюма: ' + compList(q.fromHold) : '', Object.keys(q.fromCol || {}).length ? 'со склада колонии: ' + compList(q.fromCol) : ''].filter(Boolean).join(' · ') || compList(q.cost);
+  const repWhere = q => [Object.keys(q.fromHold || {}).length ? 'из трюма: ' + compList(q.fromHold) : '', Object.keys(q.fromHeld || {}).length ? 'со своего склада у колонии: ' + compList(q.fromHeld) : '', Object.keys(q.fromCol || {}).length ? 'со склада колонии: ' + compList(q.fromCol) : ''].filter(Boolean).join(' · ') || compList(q.cost);
   // окно списания ремонта, как при добыче (GainPop): из трюма, со склада колонии, крипта
   function repairPop(r, W) {
     if (typeof GainPop === 'undefined') return;
@@ -508,7 +508,8 @@
     const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null, key);
     const tip = q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err;
     return '<div class="row"><button data-act="repairdeck" data-deck="' + key + '" ' + (q.ok ? 'class="primary"' : 'disabled') + ' title="' + esc(tip) + '">Отремонтировать палубу</button>' +
-      '<span class="note">' + esc(q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : '') : q.err) + '</span></div>';
+      (q.canOrder ? '<button data-act="repairorder" data-deck="' + key + '" title="Недостающее — заказом производству этой колонии из вашего сырья (трюм и ваш склад у колонии); готовое ляжет на ваш склад, ремонт возьмёт его оттуда">Заказать недостающее</button>' : '') +
+      '<span class="note">' + esc(q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : '') : q.err + (q.canOrder ? ' — можно заказать производству колонии из сырья трюма' : '')) + '</span></div>';
   }
   // ПОГИБШИЙ КОРАБЛЬ (слова пользователя 2026-12-26: «с сообщением, конечно, о смерти»; «если у игрока несколько кораблей, с погибшего можно
   // было бы выбрать новый корабль из списка доступных»): вместо действий — причина гибели и живые корабли флота, переход к любому из них.
@@ -523,7 +524,8 @@
   function repairBtn() {
     const q = Colony.repairQuote(ship, ship.landed ? refitCol() : null);
     const tip = !(q.dmg > 0) ? 'Повреждений нет' : (q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты' : ' · своя верфь — работа даром') : 'Нельзя: ' + q.err);
-    return '<button data-act="repair" ' + (q.ok ? 'class="primary"' : 'disabled') + ' title="' + esc(tip) + '">Ремонт' + (q.dmg > 0 ? ' · ' + Math.round(100 * (1 - q.dmg / q.total)) + ' %' : '') + '</button>';
+    return '<button data-act="repair" ' + (q.ok ? 'class="primary"' : 'disabled') + ' title="' + esc(tip) + '">Ремонт' + (q.dmg > 0 ? ' · ' + Math.round(100 * (1 - q.dmg / q.total)) + ' %' : '') + '</button>' +
+      (q.canOrder ? '<button data-act="repairorder" title="Недостающие компоненты — заказом производству этой колонии из вашего сырья (трюм и ваш склад у колонии); сделанное ляжет на ваш склад, ремонт возьмёт его оттуда">Заказать недостающее к ремонту</button>' : '');
   }
   // ---------- ВЕРХНЯЯ ЛЕНТА ДЕЙСТВИЙ (решение пользователя 2026-12-09: кнопки наверх) ----------
   function renderActs() {
@@ -630,6 +632,11 @@
       const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W, b.dataset.deck); repairPop(r, W);
       note(r.ok ? 'Палуба отремонтирована' + (r.price ? ' · заплачено ' + n0(r.price) + ' крипты' : '') + ' · ушло: ' + compList(r.cost) : 'Ремонт не вышел: ' + r.err);
       saveShip(); return render();
+    }
+    if (act === 'repairorder') {
+      const r = Colony.repairOrder(ship, refitCol(), World.purse(), surfOf(), b.dataset.deck || undefined);
+      if (typeof GainPop !== 'undefined') GainPop.show(r.ok ? 'Заказ к ремонту: ' + r.placed.map(x => Colony.compName(x.key.slice(0, -1), +x.key.slice(-1)) + ' ' + x.qty).join(', ') + (r.err ? ' · не всё: ' + r.err : '') : 'Заказ не вышел: ' + r.err, [], !r.ok);
+      render(); return;
     }
     if (act === 'repair') {
       const W = World.purse(), r = Colony.repairDo(ship, refitCol(), W); repairPop(r, W);

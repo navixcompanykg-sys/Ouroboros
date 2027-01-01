@@ -361,8 +361,8 @@ const PlanetUI = (() => {
         (d.profit >= 0 ? '+' : '−') + m(Math.abs(d.profit)) + '</b>') +
       row('Прирост населения', (d.grow >= 0 ? '+' : '−') + Math.abs(d.grow).toFixed(2).replace('.', ',') + ' / такт') +
       // места — сразу по экологии (слово пользователя 2026-12-30: «тут число мест сразу по экологии пиши»); вместимость куполов — в подсказке
-      row('Купола', d.domes + ' · мест <span title="вместимость куполов ' + d.cap + ', по экологии планеты удержится ' + d.capEco + '">' + d.capEco + '</span>') +
-      row('Заселено', d.pop + ' из ' + d.capEco) +
+      row('Купола', d.domes + ' · мест ' + d.cap) +   // настоящие места; прежняя «вместимость по экологии» (места × условия) нигде не действовала и путала (2027-01-02)
+      row('Заселено', d.pop + ' из ' + d.cap) +
       (F && !d.age ? '' : row('Срок жизни', hrs(d.age))) +   // у колоний NPC col.born не задан — срок неизвестен
       '</div>' + popWhy(col0) + (F ? colTasks() : '');
   }
@@ -770,12 +770,13 @@ const PlanetUI = (() => {
   // БИРЖА ЧУЖОЙ КОЛОНИИ (слово пользователя 2026-12-18: «биржа игроку тоже не доступна колонии»): цены колонии NPC или станции
   // торговца — Colony.tradeQuote, сделка — Colony.trade (те же, что на экране корабля); цены видны всегда, сделка — когда
   // активный корабль сел на эту планету.
-  let tradeMsg = '', tradeQ = {};   // введённое игроком количество — раздел перерисовывается каждую секунду
+  let tradeMsg = '', tradeQ = {}, tradeSnap = null;   // tradeSnap — цены биржи на экране (кнопка «Запомнить цены» → World.notePrices)   // введённое игроком количество — раздел перерисовывается каждую секунду
   document.addEventListener('input', e => { const q = e.target.dataset && e.target.dataset.q; if (q && q.startsWith('trade:')) tradeQ[q.slice(6)] = e.target.value; });
   function tradeView(F, ship, st, here) {
     if (F.col.pirate) return '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span></h4>' + (tradeMsg ? '<div class="note">' + tradeMsg + '</div>' : '') + ExchangeUI.html(tbl, ship, F.col.star, F.col.planet);   // своих цен у станции нет — общая биржа
     const free = Ship.cargoFree(tbl, ship, st), Q = (Colony.tradeQuoteFor ? Colony.tradeQuoteFor(F.col, ctxRef.surf, Colony.me()) : Colony.tradeQuote(F.col, ctxRef.surf)) || [], wallet = World.crypto || 0;   // цены — по отношению фракции (Dip)
-    let h = '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span></h4>' +
+    tradeSnap = { star: F.col.star, planet: F.col.planet, name: F.who, rows: Q.map(q => { const ck = q.colKey || q.key; return { key: q.key, have: /^[a-z]+[123]$/.test(ck) && !RESOURCES.some(r => r.key === ck) ? ((F.col.comp || {})[ck] || 0) : ((F.col.stock || {})[ck] || 0), buyQty: q.buyQty, bid: q.bid, sellQty: q.sellQty, ask: q.ask }; }) };
+    let h = '<h4>Биржа — <span style="color:' + F.color + '">' + F.who + '</span> <button data-act="pricenote" title="Записать цены этой биржи в журнал заданий — хранится сутки">Запомнить цены</button></h4>' +
       '<div class="sub">деньги ' + (F.col.station ? 'станции' : 'колонии') + ' ' + n0(F.col.crypto || 0) + ' · ваши ' + n0(wallet) + '</div>' +
       (tradeMsg ? '<div class="note">' + tradeMsg + '</div>' : '') +
       '<div class="note">Цены — свои у колонии: продаёте по её цене покупки, покупаете по её цене продажи. Число справа — сколько у вас в трюме; склад колонии — «у колонии» в строке.' +
@@ -1168,7 +1169,7 @@ const PlanetUI = (() => {
   // корабль, севший здесь; верфь — своя колония или колония NPC с космодромом. Смета и списание — Colony.repairQuote/repairDo.
   const compBag = bag => Object.keys(bag).map(k => esc(Colony.compName(k.slice(0, -1), +k.slice(-1)) || k) + ' ' + n0(bag[k])).join(', ') || '—';
   // откуда компоненты ремонта: из трюма, со склада колонии (Colony.repairQuote fromHold/fromCol)
-  const repWhere = q => [Object.keys(q.fromHold || {}).length ? 'из трюма: ' + compBag(q.fromHold) : '', Object.keys(q.fromCol || {}).length ? 'со склада колонии: ' + compBag(q.fromCol) : ''].filter(Boolean).join(' · ') || compBag(q.cost);
+  const repWhere = q => [Object.keys(q.fromHold || {}).length ? 'из трюма: ' + compBag(q.fromHold) : '', Object.keys(q.fromHeld || {}).length ? 'со своего склада у колонии: ' + compBag(q.fromHeld) : '', Object.keys(q.fromCol || {}).length ? 'со склада колонии: ' + compBag(q.fromCol) : ''].filter(Boolean).join(' · ') || compBag(q.cost);
   function repairQ() {
     const ship = World.active(); if (!ship || !(ship.landed && ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index)) return null;
     const F = !col ? foreign() : null;
@@ -1196,7 +1197,7 @@ const PlanetUI = (() => {
     if (!(q.dmg > 0)) return kv('Ремонт ' + esc(R.ship.name || R.ship.design), 'повреждений нет');
     return '<div class="sub">Ремонт ' + esc(R.ship.name || R.ship.design) + ': прочность ' + n0(q.total - q.dmg) + ' из ' + n0(q.total) +
       ' · ' + (q.ok ? repWhere(q) + (q.price ? ' · плата ' + n0(q.price) + ' крипты (свои — 10 % стоимости за работу, колонии — стоимость + 20 %)' : '') : esc(q.err)) + '</div>' +
-      '<div class="acts"><button data-act="repair" class="primary" ' + (q.ok ? '' : 'disabled') + '>Отремонтировать</button></div>';
+      '<div class="acts"><button data-act="repair" class="primary" ' + (q.ok ? '' : 'disabled') + '>Отремонтировать</button>' + (q.canOrder ? '<button data-act="repairorder">Заказать недостающее к ремонту</button>' : '') + '</div>';
   }
   // ---------- раздел «Верфь» ----------
   // ВЕРФЬ ЧУЖОЙ КОЛОНИИ И СТАНЦИИ (жалоба пользователя 2026-12-30: «открываю верфь чужой колонии, а там пишется „колонии нет“ — не смогу заказать корабль,
@@ -1522,6 +1523,12 @@ const PlanetUI = (() => {
       if (err) alert(err); else modal = null;
     }
     if (a === 'closemodal') modal = null;
+    if (a === 'pricenote') { const r = tradeSnap ? World.notePrices(tradeSnap) : { err: 'нечего записать' }; tradeMsg = r.ok ? 'Цены записаны в журнал заданий (' + (tradeSnap.name || '') + ', система ' + ((World.galaxy().stars[tradeSnap.star] || {}).name || '') + ') — хранятся сутки' : r.err; World.save(); }
+    if (a === 'repairorder') {
+      const R = repairQ(), r = R ? Colony.repairOrder(R.ship, R.at, World.purse(), ctxRef.surf) : { err: 'корабль не здесь' };
+      if (typeof GainPop !== 'undefined') GainPop.show(r.ok ? 'Заказ к ремонту: ' + r.placed.map(x => Colony.compName(x.key.slice(0, -1), +x.key.slice(-1)) + ' ' + x.qty).join(', ') + (r.err ? ' · не всё: ' + r.err : '') : 'Заказ не вышел: ' + r.err, [], !r.ok);
+      World.save();
+    }
     if (a === 'repair') {
       const R = repairQ(), W = World.purse(), r = R ? Colony.repairDo(R.ship, R.at, W) : { err: 'корабль не здесь' };
       repairPop(r, R && R.ship, W);

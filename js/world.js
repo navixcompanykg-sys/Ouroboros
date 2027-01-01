@@ -447,6 +447,17 @@ const World = WORLD_SHARED || (() => {
     for (const k in got || {}) t.got[k] = (t.got[k] || 0) + got[k]; if (paid) t.paid = true; if (relic) t.relic = true; }
   // ЗАДАНИЯ НА РЕЙД (Npc.raidOffers): взятые игроком — state.raids [{ id: станция, gen, from: { key, star, planet, name }, reward, level, at }] (свои у игрока)
   const raids = () => (state.raids = state.raids || []);
+  // ЗАПИСАННЫЕ ЦЕНЫ (слово пользователя 2027-01-02: кнопка на бирже — «чтоб игрок мог сохранить себе в журнал снимок, хранится сутки»): state.priceNotes
+  // [{ id, t, star, planet, name, rows: [{ key, have, buyQty, bid, sellQty, ask }] }], свои у игрока (PLAYER_KEYS); старше NOTE_MS — убираются
+  const NOTE_MS = 86400000;
+  const priceNotes = () => { const L = state.priceNotes = state.priceNotes || [], now = Date.now(); for (let i = L.length - 1; i >= 0; i--) if (now - L[i].t > NOTE_MS) L.splice(i, 1); return L; };
+  function notePrices(rec) {
+    if (!rec || !Array.isArray(rec.rows)) return { err: 'нечего записать' };
+    const L = priceNotes(), id = (L.reduce((a, x) => Math.max(a, x.id || 0), 0) || 0) + 1;
+    L.unshift({ id, t: Date.now(), star: rec.star, planet: rec.planet, name: String(rec.name || '').slice(0, 80), rows: rec.rows.slice(0, 60).map(r => ({ key: String(r.key), have: +r.have || 0, buyQty: +r.buyQty || 0, bid: +r.bid || 0, sellQty: +r.sellQty || 0, ask: +r.ask || 0 })) });
+    save(); return { ok: true, id };
+  }
+  function dropNote(id) { const L = priceNotes(), i = L.findIndex(x => x.id === id); if (i >= 0) { L.splice(i, 1); save(); } return { ok: i >= 0 }; }
   const kileoShip = (id, make) => { const K = state.kileo = state.kileo || {}; return K[id] || (K[id] = make()); };
   const kileoAll = () => Object.values(state.kileo || {});
   // ОГРАБЛЕННАЯ СТАНЦИЯ (слово пользователя 2027-01-01: «когда станция ограблена и всё с неё снято, она исчезает, как и вся локация, и спавнится в новом
@@ -535,6 +546,7 @@ const World = WORLD_SHARED || (() => {
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
+    priceNotes, notePrices, dropNote,
     hitAt, setHitAt, hitLeft, pickStart, askStart, cancelStart, faction, dip, freeList, pirateList, freeStat, poiKnown, poiLearn, poiSeen, ruinTaken, ruinMark, kileoShip, kileoAll, ruinCheck, raids, poiGoneList, poiRelocate, poiData, poiMarks, poiMarkSet, poiUnmark, countDown, countYard, law,
     ship: () => state.ship || null,
     currentStarId,
@@ -550,7 +562,7 @@ const World = WORLD_SHARED || (() => {
 // КОМАНДЫ ЯДРА (План «Ядро игры», шаг 1): место корабля, перелёт, топливо, флот, груз в космосе, вражда — Core.do('World.…')
 // Мир хозяина (попап) уже обёрнут его ядром — второй раз не оборачиваем
 if (!WORLD_SHARED) Core.wrap(World, 'World', ['setShip', 'setCurrent', 'setTravel', 'setArrival', 'takeArrival', 'setFuel', 'setActive', 'addShip', 'setHitAt',
-  'setDesign', 'restart', 'lootAdd', 'lootTake', 'amTake', 'setHostile', 'towSync', 'setCrypto', 'poiLearn', 'poiData', 'poiUnmark']);
+  'setDesign', 'restart', 'lootAdd', 'lootTake', 'amTake', 'setHostile', 'towSync', 'setCrypto', 'poiLearn', 'poiData', 'poiUnmark', 'notePrices', 'dropNote']);
 // Сетевая игра (js/online.js): смена места корабля уходит серверу приказом — обёртки ставятся до того, как экраны начнут звать World
 if (!WORLD_SHARED && typeof OURO_WORLD_HOOK === 'function') OURO_WORLD_HOOK(World);
 if (!WORLD_SHARED && typeof window !== 'undefined') window.OURO_WORLD = World;   // попап меню корабля берёт этот мир (см. WORLD_SHARED)

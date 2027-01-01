@@ -71,10 +71,21 @@ const LawUI = (() => {
     // ЖУРНАЛ ЗАДАНИЙ (слова пользователя 2027-01-01: «игроку нужен журнал заданий текущих»; «которые он взял»): розыск и охрана, рейды на мёртвые станции,
     // груз банка на борту кораблей флота, нанятые корабли — только взятое игроком
     const M = missions(), me = World.me(), mine = M.filter(m => m.by === me).length, H = Law.hired(me).length, RA = (World.raids ? World.raids() : []).length,
-      BX = (World.fleet ? World.fleet() : []).filter(s => !s.dead && s.bankBox).length, n = mine + RA + BX; let b = document.getElementById('law-btn');
+      BX = (World.fleet ? World.fleet() : []).filter(s => !s.dead && s.bankBox).length, PN = World.priceNotes ? World.priceNotes().length : 0, n = mine + RA + BX + PN; let b = document.getElementById('law-btn');
     if (!n && !H || !LawUI.button) { if (b) b.remove(); return; }
     if (!b) { b = document.createElement('button'); b.id = 'law-btn'; b.onclick = () => open && open.id === 'law-list' ? close() : list(); document.body.appendChild(b); }
     const t = 'Журнал заданий: ' + n + (H ? ' · нанято ' + H : ''); if (b.textContent !== t) b.textContent = t; b.classList.toggle('on', mine > 0);
+  }
+  // ЗАПИСАННЫЕ ЦЕНЫ (World.priceNotes, кнопка «Запомнить цены» на бирже): место, сколько прошло, что берут и дают, «Убрать»; хранятся сутки
+  function priceNotesHtml(rn, body, now) {
+    const L = World.priceNotes ? World.priceNotes() : []; if (!L.length) return '';
+    const ago = t => { const m = Math.max(0, Math.round((now - t) / 60000)); return m < 60 ? m + ' мин назад' : Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин назад'; };
+    return '<div class="law-h" style="margin-top:8px"><span>Записанные цены</span></div><div class="law-n">Снимки бирж — хранятся сутки.</div>' + L.map(N => {
+      const buy = N.rows.filter(r => r.buyQty >= 1 && r.bid > 0).map(r => esc(rn(r.key)) + ' ' + n0(r.buyQty) + ' по ' + n0(Math.round(r.bid))).join(', ');
+      const sell = N.rows.filter(r => r.sellQty >= 1 && r.ask > 0).map(r => esc(rn(r.key)) + ' ' + n0(r.sellQty) + ' по ' + n0(Math.round(r.ask))).join(', ');
+      const place = 'система ' + star(N.star) + ' · ' + (N.planet >= 1000 ? 'станция ' : 'планета ') + body(N.star, N.planet);   // где снят: система, планета или станция
+      return '<div class="law-row"><div><b>' + esc(N.name || '') + '</b><span>' + esc(place) + ' · ' + ago(N.t) + '</span>' +
+        '<span>берёт: ' + (buy || '—') + '</span><span>даёт: ' + (sell || '—') + '</span></div><button data-t="ndrop" data-id="' + N.id + '">Убрать</button></div>'; }).join('');
   }
   function list() {
     close(); let res = ''; const d = open = add('law-list', ''), draw = () => { const me = World.me(), s = World.active(), G = World.galaxy().stars, far = m => s ? Math.hypot(G[m.star].x - G[s.star].x, G[m.star].y - G[s.star].y) : 0;
@@ -87,6 +98,7 @@ const LawUI = (() => {
         (!M.length && !RA.length && !BX.length ? '<div class="law-n">Взятых заданий нет. Задания выдают колонии, торговые и пиратские станции — раздел «Задания» на экране планеты или станции.</div>' : '') +
         (RA.length ? '<div class="law-h" style="margin-top:8px"><span>Рейды на мёртвые станции</span></div>' + RA.map(r => `<div class="law-row"><div><b>${esc(r.name)} · уровень ${r.level}</b><span>Трофей со склада станции сдать: ${esc(r.from.name || '')} (${esc(star(r.from.star))}) · награда банка ${n0(r.reward)} · ${relic(r) ? 'трофей на борту' : 'трофея ещё нет'}</span></div><button data-t="rdrop" data-id="${r.id}" data-k="${esc(r.from.key)}">Отказаться</button></div>`).join('') : '') +
         (BX.length ? '<div class="law-h" style="margin-top:8px"><span>Груз банка на борту</span></div>' + BX.map(x => `<div class="law-row"><div><b>${esc(rn(x.bankBox.k))}: ${n0(x.bankBox.n)}</b><span>${esc(x.design)} #${x.id} · везти в ${esc(body(x.bankBox.star, x.bankBox.planet))} · оплата ${n0(x.bankBox.n * x.bankBox.pay)}${x.bankBox.dep ? ', залог ' + n0(x.bankBox.n * x.bankBox.dep) : ''}</span></div></div>`).join('') : '') +
+        priceNotesHtml(rn, body, now) +
         (M.length ? '<div class="law-h" style="margin-top:8px"><span>Розыск и охрана</span></div><div class="law-n">Платит банк. На задание — 30 минут.</div>' : '') + M.map(m => {
         const kill = m.kind === 'kill', w = kill && Law.marked().has(m.target.sid) ? Law.find(m.target.owner, m.target.sid) : null, at = w ? star(w.ship.star) : star(m.star), pay = kill ? m.price : s ? Law.shipPrice(s.design) * 0.005 : 0;
         return `<div class="law-row"><div><b>${kill ? 'Уничтожить: ' + esc(m.target.name) : 'Охрана системы ' + esc(star(m.star))}</b><span>${kill ? esc(m.target.design) + ' · ' + (w ? 'сейчас ' : 'разбой у ') + esc(at) : 'Без сбитых кораблей, повторный грабёж — не больше одного'} · ${far(m).toFixed(2).replace('.', ',')} кпк</span><span>Награда ${n0(pay)}${m.by === me ? ' · осталось ' + mmss(m.until - now) : m.by ? ' · взято другим' : ''}</span></div>` +
@@ -95,7 +107,7 @@ const LawUI = (() => {
           return `<div class="law-row"><div><b>${esc(Npc.Free.name(b))}</b><span>${esc(star(h.star))} · ${esc((h.task || {}).status || 'ждёт')} · найм ещё ${Math.ceil((b.hire.until - now) / 3600000)} ч</span></div>` + (h.task && h.task.kind === 'convoy' && s && h.task.escort === s.id ? '' : `<button data-t="conv" data-id="${b.id}">Сопровождать меня</button>`) + `<button data-t="post" data-id="${b.id}">Охранять здесь</button></div>`; }).join('') : '') +
         `<div class="law-out">${esc(res)}</div>`; };
     draw(); d.addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; const a = b.dataset.t, id = +b.dataset.id, s = World.active(); if (a === 'x') return close();
-      const r = a === 'rdrop' ? Npc.raidDrop(id, b.dataset.k) : a === 'take' ? Law.take(id, s.id) : a === 'drop' ? Law.drop(id) : a === 'conv' ? Law.setTask(id, { kind: 'convoy', escort: s.id }) : Law.setTask(id, { kind: 'guard' }); res = r ? r.err || r.ok || '' : ''; draw(); btn(); });
+      const r = a === 'ndrop' ? World.dropNote(id) : a === 'rdrop' ? Npc.raidDrop(id, b.dataset.k) : a === 'take' ? Law.take(id, s.id) : a === 'drop' ? Law.drop(id) : a === 'conv' ? Law.setTask(id, { kind: 'convoy', escort: s.id }) : Law.setTask(id, { kind: 'guard' }); res = r ? r.err || r.ok || '' : ''; draw(); btn(); });
   }
   if (typeof document !== 'undefined' && !/[?&]embed=1/.test(location.search)) { const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); setInterval(() => { try { poll(); } catch (e) { console.error('закон', e); } }, 1000);
     addEventListener('keydown', e => { if (e.key === 'Escape') close(); }); }

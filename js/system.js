@@ -665,8 +665,8 @@
   // боевого режима»). Рисуются они при любом масштабе (наименьший размер на экране: корабль 24 px, аппарат 5, снаряд 9, импульс луча 14); в настоящем размере
   // корабль (≈ 15 ед.) виден, пока до края экрана не больше ≈ 4 а. е., истребитель (≈ 1,2 ед.) — ≈ 1,7 а. е.; снаряды одной очереди кинетики (шаг ≈ 82 ед.)
   // различимы до ≈ 58 а. е. Поэтому: вход в боевой режим — камера плавно к обзору «дальность своего самого дальнобойного орудия × COMBAT_VIEW.k» до края экрана;
-  // в бою (ручной режим или стычка) масштаб — между COMBAT_VIEW.min а. е. и дальностью своего радара (12 / 16 / 20 а. е.). Числа — ДОПУЩЕНИЯ.
-  const COMBAT_VIEW = { k: 1.15, min: 1 };
+  // дальше масштаб в бою — свободный (combatZoomStep). Числа — ДОПУЩЕНИЯ.
+  const COMBAT_VIEW = { k: 1.15 };
   let combatZ = null;
   const combatOn = () => ship.state === 'manual' || !!(fight && fight.me);
   const viewR = () => Math.min(cam.W, cam.H) / 2;   // пикселей от корабля до края экрана
@@ -675,11 +675,15 @@
     const d = shipDesign(World.active()), far = Math.max(0, ...(d ? gunMounts(d).map(g => g.range) : [])) || combatRadar() / 2;
     combatZ = viewR() / Math.min(combatRadar(), far * COMBAT_VIEW.k);
   }
+  // МАСШТАБ В БОЮ — СВОБОДНЫЙ (слово пользователя 2027-01-02: «боевую карту позволь менять масштаб, убери привязку, на практике оказалось неудобным»):
+  // прежде масштаб держался между COMBAT_VIEW.min а. е. и дальностью радара. Вход в бой по-прежнему плавно подводит камеру (combatView), но игрок
+  // крутит колесо — наезд снимается сразу; пределы — общие, как вне боя (minZoom «всё в экран», vp.step).
+  let combatSet = null;
   function combatZoomStep(dt) {
-    if (!combatOn()) { combatZ = null; return; }
-    if (combatZ) { cam.zoom *= Math.pow(combatZ / cam.zoom, Math.min(1, dt * 3)); if (Math.abs(cam.zoom / combatZ - 1) < 0.01) combatZ = null; }
-    const zMin = viewR() / combatRadar(), zMax = viewR() / (COMBAT_VIEW.min * AU);
-    cam.zoom = Math.max(zMin, Math.min(zMax, cam.zoom));
+    if (!combatOn() || !combatZ) { combatZ = null; combatSet = null; return; }
+    if (combatSet != null && Math.abs(cam.zoom / combatSet - 1) > 1e-6) { combatZ = null; combatSet = null; return; }   // игрок сменил масштаб сам
+    cam.zoom *= Math.pow(combatZ / cam.zoom, Math.min(1, dt * 3)); combatSet = cam.zoom;
+    if (Math.abs(cam.zoom / combatZ - 1) < 0.01) { combatZ = null; combatSet = null; }
   }
   function manualToggle() {
     const s = ship, st = s.state;
@@ -808,9 +812,11 @@
     if (T.key && ['sh', 'rm', 'pl'].includes(T.key.slice(0, 2)) && typeof BattleSim !== 'undefined') return fightFire(T, guns, opts);   // pl — корабль другого игрока (бой у сервера)   // корабль NPC — настоящий бой (стычка)
     if (T.rk && !shipGuns().some(g => g.key === 'gun_kinetic')) { if (!opts.quiet) say('Астероид разбивает только кинетическое орудие — его на корабле нет'); return 0; }
     const p0 = T.at(); if (!p0) return;
+    if (T.rk && rockKill.some(k => k.rk.key === T.rk.key)) return 0;   // в камень уже летит очередь — он рассыпется, второе орудие не тратим
     const aim = { x: p0.x, y: p0.y, at: T.at, h: targetH(T) }, Tk = shipTank(W), C = W.cargo = W.cargo || {};
     let n = 0, ammo = 0, energy = 0, cellsUsed = 0; const why = new Set();
     guns.forEach(g => {
+      if (opts.max && n >= opts.max) return;                      // распределение огня: не больше max орудий на эту цель
       const id = g.id; if (simT < (gunReady[id] || 0)) { why.add('перезарядка ' + gunReload(g.key) + ' с'); return; }
       if (!inSector(g, p0.x, p0.y)) { why.add('цель вне сектора обстрела'); return; }
       if (Math.hypot(p0.x - ship.x, p0.y - ship.y) > g.range) { why.add('цель дальше дальности'); return; }
@@ -4233,24 +4239,38 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const v = Math.hypot(ship.vx, ship.vy); if (v < 0.5) return;
     const d = shipDesign(a), sh = Scene3D.shipHeight(d) + (view3.lift || 0) + (ship.dodge || 0), sr = S3.shipLen(d) / 2;
     shieldTick(a, dt);
-    const reach = Math.min(v * DODGE.LOOK, Scene3D.NEAR.step * Scene3D.NEAR.cells), n = Math.min(40, Math.ceil(reach / 6)), ux = ship.vx / v, uy = ship.vy / v;
-    let best = null;
+    const reach = Math.min(v * DODGE.LOOK, Scene3D.NEAR.step * Scene3D.NEAR.cells), ux = ship.vx / v, uy = ship.vy / v;
+    // УГРОЗЫ — СПИСКОМ ПО ВРЕМЕНИ СТОЛКНОВЕНИЯ (жалоба пользователя 2027-01-02: «открыл огонь, уничтожился один астероид, а столкновение произошло с
+    // другим»; «распределять огонь на несколько, если за одной угрозой возникает другая»). Прежде — точки пути через 6–9 ед. по НЫНЕШНЕМУ месту камней:
+    // мелкий камень между точками и камень, который пояс подносит сбоку, не видели. Теперь каждый камень у пути — встречей двух движений: корабль прямо,
+    // камень по орбите пояса (скорость ω × r вдоль орбиты — за 4 с поворот пояса доли градуса), время входа в радиус столкновения.
+    const found = new Map(), T = reach / v;
     for (const p of sys.planets) {
       if (p.type !== 'asteroid' || !p.sectors) continue;
       if (Math.abs(Math.hypot(ship.x, ship.y) - p.a) > (p.beltHalfWidth || 1) + reach + Scene3D.NEAR.step) continue;
-      for (let i = 1; i <= n && !best; i++) {
-        const s = reach * i / n, tx = ship.x + ux * s, ty = ship.y + uy * s;
-        Scene3D.rocksAround(p, tx, ty, simT, 1, rk => {
-          if (best || brokenKeys.has(rk.key)) return;
-          if (Math.hypot(rk.x - tx, rk.y - ty, rk.h - sh) <= rk.size * 0.7 + sr + 1) best = { rk: Object.assign({ p }, rk), t: s / v };
+      const w = p.omega * 0.9, cells = 1 + Math.ceil(Math.abs(w) * p.a * T / Scene3D.NEAR.step), n = Math.min(40, Math.max(1, Math.ceil(reach / 10)));
+      for (let i = 0; i <= n; i++) {
+        const tx = ship.x + ux * reach * i / n, ty = ship.y + uy * reach * i / n;
+        Scene3D.rocksAround(p, tx, ty, simT, cells, rk => {
+          if (found.has(rk.key) || brokenKeys.has(rk.key)) return;
+          const R = rk.size * 0.7 + sr + 1, dh = rk.h - sh; if (Math.abs(dh) > R) { found.set(rk.key, null); return; }
+          const Px = rk.x - ship.x, Py = rk.y - ship.y, Vx = -w * rk.y - ship.vx, Vy = w * rk.x - ship.vy;
+          const A = Vx * Vx + Vy * Vy, Bh = Px * Vx + Py * Vy, C = Px * Px + Py * Py + dh * dh - R * R, D = Bh * Bh - A * C;
+          const t = C <= 0 ? 0 : (A > 1e-12 && D >= 0) ? (-Bh - Math.sqrt(D)) / A : -1;
+          found.set(rk.key, t >= 0 && t <= T ? { rk: Object.assign({ p }, rk), t } : null);
         });
       }
     }
-    if (!best) return;
+    // камень, в который уже летит снаряд и долетит раньше столкновения, — не угроза; остальные — по времени
+    const doom = new Map(); for (const k of rockKill) doom.set(k.rk.key, Math.min(doom.get(k.rk.key) ?? Infinity, k.t - simT));
+    const list = [...found.values()].filter(x => x && !(doom.get(x.rk.key) < x.t)).sort((a, b) => a.t - b.t);
+    if (!list.length) return;
+    const best = list[0];
     threat = best; threatT = best.t;
     if (dodgeKey && !ship.edgeAP) dodgeBrake(best, sh, sr, v, ux, uy, dt);
-    // ДЕРЖАТ «СБИТЬ» (Keys rockFire, по умолчанию G) — кинетические орудия бьют по камню на курсе в любом режиме (fireAt: сектор, дальность, перезарядка, боезапас)
-    if (fireKey) fireAt(rockTarget(best.rk), { only: g => g.key === 'gun_kinetic', quiet: true });
+    // ДЕРЖАТ «СБИТЬ» (Keys rockFire, по умолчанию G) — кинетические орудия бьют по камням на курсе в любом режиме (fireAt: сектор, дальность, перезарядка,
+    // боезапас): ОДНО орудие на камень (очередь его рассыпает), следующее готовое — по следующей угрозе списка
+    if (fireKey) for (const x of list) fireAt(rockTarget(x.rk), { only: g => g.key === 'gun_kinetic', quiet: true, max: 1 });
     if (!pick || pick.rk) { if (!pick || pick.rk.key !== best.rk.key) pick = rockTarget(best.rk); }   // камень на пути выделяется сам (свою цель игрока не сбиваем)
   }
   // РАЗВОРОТ У КРАЯ СИСТЕМЫ (слова пользователя 2026-12-26: «когда корабль упирается в край системы, а покинуть её нельзя из-за запрета по таймеру

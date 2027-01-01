@@ -10,7 +10,7 @@ const Law = (() => {
   const DAY = 86400000, HOUR = 3600000, MIN = 60000;
   const STAY_MS = HOUR, HIDE_MS = HOUR, ARREST_MS = DAY, TASK_MS = 30 * MIN;       // укрытие, арест, задания — слова пользователя; стоянка патруля — ДОПУЩЕНИЕ: перелёт ест десятую бака, при 10 минутах бака хватало на полтора часа
   const ASK_MIN = 60, ASK_MAX = 600, ATTACK_WAIT = 20000, FIGHT_MAX = 15 * MIN;        // ДОПУЩЕНИЯ: время на ответ — подлёт пирата в этих пределах, секунд
-  const KILL_K = 0.01, GUARD_K = 0.005, HIRE_K = 1.1;                                 // 1 % и 0,5 % цены корабля — слова пользователя; найм «больше суточного заработка» — на 10 % (ДОПУЩЕНИЕ)
+  const KILL_K = 0.01, KILL_STEP = 0.5, GUARD_K = 0.005, HIRE_K = 1.1;                                 // 1 % и 0,5 % цены корабля — слова пользователя; найм «больше суточного заработка» — на 10 % (ДОПУЩЕНИЕ)
   const F = () => Npc.Free, S = () => World.law(), nid = () => (S().n = (S().n || 0) + 1);
   const human = o => Colony.isHuman(o);
   const ships = m => Npc.battleShips(m);
@@ -104,6 +104,9 @@ const Law = (() => {
   // ---------- преступления ----------
   function crime(tbl, c, now) {
     const x = Object.assign({ id: nid(), t: now, state: 'open', by: [] }, c), L = S().crimes; L.push(x); if (L.length > 300) L.splice(0, L.length - 300);
+    // НАГРАДА ЗА ГОЛОВУ РАСТЁТ С КАЖДЫМ ГРАБЕЖОМ (слово пользователя 2027-01-02): открытое задание «уничтожить» на этого грабителя — + KILL_STEP начальной
+    // награды за каждый новый разбой (ДОПУЩЕНИЕ)
+    if (c.kind !== 'threat') for (const m of S().missions || []) if (m.kind === 'kill' && !m.res && m.target.owner === c.owner && m.target.sid === c.sid) { m.base = m.base || m.price; m.price = Math.round(m.price + m.base * KILL_STEP); m.n = (m.n || 1) + 1; }
     witness(x, now); F().stat('crime'); if (x.by.length) F().stat('seen');
     return x;
   }

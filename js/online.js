@@ -78,7 +78,7 @@
   // не уходят на сервер: обёртки сети сами (сделки — /api/rpc) и чтение/служебное
   const NO_SEND = new Set(['World.towSync', 'Ship.advance', 'Colony.advance', 'Colony.refitStep', 'Ship.rememberHull', 'Ship.ensureStart', 'Ship.ensureStartColony']);   // такты — сервер ведёт сам
 
-  const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart', 'poiKnown', 'poiMarks', 'raids'];   // фракция и дипломатия — свои у игрока (Dip); коды маяков и врат — свои (poiKnown)
+  const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart', 'poiKnown', 'poiMarks', 'raids', 'priceNotes'];   // фракция и дипломатия — свои у игрока (Dip); коды маяков и врат — свои (poiKnown)
   const designs = () => localStorage.getItem('ouro.v3.ships');
   // ---------- предметы общего мира и их адреса (game-server.js entity) ----------
   let where = new Map();
@@ -130,7 +130,7 @@
   // Действия, которые всегда меняют общий мир (биржа, задания банка, груз в космосе), и действия над чужим предметом (колония NPC, станция)
   const ALWAYS = { Npc: ['stagePick', 'stageDrop', 'stageBack', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'baseYardOrder', 'shipLotList', 'shipLotBuy', 'shipLotBack'], World: ['lootTake', 'lootAdd', 'amTake', 'restart'],   // новый старт (выбор знака и корабля) — у сервера: место корабля его
     Dip: ['citBuy', 'mineBuy', 'ransom', 'landBuy'], Law: ['reply', 'began', 'ended', 'demand', 'tribute', 'msg', 'hire', 'setTask', 'take', 'drop'] };   // дипломатия: деньги — в казну колонии фракции (общий мир)
-  const WHEN_SHARED = { Colony: ['trade', 'taskPost', 'taskCancel', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'refitDo', 'shipOrder', 'yardTake'],
+  const WHEN_SHARED = { Colony: ['trade', 'taskPost', 'taskCancel', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake', 'repairDo', 'repairOrder', 'refitDo', 'shipOrder', 'yardTake'],
     Ship: ['refuel', 'recharge', 'load', 'unload', 'unloadOne', 'tpFill'] };
   function wrap() {
     // Colony, Ship, Npc, World — объявлены const в своих файлах: на window их нет, берём по имени

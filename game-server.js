@@ -24,7 +24,7 @@ const ROOT = __dirname, DATA = path.join(ROOT, 'data'), FILE = path.join(DATA, '
 const PORT = +process.env.PORT || 8080;
 const TICK_MS = 5000, SAVE_MS = 60000, ONLINE_MS = 30000, BEAT_BUDGET = 400;
 // ключи состояния мира (World), которые принадлежат игроку; прочие — общие. warm — прокрутка мира страницей, у сервера своя.
-const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart', 'poiKnown', 'poiMarks', 'raids'];   // фракция и дипломатия — свои у игрока (Dip); коды маяков и врат — свои (poiKnown)
+const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart', 'poiKnown', 'poiMarks', 'raids', 'priceNotes'];   // фракция и дипломатия — свои у игрока (Dip); коды маяков и врат — свои (poiKnown)
 const NOT_SHARED = new Set(PLAYER_KEYS.concat(['warm', 'clockAt', 'others', 'ext']));
 
 // ---------- код игры в отдельном контексте (как tools/game-run.js) ----------

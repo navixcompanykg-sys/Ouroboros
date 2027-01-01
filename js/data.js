@@ -286,6 +286,9 @@ const PART_LIFE_DAYS = { life_support: [0.25, 0.75, 2] };
 // ВРЕМЯ СКАЧКА ДЛЯ ПИЩИ (слово пользователя 2027-01-01: «это очень дорого и долго»; «30 суток, пересчитываем всё, что требуется»): галактика пересекается
 // за JUMP_GALAXY_DAYS суток — 30 суток на диаметр 30 кпк, 1 кпк = 1 сутки (144 такта). Только для пищи и дальности скачка (Ship.jumpTicks); скорость
 // света в полёте (SHIP_LIGHT, физика системы) — прежняя. Функцией: GALAXY_RADIUS_KPC объявлен ниже.
+// ДАЛЬНОСТЬ ЗАДАНИЙ НА РЕЙД (слово пользователя 2027-01-02: «только задания, выполнение которых в пределах 6 кпк»): мёртвые станции не дальше
+// TASK_REACH_KPC от места выдачи (Npc.raidOffers). Доставки — своя система и соседние звёзды (Npc.taskNear).
+const TASK_REACH_KPC = 6;
 const JUMP_GALAXY_DAYS = 30;
 const jumpDaysPerKpc = () => JUMP_GALAXY_DAYS / (2 * GALAXY_RADIUS_KPC);
 const partLife = (key, tier) => (PART_LIFE_DAYS[key] || [0, 0, 0])[Math.max(1, Math.min(3, tier || 1)) - 1] || 0;

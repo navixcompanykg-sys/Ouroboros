@@ -4327,8 +4327,15 @@ const Colony = (() => {
   // БАНК НЕ ПЛАТИТ ДОРОЖЕ, ЧЕМ ПРОДАЁТ САМ (2026-12-22, Npc.makeUnit): при дешёвом сырье бур у банка стоил 69, а за сданный по заданию он отдавал 145
   // — деньги ходили бы по кругу. Сдача на станции (первый этап — 11/12 цены, npc.js STAGE1) — не дороже цены банка, довоз до колонии — сверх неё.
   const bankSell = k => Core.service('bank') && Core.service('bank').makeUnit ? Core.service('bank').makeUnit(k) : Infinity;
-  const bankPrice = (col, k) => { const m = bankMean(k); return m > 0 ? Math.min((m + bankBase(col, k)) / 2 * BANK_PAY, bankSell(k) * (col.station ? 1 : 12 / 11)) : 0; };
-  const bankExPrice = (col, k) => k === 'food1' ? bankPrice(col, k) : Math.min(bankMean(k) * EX_PAY, bankSell(k));   // пища — нужда станций, а не товар биржи
+  // ОПЛАТА РАСТЁТ, ПОКА ЗАДАНИЕ НЕ ВЫПОЛНЯЮТ (слово пользователя 2027-01-02: «для всех заданий оплата должна постепенно расти, если никто не
+  // выполняет, кроме данжей»): × (1 + TASK_RISE × часов без сдачи) — у задания колонии и станции от открытия или последней сдачи (T.at, такты
+  // колонии), у задания биржи — так же (Core.service('bank').exIdle). Предел «банк не платит дороже, чем продаёт сам» (bankSell) остаётся — иначе
+  // деньги пошли бы по кругу: купить у банка и сдать ему же. TASK_RISE — ДОПУЩЕНИЕ; доставки — npc.js carryPay, забор с вахты — там же.
+  const TASK_RISE = 0.2;
+  const bankIdle = (col, k) => { const T = col.bankTask; if (!T || T.k !== k) return 0; return Math.max(0, ((col.t || 0) - (T.at != null ? T.at : T.t0 || 0)) / (3600000 / COL.TICK_MS)); };
+  const bankPrice = (col, k) => { const m = bankMean(k); return m > 0 ? Math.min((m + bankBase(col, k)) / 2 * BANK_PAY * (1 + TASK_RISE * bankIdle(col, k)), bankSell(k) * (col.station ? 1 : 12 / 11)) : 0; };
+  const exIdle = k => { const B = Core.service('bank'); return B && B.exIdle ? B.exIdle(k) : 0; };
+  const bankExPrice = (col, k) => k === 'food1' ? bankPrice(col, k) : Math.min(bankMean(k) * EX_PAY * (1 + TASK_RISE * exIdle(k)), bankSell(k));   // пища — нужда станций, а не товар биржи
   // Чего не хватает колонии, по порядку развития: [{ k, n, why, plan }].
   const UPKEEP_WHY = 'запас на содержание';
   function bankWants(col, only) {
@@ -5143,21 +5150,44 @@ const Colony = (() => {
     // из трюма, недостающее — со склада колонии (своя — сверх брони даром, чужая — сверх её запаса по стоимости); чужая колония берёт плату от
     // стоимости компонентов (свои из трюма — 10 %, её — их стоимость + 20 %). Корабли NPC — как прежде, со склада (свой груз не тратят).
     const own = shipOwner(ship) === colOwner(col); out.own = own;
-    const fromHold = {}, fromCol = {}, C = ship.cargo || {}, hold = isHuman(shipOwner(ship));
-    for (const k in cost) { const h = hold ? Math.min(cost[k], Math.floor(C[k] || 0)) : 0; if (h > 0) fromHold[k] = h; if (cost[k] - h > 0) fromCol[k] = cost[k] - h; }
-    out.fromHold = fromHold; out.fromCol = fromCol;
-    // плата чужой колонии: свои компоненты из трюма — REPAIR_OWN_K их стоимости за работу; её компоненты — их стоимость × (1 + YARD_K)
-    out.price = own ? 0 : Math.ceil(valueOfComps(fromHold) * REPAIR_OWN_K + valueOfComps(fromCol) * (1 + YARD_K));
+    // СВОИ КОМПОНЕНТЫ — ТРЮМ, ПОТОМ СВОЙ СКЛАД У ЭТОЙ КОЛОНИИ (аренда col.held, туда ложится и сделанное по заказу производства — слово пользователя
+    // 2027-01-02: «научи ремонт считать заказ производства компонентов, а то сейчас учитывается только уже в наличии»), недостающее — со склада колонии
+    const who = shipOwner(ship), hold = isHuman(who), HG = hold && !own ? (((col.held || {})[who] || {}).goods || {}) : {};
+    const fromHold = {}, fromHeld = {}, fromCol = {}, C = ship.cargo || {};
+    for (const k in cost) { const h = hold ? Math.min(cost[k], Math.floor(C[k] || 0)) : 0, g = Math.min(cost[k] - h, Math.floor(HG[k] || 0));
+      if (h > 0) fromHold[k] = h; if (g > 0) fromHeld[k] = g; if (cost[k] - h - g > 0) fromCol[k] = cost[k] - h - g; }
+    out.fromHold = fromHold; out.fromHeld = fromHeld; out.fromCol = fromCol;
+    // плата чужой колонии: свои компоненты (трюм, свой склад) — REPAIR_OWN_K их стоимости за работу; её компоненты — их стоимость × (1 + YARD_K)
+    out.price = own ? 0 : Math.ceil((valueOfComps(fromHold) + valueOfComps(fromHeld)) * REPAIR_OWN_K + valueOfComps(fromCol) * (1 + YARD_K));
     const short = Object.keys(fromCol).filter(k => shipyardFree(col, k, own) < fromCol[k]);
-    if (short.length) return Object.assign(out, { err: (Object.keys(fromHold).length ? 'в трюме не всё; ' : '') + shipyardShort(col, fromCol, short, own), short });
+    if (short.length) {
+      // недостача — что ещё не сделано по СВОИМ заказам производства этой колонии (jobEta): покрыто — ждём заказ, иначе можно заказать (repairOrder)
+      const lack = {}; for (const k of short) lack[k] = fromCol[k] - Math.max(0, Math.floor(shipyardFree(col, k, own)));
+      const E = hold ? jobEta(col, who, (col.t || 0) * COL.TICK_MS) : [], coming = {}; let at = 0;
+      for (const j of E) { const k = compKey(j.mat, j.tier); if (lack[k] > 0) { coming[k] = (coming[k] || 0) + Math.max(0, j.n - j.done); at = Math.max(at, j.at); } }
+      out.lack = lack; out.coming = coming;
+      if (Object.keys(lack).every(k => (coming[k] || 0) >= lack[k])) return Object.assign(out, { err: 'недостающее — в вашем заказе производства, выдача целиком' + (isFinite(at) && at > 0 ? ' к ' + new Date(at).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''), short, wait: at });
+      return Object.assign(out, { err: (Object.keys(fromHold).length ? 'в трюме не всё; ' : '') + shipyardShort(col, fromCol, short, own), short, canOrder: hold && !own && !!col.npc });
+    }
     return Object.assign(out, { ok: true });
   }
   // плата за работу ремонта своими компонентами (слово пользователя 2026-12-30: «а если свои компоненты, то 10»); компоненты колонии — +20 % (YARD_K: «значит, бери 20 процентов»)
   const REPAIR_OWN_K = 0.1;
+  // ЗАКАЗАТЬ НЕДОСТАЮЩЕЕ К РЕМОНТУ: недостачу смета (lack сверх того, что уже в заказах) — заказом производству этой колонии из своего сырья
+  // (jobPlace: склад у колонии и трюм, плата за работу сразу); сделанное ляжет на свой склад у колонии, ремонт возьмёт его оттуда.
+  function repairOrder(ship, col, purse, surf, deck) {
+    const q = repairQuote(ship, col, deck); if (q.ok) return { err: 'компонентов хватает — можно ремонтировать' }; if (!q.canOrder) return { err: q.err };
+    const out = []; let err = null;
+    for (const k in q.lack) { const n = q.lack[k] - (q.coming[k] || 0); if (!(n >= 1)) continue;
+      const r = jobPlace(col, surf, ship, k.slice(0, -1), +k.slice(-1), Math.ceil(n), shipOwner(ship), purse);
+      if (r.err) err = err || compName(k.slice(0, -1), +k.slice(-1)) + ': ' + r.err; else out.push({ key: k, qty: r.qty, fee: r.fee }); }
+    return out.length ? { ok: true, placed: out, err } : { err: err || 'заказывать нечего' };
+  }
   function repairDo(ship, col, purse, deck) {
     const q = repairQuote(ship, col, deck); if (!q.ok) return q;
     if (q.price > 0) { const w = purse.get(); if (w < q.price) return Object.assign(q, { ok: false, err: 'не хватает денег: нужно ' + q.price }); purse.set(w - q.price); col.crypto = (col.crypto || 0) + q.price; }
     for (const k in q.fromHold || {}) { ship.cargo[k] -= q.fromHold[k]; if (!(ship.cargo[k] > 1e-9)) delete ship.cargo[k]; }
+    { const G = (((col.held || {})[shipOwner(ship)] || {}).goods) || {}; for (const k in q.fromHeld || {}) { G[k] -= q.fromHeld[k]; if (!(G[k] > 1e-9)) delete G[k]; } }
     for (const k in q.fromCol || q.cost) col.comp[k] -= (q.fromCol || q.cost)[k];
     if (deck) { delete (ship.deckDmg || {})[deck]; ship.deckDead = (ship.deckDead || []).filter(k => k !== deck); if (!ship.deckDead.length) delete ship.deckDead; }
     else { ship.deckDmg = {}; delete ship.deckDead; }
@@ -7963,8 +7993,6 @@ const Colony = (() => {
       grow: domeAvgG(col, env.all),   // прирост сытого купола за такт, средний по жителям
       domes: domes.length,
       cap: domeCap(col),
-      // «вместимость исходя из экологии»: сколько мест колония реально удержит при нынешних условиях.
-      capEco: Math.round(domeCap(col) * Math.max(0, Math.min(1, env.all))),
       lived: load.filter(d => d.n > 0).length,
       age: Math.max(0, (col.t || 0) - (col.born != null ? col.born : (col.t || 0))),
       stock: col.stock, comp: col.comp || {},
@@ -8887,7 +8915,7 @@ const Colony = (() => {
     shipOutput, mineOutput, tickAt, note, dumping, payFleet, shipUpkeep, domeCap, uniqPick, h2Reserve, h2Flow, crewPlan, waste, dumping, dumpSell, subTrade: () => SUBTRADE, bankStat: () => BANK, scrapStat: () => SCRAP, scrapShip, shipGone, replaceShip, shipDesignFor, bankStep, bankWants, bankCount, TRADE, notePaid, noteSold, bankExPrice, BANK_PAY, EX_PAY, EX_SELL, bankDone, bankReceive, bankPrice, setBankProbe, toxGrowLoss, reserveRaw, reserveComp, rawFree, compFree,
     enOf, enCap, setShut, works, crewOf, upkeepOf, buildCost,
     sysHexOut, hubs, selfFed, haulLists, haulTake, haulPut, haulFund, servesSub, subShip, boundSub, dutyShip, traders, suppliers, fleetOf, selfStand, galaxyOf, subPlan, digSpare, BANK_PAY, foundSub, subGive, spareOf, spareKit, subAsk, subGrant, subBuild, SUB, subLive, subRequest, subAged, subSent, subMerge, drillLack, devAsk, devGrant, selfStand, subHands, idleOver, fleetPlan, fleetOf, goalSpec, upkeepKeep, subCrew, crewTask, crewTake, crewDeliver, foodKeep1, freePop, ledger, prices, popPrice, TRADE,
-    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, REPAIR, repairHome, deckDurs, collideDmg, shipDamage, repairQuote, repairDo, wreckCheck, citadelLost, usePurse, riskDays, RISK, keepDays };
+    wallet, resetPurse, purseFunded, useFleet, setSosProbe, shipOrderQuote, shipOrder, refitQuote, refitStart, refitStep, REFIT, REPAIR, repairHome, deckDurs, collideDmg, shipDamage, repairQuote, repairOrder, repairDo, wreckCheck, citadelLost, usePurse, riskDays, RISK, keepDays };
 })();
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -9984,7 +10012,7 @@ const Ship = (() => {
 // КОМАНДЫ ЯДРА: колония игрока (План «Ядро игры», шаг 2) — стройка, снос, улучшение, заказ, автостройка, верфь, высадка, перестройка и ремонт
 // корабля, такт колонии. Сделки с колониями NPC — шаг 4.
 Core.wrap(Colony, 'Colony', ['setOrder', 'setAuto', 'setBotWant', 'yardTake', 'yardStart', 'setMgmt', 'taskPost', 'taskCancel', 'build', 'cancelSite', 'demolish', 'upgrade', 'landPax', 'foundSub', 'refitStart',
-  'refitStep', 'repairDo', 'refitDo', 'shipOrder', 'advance',
+  'refitStep', 'repairDo', 'repairOrder', 'refitDo', 'shipOrder', 'advance',
   // сделки с колониями NPC, люди, склад внаём, заказ производству (шаг 4)
   'trade', 'sellPax', 'buyPax', 'jobPlace', 'rentPut', 'rentTake']);
 // ТАКТ ИГРОКА — ШАГИ ЯДРА (План «Ядро игры», шаг 3; прежде — тело js/heartbeat.js beat): стартовая колония, масса корпуса флота, активный

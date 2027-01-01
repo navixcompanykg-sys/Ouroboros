@@ -442,7 +442,12 @@ const deepBrakeSpeed = (s, a0, m = 0.85) => brakeSpeedK(s, a0 * deepThrust(), AC
 // Скорость, с которой корабль из межзвёздного пространства входит в систему: такая, чтобы системной
 // тягой (на торможении AP_BRAKE) успеть остановиться на 80 % радиуса системы. Межзвёздное торможение
 // заканчивается на ней у границы, а не у звезды: иначе системная тяга не погасила бы скорость.
-const edgeSpeed = a0 => brakeSpeed(0.8 * SYSTEM_RADIUS, a0, AP_BRAKE);
+// ПОТОЛОК СКОРОСТИ ВХОДА (слово пользователя 2027-01-02: «корабль после прыжка влетает в систему на огромной скорости… можно не успеть
+// среагировать на угрозы сразу после влёта; нужно начинать торможение раньше, чтоб скорость влёта была комфортной»): угрозу на курсе видно на
+// 360 ед. (Scene3D.NEAR: 20 × 18) и не дальше 4 с пути (system.js DODGE.LOOK) — на 90 ед./с её видно за все 4 с. Остальное гасит межзвёздное
+// торможение до границы (тяга там сильнее). ДОПУЩЕНИЕ: меняется здесь, прочие (galaxy.js, flight.js, прикидки) берут edgeSpeed.
+const ENTRY_V_MAX = 90;
+const edgeSpeed = a0 => Math.min(ENTRY_V_MAX, brakeSpeed(0.8 * SYSTEM_RADIUS, a0, AP_BRAKE));
 
 let _thrustK = null;
 function thrustK() {
@@ -1357,7 +1362,7 @@ function loadDesigns() {
         if (L && ups.some(u => u.from.includes(JSON.stringify(d.decks)))) d.decks = JSON.parse(JSON.stringify(L.decks)); }
       // Тип и задача у заводских кораблей — из библиотеки (у сохранённых до 2026-12-13 их нет); оснастку не трогаем.
       for (const d of s) { const L = SHIP_LIBRARY.find(x => x.name === d.name); if (L && L.kind && !d.kind) { d.kind = L.kind; d.task = L.task; } }
-      for (const nm of [START_DESIGN, SUPPLY_DESIGN].concat(FREE_LADDER, ROLE_DESIGNS)) if (!s.some(d => d.name === nm)) {
+      for (const nm of [START_DESIGN, SUPPLY_DESIGN].concat(FREE_BIG, ROLE_DESIGNS)) if (!s.some(d => d.name === nm)) {
         const st = SHIP_LIBRARY.find(d => d.name === nm);
         if (st) s.push(JSON.parse(JSON.stringify(st)));
       }
@@ -1391,7 +1396,32 @@ function goneDesign(name) {
 const START_DESIGN = 'Баржа Стартовая';   // до 2026-12-07 — «Фрегат Стартовый» (остался в библиотеке)
 const SUPPLY_DESIGN = 'Шаттл Снабжения';
 const PLAYER_START_DESIGN = 'Баржа Вольная';
-const FREE_DESIGN = 'Баржа Роботов', FREE_LADDER = ['Баржа Роботов', 'Крейсер Роботов', 'Линкор Роботов'], BASE_DESIGN = 'Станция Пиратская';   // вольный корабль (автобот), его замены по силе, станция автоботов в бою
+// ЛЕСТНИЦА АВТОБОТА — ПО ПАЛУБЕ (слово пользователя 2027-01-02: «автоботы должны постепенно улучшать свои корабли, если есть деньги»): между
+// тремя сборками (FREE_BIG) — промежуточные: следующая получает ОДНУ палубу старшей сборки (новую или с её оснасткой), ДЕШЁВЫЕ ПЕРВЫМИ (цена
+// модулей — partPrice; палуба дешевле прежней идёт вместе со следующей) — реактор 3 ур. (≈ 1,2 млн) последним, иначе первая ступень стоила бы полкорабля.
+// Имена — «Баржа Роботов · 2»… (выводятся из библиотеки без случайности: в сети и в прогоне одинаковы). Смена ступени — доплата за разницу (npc.js grow).
+const FREE_BIG = ['Баржа Роботов', 'Крейсер Роботов', 'Линкор Роботов'];
+const FREE_LADDER = (() => {
+  const out = [FREE_BIG[0]], key = dk => dk[0] + ':' + dk[1];
+  for (let i = 0; i + 1 < FREE_BIG.length; i++) {
+    const A = SHIP_LIBRARY.find(d => d.name === FREE_BIG[i]), B = SHIP_LIBRARY.find(d => d.name === FREE_BIG[i + 1]); if (!A || !B) continue;
+    let cur = JSON.parse(JSON.stringify(A.decks)), n = 1;
+    const mp = L => (L || []).reduce((a, m) => { const [k, t] = String(m).split('@'); return a + partPrice(k, +t || 1); }, 0);
+    const delta = dk => { const c = cur.find(x => key(x) === key(dk)); return mp(dk[2]) - (c ? mp(c[2]) : 0); };
+    const todo = B.decks.filter(dk => { const c = cur.find(x => key(x) === key(dk)); return !c || JSON.stringify(c[2]) !== JSON.stringify(dk[2]); })
+      .map(dk => ({ dk, d: delta(dk) })).sort((x, y) => x.d - y.d);
+    for (let j = 0; j + 1 < todo.length; j++) {
+      const dk = JSON.parse(JSON.stringify(todo[j].dk)), at = cur.findIndex(x => key(x) === key(dk)); if (at >= 0) cur[at] = dk; else cur.push(dk);
+      if (!(todo[j].d > 0)) continue;                                              // подешевле — вместе со следующей
+      const name = FREE_BIG[i] + ' · ' + (++n);
+      if (!SHIP_LIBRARY.some(d => d.name === name)) SHIP_LIBRARY.push({ name, task: 'вольный корабль роботов: ступень от «' + FREE_BIG[i] + '» к «' + FREE_BIG[i + 1] + '»', decks: JSON.parse(JSON.stringify(cur)) });
+      out.push(name);
+    }
+    out.push(FREE_BIG[i + 1]);
+  }
+  return out;
+})();
+const FREE_DESIGN = 'Баржа Роботов', BASE_DESIGN = 'Станция Пиратская';   // вольный корабль (автобот), его замены по силе, станция автоботов в бою
 // ПИРАТСКАЯ СТАНЦИЯ — 60 ПАЛУБ (слова пользователя 2026-12-31: «два производства 3 уровня, две фермы 3 уровня, ускоритель, колониальные модули, заселённые роботами,
 // реактор, который всё это тянет, трюмы, чтоб хранить 100 000 материала, мощный радар 3 уровня и РЭБ-системы, оружейные модули всех типов во все стороны с перевесом
 // в сторону ангаров и ракет, заполни всё пространство станции»; «космодром там тоже нужен»). BASE_MAP — диск 8 × 8 без углов, столбец — к «носу», строка — поперёк.
@@ -1463,7 +1493,8 @@ function findDesign(name) {
   // по имени — указателем, а не перебором двух сотен сборок (ускорение прогона 2026-12-31); при одинаковых именах — первая, как у перебора
   const L = designCache.list; let by = designCache.by;
   if (!by) { by = designCache.by = new Map(); for (const d of L) { if (!by.has(d.name)) by.set(d.name, d); placedKeep.set(d, null); } }
-  return by.get(name) || goneDesign(name) || by.get(START_DESIGN) || L[0];
+  // ступени автобота (FREE_LADDER) в библиотеку игрока не дописываются — берутся из заводской (иначе корабль робота становился «Баржей Стартовой»)
+  return by.get(name) || goneDesign(name) || (FREE_LADDER.includes(name) && SHIP_LIBRARY.find(d => d.name === name)) || by.get(START_DESIGN) || L[0];
 }
 
 // СВОЯ СБОРКА У КАЖДОГО КОРАБЛЯ (ТЗ §7.0, План §0д, решение пользователя 2026-12-09: меню корабля
