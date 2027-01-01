@@ -13,7 +13,9 @@ const PlanetUI = (() => {
   let rTarget = 'need', rScan = null;   // раздел «Рейсы»: цель и последний скан (кэш на 10 с)
 
   // Раздел открыт поверх карты (sectOpen) и окно гекса (hexOpen) — состояние экрана планеты.
-  let sectOpen = false, hexOpen = null, sectShown = null;   // sectShown — какой раздел сейчас нарисован
+  let sectOpen = false, hexOpen = null, sectShown = null;
+  // закрыть попап конструктора: сборки могли смениться — раздел перерисовать (findDesign перечитает библиотеку сам)
+  window.OURO_INSIDE_CLOSE = () => { const w = document.getElementById('inside'); if (!w) return; w.hidden = true; document.getElementById('inside-f').src = 'about:blank'; sectShown = null; render(); };   // sectShown — какой раздел сейчас нарисован
   // Подвкладка склада (решение пользователя 2026-12-10): что лежит, что добывается, что делают.
   let whTab = 'have';
   const VIEWS = [['ship', 'Корабль'], ['wh', 'Склад'], ['build', 'Строительство'],
@@ -1254,8 +1256,7 @@ const PlanetUI = (() => {
         return '<details data-cls="' + esc(id) + '"' + (open ? ' open' : '') + '><summary>' + esc(title) + ' · ' + list.length + '</summary>' + (open ? list.map(bankRow).join('') : '') + '</details>'; };
       const own = D.filter(d => !libNames.has(d.name) && designPlaced(d).some(m => m.key === 'engine'));
       h += '<div class="sect"><div class="rg-h">Корабли у банка станции · собраны, с баком, пищей и экипажем</div>' +
-        '<div class="sub">Своя сборка — соберите корабль в конструкторе, как вам нужно, и банк соберёт его здесь. ' +
-        '<a class="lnk" href="shipyard.html">Открыть конструктор</a></div>' +
+        '<div class="sub">Своя сборка — соберите корабль в конструкторе, как вам нужно, и банк соберёт его здесь.</div>' +
         (own.length ? group('bank:own', 'Ваши сборки', own) : '<div class="note">Своих сборок с двигателем пока нет.</div>');
       for (const [k, title] of SHIP_KINDS) {
         const L = SHIP_LIBRARY.filter(d => d.kind === k && !/^(Опыт|Тип) /.test(d.name) && designPlaced(d).some(m => m.key === 'engine'));   // стенды боя («Опыт», «Тип») — не ассортимент
@@ -1283,7 +1284,12 @@ const PlanetUI = (() => {
     if (!/sect/.test(h)) h += '<div class="note">Здесь нет ни космодрома колонии, ни станции с банком — корабли не заказать и не купить.</div>';
     return h + '<div class="note">Готовый корабль встаёт в ваш флот здесь же. Баланс: ' + n0(cash) + ' крипты.</div>';
   }
+  // КНОПКА «КОНСТРУКТОР» — отдельно, наверху раздела верфи; открывает конструктор в окне #inside поверх экрана (shipyard.html?embed=1)
+  const yardBtn = '<div class="acts"><button data-act="yardopen" title="Конструктор кораблей — поверх экрана">Конструктор</button></div>';
   function yardView() {
+    return yardView0().replace('</h4>', '</h4>' + yardBtn);
+  }
+  function yardView0() {
     if (!col) { const F = foreign(); return F ? yardForeign(F) : '<h4>Верфь</h4><div class="note">Колонии нет.</div>'; }
     if (!Colony.has(col, 'port')) return '<h4>Верфь</h4><div class="note">Нужен космодром — постройте его в разделе «Строительство».</div>';
     const busy = col.yard ? kv('Собирается ' + col.yard.name, hrs(col.yard.left)) : '';
@@ -1527,6 +1533,7 @@ const PlanetUI = (() => {
       if (err) alert(err); else modal = null;
     }
     if (a === 'closemodal') modal = null;
+    if (a === 'yardopen') { $('inside-f').src = 'shipyard.html?embed=1'; $('inside').hidden = false; }
     if (a === 'repairorder') {
       const R = repairQ(), r = R ? Colony.repairOrder(R.ship, R.at, World.purse(), ctxRef.surf) : { err: 'корабль не здесь' };
       if (typeof GainPop !== 'undefined') GainPop.show(r.ok ? 'Заказ к ремонту: ' + r.placed.map(x => Colony.compName(x.key.slice(0, -1), +x.key.slice(-1)) + ' ' + x.qty).join(', ') + (r.err ? ' · не всё: ' + r.err : '') : 'Заказ не вышел: ' + r.err, [], !r.ok);
@@ -1672,6 +1679,7 @@ const PlanetUI = (() => {
   document.addEventListener('click', e => {
     if (e.target.id === 'hex-x' || e.target.id === 'hex-wrap') { hexOpen = null; render(); }
     if (e.target.id === 'sect-x' || e.target.id === 'sect-wrap') { sectOpen = false; render(); }
+    if (e.target.id === 'inside') OURO_INSIDE_CLOSE();   // щелчок по затемнению вокруг конструктора
     if (e.target.id === 'sect-note') {
       const sys = (World.galaxy().stars[ctxRef.gstar.id] || {}).name || '';
       if (view === 'task') {   // СНИМОК ЗАДАНИЙ (слово пользователя 2027-01-02: «снимок в разделе задания тоже сделай»): строки раздела как есть, текстом

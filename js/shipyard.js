@@ -3,6 +3,12 @@
 // «Сделать моим кораблём» — World.setDesign: этот корабль летает в системах.
 (() => {
   const $ = id => document.getElementById(id);
+  // ПОПАПОМ ПОВЕРХ ЭКРАНА (?embed=1 — то же окно #inside, что у меню корабля на карте системы; слово пользователя 2027-01-02: «кнопку конструктора
+  // прям отдельно выведи, использовать лучше уже используемое где-то окно, чтоб не множить сущности»): «← Назад» и Esc закрывают окно хозяина
+  if (/[?&]embed=1/.test(location.search) && window.parent !== window) {
+    const back = $('b-back'); back.textContent = '← Назад'; back.setAttribute('data-esc', ''); back.onclick = e => { e.preventDefault(); try { parent.OURO_INSIDE_CLOSE(); } catch (_) { /* хозяина нет */ } };
+    for (const a of document.querySelectorAll('header [data-full]')) a.style.display = 'none';   // hidden перебивается display у .btn
+  }
   let list = loadDesigns();
   let cur = Math.max(0, list.findIndex(d => d.name === (World.design() || START_DESIGN)));
   let selDeck = null; // "r:c" выбранной палубы
