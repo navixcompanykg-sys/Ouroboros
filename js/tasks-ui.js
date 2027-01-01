@@ -43,7 +43,8 @@ const TasksUI = (() => {
       const have = haveOf(ship, T.key);
       const give = (left, price, why, w) => { if (left >= 1) out.push(row(`${esc(resName(T.key))}: привезти ${n0(left)}`, `По ${n0(price)} за штуку, всего ${n0(left * price)}. В трюме ${n0(have)}. ${esc(why)}`,
         btn('give', T.key, w ? W(w) : have >= 1 ? 'Сдать ' + n0(Math.min(have, left)) : 'Сдать', have >= 1 && !w))); };
-      if (T.leg2) { if (T.at[0] && T.at[0].star === star && T.at[0].planet === planet) {   // груз лежит здесь — здесь и задание const w = T.haul ? 0 : wait(T.star + ':' + T.planet), can = Math.min(T.left, T.dep > 0 ? purse.get() / T.dep : T.left);
+      // груз лежит здесь — здесь и задание (станция груза банка или вахта забора)
+      if (T.leg2) { if (T.at[0] && T.at[0].star === star && T.at[0].planet === planet) { const w = T.haul ? 0 : wait(T.star + ':' + T.planet), can = Math.min(T.left, T.dep > 0 ? purse.get() / T.dep : T.left);
         out.push(row(`${esc(resName(T.key))}: довезти ${n0(T.left)} в ${esc(bodyName(T.star, T.planet))}`, `${kpc(star, T.star)}. Оплата ${n0(T.left * T.price)}${T.trip ? ' + за дорогу ' + n0(T.trip) : ''}, залог ${n0(T.left * T.dep)} — вернётся при сдаче${T.haul ? '. ' + esc(T.why) : ''}`,
           btn('pick', T.leg2, w ? W(w) : 'Взять под залог', can >= 1 && !b && !w))); } }
       else if (T.ex) { if (S) give(T.left, T.price, 'Задание биржи: ' + T.why, wait('ex', 'e' + T.t0)); }
