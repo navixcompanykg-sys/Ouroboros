@@ -36,7 +36,7 @@ const BattleSim = (() => {
 
   // Звезда боя — с полем астероидов («настоящая система с планетами и полями астероидов как препятствиями»); перебор от зерна.
   function pickStar(gal, r) {
-    const S = gal.stars, n = S.length;
+    const S = gal.real || gal.stars, n = S.length;   // только звёзды — точки интереса не сдвигают выбор (отпечаток боя)
     for (let i = 0; i < 400; i++) { const s = S[Math.floor(r() * n)], sys = generateSystem(s); if (sys.planets.some(p => p.type === 'asteroid' && p.sectors)) return { star: s, sys }; }
     const s = S[0]; return { star: s, sys: generateSystem(s) };
   }

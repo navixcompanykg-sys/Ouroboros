@@ -346,7 +346,7 @@ const Routes = (() => {
   const geoOf = (hs, hp, ds, dp) => ({ hs: hs.id, hp: { index: hp.index, a: hp.a, moonOf: hp.moonOf, ma: hp.ma },
     ds: ds.id, dp: { index: dp.index, a: dp.a, moonOf: dp.moonOf, ma: dp.ma } });
   function nearStars(gal, home, far) {
-    return gal.stars.filter(s => s.id !== home.id)
+    return (gal.real || gal.stars).filter(s => s.id !== home.id)
       .map(s => ({ s, d: Math.hypot(s.x - home.x, s.y - home.y) }))
       .filter(x => x.d <= (far ? ROUTE.FAR_KPC : ROUTE.KPC))
       .sort((a, b) => a.d - b.d).slice(0, far ? ROUTE.FAR_STARS : ROUTE.STARS);
@@ -2495,7 +2495,7 @@ const Routes = (() => {
     const own = best(gs, p => legSec(fs, gs.id, homeP, gs.id, p), true);   // только неосвоенное
     const portalSec = p => lift(fs, homeP).t + farHop(fs, homeP).sec + farHop(fs, p).sec;
     let pick = null;
-    for (const st of gal.stars) {
+    for (const st of gal.real || gal.stars) {
       if (st.id === gs.id || Colony.starLy(gs.id, st.id) > Colony.PORTAL_LY[1]) continue;
       const c = best(st, portalSec);
       if (c && (!own || c.score > own.score * gain) && (!pick || c.score > pick.score)) pick = c;

@@ -4,9 +4,12 @@
     {
       "name": "web",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["serve.js"],
+      "runtimeArgs": [
+        "serve.js"
+      ],
       "port": 8080,
-      "autoPort": true
+      "autoPort": true,
+      "url": "http://127.0.0.1:8080"
     }
   ]
 }

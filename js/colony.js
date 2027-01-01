@@ -1663,6 +1663,7 @@ const Colony = (() => {
       const sh = FLEET_ADD ? FLEET_ADD(col.yard.name, col.star, col.planet) : World.addShip(col.yard.name, col.star, col.planet);
       sh.seeded = true; sh.at = col.t * COL.TICK_MS;   // часы колонии (в прогоне время не настоящее)
       sh.home = { star: col.star, planet: col.planet };   // приписан к колонии (fleetOf)
+      if (col.yard.role && col.yard.role !== 'order') sh.role = col.yard.role;   // роль — у корабля: разные сборки одной роли (ROLE_POOL)
       note(col, 'Космодром собрал корабль: ' + col.yard.name); yardCount(col.yard.name);
       col.yard = null;
     }
@@ -3326,12 +3327,24 @@ const Colony = (() => {
     return list.map(o => { const day = o.sale != null ? 0 : o.day != null ? o.day : o.qty * val(o.k, o.qty) - (o.opex || 0) - (o.fix || 0);
       return Object.assign({}, o, { gain: o.sale != null ? o.sale : day * Math.max(0, COL.LIFE_DAYS - (o.first || 0)) - (o.capex || 0) }); }).sort((a, b) => b.gain - a.gain);
   }
+  // сборка роли из набора ROLE_POOL (ships.js): строится только то, на что хватает компонентов 2–3 уровня сверх брони (как дозор); из таких — которой у
+  // колонии меньше всего (разнообразие), при равенстве — по порядку набора со сдвигом от звезды колонии (у разных колоний разные)
+  function poolPick(col, role) {
+    const P = (typeof ROLE_POOL !== 'undefined' && ROLE_POOL[role]) || []; if (!P.length) return null;
+    const have = {}; for (const s of fleetOf(col)) if (!s.dead) have[s.design] = (have[s.design] || 0) + 1;
+    let best = null, bn = Infinity;
+    for (let i = 0; i < P.length; i++) { const nm = P[(i + (col.star || 0)) % P.length], d = findDesign(nm); if (!d || d.name !== nm) continue;
+      const c = shipCost(null, d); if (!Object.keys(c).every(k => !/[23]$/.test(k) || ((col.comp || {})[k] || 0) >= c[k] && compFree(col, k, { plans: false }) >= c[k])) continue;
+      const n = have[nm] || 0; if (n < bn) { bn = n; best = nm; } }
+    return best;
+  }
   // сборка дозора, на которую хватает компонентов 2–3 уровня сверх брони: сначала с радаром 3 ур.
   function scoutFor(col) {
     for (const nm of [SCOUT_DESIGN3, ROLE_DESIGN.scout]) { const d = findDesign(nm); if (d.name !== nm) continue;
       const c = shipCost(null, d); if (Object.keys(c).every(k => !/[23]$/.test(k) || ((col.comp || {})[k] || 0) >= c[k] && compFree(col, k, { plans: false }) >= c[k])) return nm; }
     return null;
   }
+  const EXPED_MAX = 4;   // экспедиционных кораблей у колонии, ДОПУЩЕНИЕ
   function fleetPlan(col) {
     const mine = fleetOf(col), yard = col.yard && col.yard.role;
     const role = s => (typeof shipRole === 'function' ? shipRole(s) : null);
@@ -3401,8 +3414,12 @@ const Colony = (() => {
     // ДОЗОР (слово пользователя 2027-01-01) — каждый третий корабль этой же охраны, начиная со второго: норма и содержание прежние. Только когда компоненты 2–3 ур. на него уже
     // лежат сверх брони: иначе верфь ждала бы их и не строила охрану; нет — строится охрана, дозор — в следующий раз.
     const gd = n('guard'), sc = n('scout'), mil = []; if (gd + sc < Math.ceil(civil / 3)) { const nm = sc * 3 < gd + sc ? scoutFor(col) : null;
-      mil.push(Object.assign({ role: nm ? 'scout' : 'guard', why: (nm ? 'дозор: радар и РЭБ' : 'охрана: 1 на 3 гражданских') + ', гражданских ' + civil }, nm ? { design: nm } : {})); }
-    if (n('defense') < 1) mil.push({ role: 'defense', why: 'оборона колонии с космодромом' });
+      mil.push(Object.assign({ role: nm ? 'scout' : 'guard', why: (nm ? 'дозор: радар и РЭБ' : 'охрана: 1 на 3 гражданских') + ', гражданских ' + civil }, { design: nm || poolPick(col, 'guard') || undefined })); }
+    if (n('defense') < 1) mil.push({ role: 'defense', design: poolPick(col, 'defense') || undefined, why: 'оборона колонии с космодромом' });
+    // ЭКСПЕДИЦИОННЫЕ СИЛЫ (слова пользователя 2027-01-01: «колонии, когда накапливают войска, сами производят зачистки»; «для рейдов использовать экспедиционные
+    // силы»): охрана и оборона набраны — по экспедиционному кораблю на два корабля охраны (не больше EXPED_MAX); сборка — из набора, что по компонентам
+    else if (gd + sc >= Math.ceil(civil / 3)) { const want = Math.min(EXPED_MAX, Math.floor((gd + sc + n('defense')) / 2)), nm = n('expedition') < want ? poolPick(col, 'expedition') : null;
+      if (nm) mil.push({ role: 'expedition', design: nm, why: 'экспедиционные силы: зачистки мёртвых станций, ' + (n('expedition') + 1) + ' из ' + want }); }
     now.splice(head + (now[0] && now[0].role === 'rescue' ? 1 : 0), 0, ...mil);
     if (n('explorer') < 1) later.push({ role: 'explorer', why: 'дальний полёт: атомный реактор, отдалённые системы' });
     // ПО СРЕДСТВАМ (прогон 34→54 сут на прежнем коде: Ярзехо собрала 3 корабля, крипта 190 000 → 10, корабли
@@ -6973,7 +6990,7 @@ const Colony = (() => {
         const fp = fleetPlan(col);
         if (fp.now.length && !fp.afford && col.fleetNote !== col.t - (col.t % COL.DAY_TICKS)) {
           col.fleetNote = col.t - (col.t % COL.DAY_TICKS);
-          note(col, 'Флот: ' + ROLE_DESIGN[fp.now[0].role] + ' не по средствам — содержание флота ' + Math.round(fp.upkeep) + ' в такт, доход ' + Math.round(col.income || 0));
+          note(col, 'Флот: ' + (fp.now[0].design || ROLE_DESIGN[fp.now[0].role]) + ' не по средствам — содержание флота ' + Math.round(fp.upkeep) + ' в такт, доход ' + Math.round(col.income || 0));
         }
         if (fp.now.length && (fp.afford || (fp.now[0].want && fp.affordLong))) { if (!col.yard && !parSkip('ship')) return shipStep(col, fp.now[0]); }   // стапель занят или корабль ждёт — остальные стройки идут (2026-12-23)
         // НЕ ПО СРЕДСТВАМ — НОВАЯ МАЙНИНГ-ФЕРМА (слово пользователя 2026-12-11: «сверху флот сдерживают только
@@ -6988,7 +7005,7 @@ const Colony = (() => {
           const used = L.filter(b => b.kind !== 'mfarm').reduce((a, b) => a + enOf(b, col), 0)
             + L.filter(b => b.kind === 'mfarm').reduce((a, b) => a + (COL.MFARM[b.lvl] || COL.MFARM[1]).en, 0);
           const idle = (col.mfBurn || 0) < L.filter(b => b.kind === 'mfarm').reduce((a, b) => a + (COL.MFARM[b.lvl] || COL.MFARM[1]).en, 0);
-          const why = 'крипта на корабль: ' + ROLE_DESIGN[fp.now[0].role];
+          const why = 'крипта на корабль: ' + (fp.now[0].design || ROLE_DESIGN[fp.now[0].role]);
           const batt = ((col.comp || {}).energy1 || 0) >= upkeepKeep(col, 'energy1') + fleetFuel(col);   // та же бронь, что у майнинга
           if (batt && (nominal < fp.upkeep * 1.5 || idle)) {
             // Генератор — только если упираемся в его мощность сжигания (genOut − used). Простой фермы (idle) теперь
@@ -7360,6 +7377,7 @@ const Colony = (() => {
     { const fo = foreign(colOwner(col), col.star, col.planet);
       if (fo && !landOk(col, hex)) return 'планета занята: на ней постройки ' + ownerName(fo) + ' — строить нельзя' + (colOwner(col) === ME() && typeof Dip !== 'undefined' ? ' (купите право на гекс в окне гекса)' : ''); }
     if (otherHex(col, hex)) return 'на гексе чужая постройка';
+    if ((surf && surf.ruin) || (hex && hex.ruin)) return 'мёртвую станцию можно только разобрать — строить и основывать здесь колонию нельзя';
     if ((surf && surf.field) || (hex && hex.field)) return 'в поле астероидов строить нельзя — только добыча (садитесь на крупный астероид)';
     const B = COL_BUILDING[key];
     if (!B) return 'нет такой постройки';
@@ -8672,7 +8690,7 @@ const Colony = (() => {
       return best;
     };
     const own = scan(col.star); if (own) return own;
-    const near = g.stars.filter(st => st.id !== col.star).map(st => ({ id: st.id, d: starLy(col.star, st.id) }))
+    const near = (g.real || g.stars).filter(st => st.id !== col.star).map(st => ({ id: st.id, d: starLy(col.star, st.id) }))
       .sort((a, b) => a.d - b.d).slice(0, DAUGHTER.STARS);
     // ДОВЕЗЁТ СВОЙ КОРАБЛЬ — ЗВЕЗДА ГОДИТСЯ; не довезёт ни один, но довезёт поселенческая баржа (ROLE_DESIGN.colonial) — её и строим (needShip)
     const R = typeof Routes !== 'undefined' && Routes.planReach ? Routes.planReach : null, ghost = { id: -1, design: ROLE_DESIGN.colonial, star: col.star, planet: col.planet, landed: true, cargo: {}, pax: 0, fuel: 1 };
@@ -9315,6 +9333,7 @@ const Ship = (() => {
     { const fo = Colony.mineForeign(Colony.shipOwner(ship), star, planet); if (fo) return { err: 'планета занята: на ней постройки ' + Colony.ownerName(fo) + ' — добывать нельзя' }; }
     if (!shipReady(ship, star, planet, now)) return { err: 'все шахтёры корабля уже работали на этой планете в этом такте — другая планета свободна' };
     if (Colony.hexBuilt(star, planet, hex)) return { err: 'на гексе постройка — он закрыт для быстрой добычи' };
+    if (hex.ruin && !Object.keys(hex.res || {}).length) return { err: hex.salvage ? 'палуба разобрана — здесь больше ничего нет' : 'на палубе ничего не сохранилось' };
     if (!hexFree(star, planet, hex, now)) return { err: 'гекс уже снят в этом такте — свободен через ' + harvestWait(ship, star, planet, hex, now) + ' с' };
     const st = stats(tbl, ship);
     const free = cargoFree(tbl, ship, st);
@@ -9339,6 +9358,13 @@ const Ship = (() => {
       const T2 = tankOf(ship);
       if (shipEnergy(ship, T2) < en) return { err: 'нет энергии на бур: бак пуст' };
       shipSpend(ship, en, T2);
+    }
+    // ГАРНИЗОН ПАЛУБЫ МЁРТВОЙ СТАНЦИИ (слово пользователя 2027-01-01: «пока наткнуться на такой гарнизон значит уплатить 50 боеприпасов или потерять колониста
+    // (если нет колонистов — то экипаж); в будущем сделаем полноценный абордаж»): первая разборка охраняемой палубы — стычка; откупились — палуба свободна
+    let guard = null;
+    if (hex.ruin && hex.guard && !hex.guardPaid) {
+      guard = ruinGuard(ship, now); hex.guardPaid = true; if (typeof World !== 'undefined' && World.ruinMark) World.ruinMark(star, hex.q, null, true);
+      if (ship.dead) return { err: guard, guard };
     }
     let out = Colony.shipOutput(hex, share), crowd = null;
     if (hex.field) {                                    // сектор поля астероидов: случайный улов и теснота
@@ -9377,7 +9403,32 @@ const Ship = (() => {
     ship.hv[hvKey(star, planet)] = { t: Math.max(nowT, (hvOf(ship, star, planet) || { t: -1 }).t), q: hex.q, r: hex.r };
     for (const dk in drills) { C[dk] -= drills[dk]; if (C[dk] <= 1e-9) delete C[dk]; }   // буры
     minersMark(ship, now, star, planet, from + n);                                         // шахтёры такта на этой планете
-    return { got, total: want * k, share, miners: n, crowd, full: cargoFree(tbl, ship, st) <= 0 };
+    if (hex.ruin) { for (const key in got) { hex.res[key] = (hex.res[key] || 0) - got[key]; if (!(hex.res[key] > 0.5)) delete hex.res[key]; } if (typeof World !== 'undefined' && World.ruinMark) { World.ruinMark(star, hex.q, got); if (World.ruinCheck) World.ruinCheck(star); } }   // разобранное — навсегда; снято всё — станция ограблена (переедет)
+    return { got, total: want * k, share, miners: n, crowd, full: cargoFree(tbl, ship, st) <= 0, guard };
+  }
+  // СКЛАД МЁРТВОЙ СТАНЦИИ (палуба 0, surface.js ruinSurface; слово пользователя 2027-01-01: «трофей, что есть в трюме — на складе станции, помимо ресурсов,
+  // что могут лежать там, и игрок может их забрать»): корабль у станции забирает сырьё (сколько влезет) и трофей — без буров. Трофей — ship.relics
+  // [{ star, gen, name, level }]: его сдают по заданию на рейд (Npc.raidGive).
+  function ruinLoot(tbl, ship, star, planet, surf) {
+    const g = World.galaxy().stars[star], body = g && sysBody(systemOf(g), planet); if (!body || !body.ruin) return { err: 'это не мёртвая станция' };
+    if (!(ship.landed && ship.star === star && ship.planet === planet)) return { err: 'пристыкуйтесь к станции' };
+    const S = surf || generateSurface(body, g), h = S.hexes.find(x => x.store); if (!h) return { err: 'склада нет' };
+    const got = {}, C = ship.cargo = ship.cargo || {}; let free = cargoFree(tbl, ship, stats(tbl, ship));
+    for (const k of Object.keys(h.res)) { const q = Math.floor(Math.min(h.res[k], free / Colony.volOf(k))); if (!(q >= 1)) continue;
+      C[k] = (C[k] || 0) + q; got[k] = q; free -= q * Colony.volOf(k); h.res[k] -= q; if (!(h.res[k] >= 1)) delete h.res[k]; }
+    let relic = null;
+    if (h.relic && !h.relicTaken) { relic = { star, gen: g.gen || 0, name: h.relic, level: h.level || 1 }; (ship.relics = ship.relics || []).push(relic); h.relicTaken = true; }
+    World.ruinMark(star, h.q, got, false, !!relic); World.ruinCheck(star);
+    return { got, relic };
+  }
+  // стычка с гарнизоном палубы: 50 боеприпасов (weapon1) → колонист → экипаж (корабль без экипажа погиб)
+  // RUIN_AMMO — глобальная константа (tools/dungeon.js)
+  function ruinGuard(ship, now) {
+    const C = ship.cargo = ship.cargo || {};
+    if ((C.weapon1 || 0) >= RUIN_AMMO) { C.weapon1 -= RUIN_AMMO; if (!(C.weapon1 > 1e-9)) delete C.weapon1; return 'Гарнизон килеоботов на палубе: откупились ' + RUIN_AMMO + ' боеприпасами'; }
+    if ((ship.pax || 0) >= 1) { ship.pax -= 1; return 'Гарнизон килеоботов на палубе: в стычке погиб колонист'; }
+    Object.assign(ship, { dead: true, deadAt: now, deadWhy: 'экипаж погиб в стычке с гарнизоном килеоботов мёртвой станции' });
+    return 'Гарнизон килеоботов на палубе: экипаж погиб — боеприпасов и колонистов не было';
   }
 
   // Выгрузить трюм на склад колонии.
@@ -9926,7 +9977,7 @@ const Ship = (() => {
     }
     return ship.task;
   }   // заряд аккумуляторов (щиты берут из накопленного)
-  return { wreckOut, setTask, park, putOne, boardPax, boardBots, landBots, jettison, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
+  return { ruinLoot, wreckOut, setTask, park, putOne, boardPax, boardBots, landBots, jettison, setName, setFleet, setKeepFuel, setDraft, battleSync, setCharge, setDockProbe, anchorOf, pickUp, stats, crew, people, eatersFor, cargoRations, bestFoodK, lifeCap, lifeUnits, lifeAdd, lifeFreeUnits, foodK, lifeLeft, lifeShare, lifeTicks, eatFood, jumpTicks, jumpFood, jumpEat, flightEat, jumpCheck, teleportCheck, teleportSpend, tpCharge, tpFill, tpInfo, takeColFood, atPort, holdToLife, hopPath, hopPlan, hopEat, lifeKpc, hasRepair, sosOf, sosMark, lifeGive, towAttach, towDetach, recrew, cargoUsed, cargoMass, cargoK, loaded, flightK, rememberHull, cargoFree, hasMiner, miners, mineShare, drillKey, fuelKeyOf, setFuelKey, topUp,
     advance, harvest, harvestReady, harvestWait, quickLeft, drillFor, drillPick, hasDrill, hexesTaken, resetHexLog, fieldShips, fieldCrowd, HARVEST_H2, unload, unloadOne, refuel, tankOf, load, colonyGoods, recharge, loadFood, rechargeFromHold, foodPerUnit, makeFuel, canMakeFuel, powerCheck,
     cost: shipCost, costRaw: shipCostRaw, costTotal: shipCostTotal, paxCap, ensureStart, startCheck, get START_PICK() { return START_PICK; },
     found: foundColony, foundBare, ensureStartColony,
@@ -9949,7 +10000,7 @@ Core.stage('ship', (t, env) => {
 }, 30);
 Core.stage('colonies', (t, env) => { for (const { star, planet, col } of World.colonyList()) { const s = env.surfaceOf(star, planet); if (s) Colony.advance(col, s, t); } }, 40);
 // КОМАНДЫ ЯДРА: всё, что меняет корабль (План «Ядро игры», шаг 1). Вызов снаружи — Core.do('Ship.…'), правила те же.
-Core.wrap(Ship, 'Ship', ['wreckOut', 'setTask', 'park', 'putOne', 'boardPax', 'boardBots', 'landBots', 'jettison', 'setName', 'setFleet', 'setKeepFuel', 'setDraft', 'battleSync', 'setCharge', 'pickUp', 'jumpEat', 'flightEat',
+Core.wrap(Ship, 'Ship', ['ruinLoot', 'wreckOut', 'setTask', 'park', 'putOne', 'boardPax', 'boardBots', 'landBots', 'jettison', 'setName', 'setFleet', 'setKeepFuel', 'setDraft', 'battleSync', 'setCharge', 'pickUp', 'jumpEat', 'flightEat',
   'teleportSpend', 'tpFill', 'takeColFood', 'holdToLife', 'lifeGive', 'towAttach', 'towDetach', 'recrew', 'setFuelKey', 'topUp', 'rememberHull',
   'advance', 'harvest', 'unload', 'unloadOne', 'refuel', 'load', 'recharge', 'loadFood', 'rechargeFromHold', 'makeFuel', 'ensureStart', 'found',
   'foundBare', 'ensureStartColony']);
@@ -10050,6 +10101,7 @@ const PAX_PER_MODULE = 10;
 function foundColony(tbl, ship, gstar, planet, surf, isStart) {
   if (Colony.foreign(Colony.shipOwner(ship), gstar.id, planet.index)) return null;   // чужая планета — колонию не основать (2026-12-13)
   if (planet && planet.sector) return null;   // в секторе поля астероидов колонию не основать (ТЗ §5.10)
+  if (planet && planet.ruin) return null;     // мёртвую станцию только разбирают — колонию не основать (слово пользователя 2027-01-01: «нет, нельзя»)
   const c = Colony.blank(Date.now(), gstar.id, planet.index);
   // Стартовая колония поднимается БЕЗ ЛЮДЕЙ: жилья на планете ещё нет, колонисты остаются в трюме
   // (решение пользователя 2026-12-09). Высадит их игрок сам, когда построит купол — Colony.landPax.
@@ -10078,6 +10130,7 @@ function foundColony(tbl, ship, gstar, planet, surf, isStart) {
 function foundBare(ship, gstar, planet) {
   if (Colony.foreign(Colony.shipOwner(ship), gstar.id, planet.index) && !(typeof Dip !== 'undefined' && Dip.landPlanet(gstar.id, planet.index))) return null;   // чужая — только по праву на землю
   if (planet && planet.sector) return null;
+  if (planet && planet.ruin) return null;   // мёртвая станция — без колонии
   const c = Colony.blank(Date.now(), gstar.id, planet.index);
   c.bt = Date.now();   // часы стройки — с закладки: от начала такта (buildTo) первая стройка получала уже прошедшие минуты даром
   Colony.note(c, 'Колония заложена стройкой: жителей нет');
@@ -10119,6 +10172,7 @@ function paxCap(design) { return designModules(design).filter(k => k === 'coloni
 // СТАРТ ТОРГОВЦЕМ — ТОЛЬКО НЕОБХОДИМОЕ (слово пользователя 2026-12-25): буры 100 и пища на два рейса туда и обратно до ближайшей
 // звезды (4 скачка, ensureStart); полутрюм с батареями и товаром снят.
 // Боеприпас кинетики на старте — START_TRADER_AMMO «Оружия» 1 ур. (слово пользователя 2026-12-26: «примерно 50 боеприпасов на старте»).
+const RUIN_AMMO = 50;   // откуп гарнизону палубы мёртвой станции, боеприпасов (слово пользователя 2027-01-01)
 const START_TRADER_DRILLS = 100, START_TRADER_JUMPS = 4, START_TRADER_AMMO = 50;
 // СТАРТОВЫЙ КОРАБЛЬ НА ВЫБОР (World.restart, start.html; слово пользователя 2026-12-31): бюджет — цена корабля по умолчанию (PLAYER_START_DESIGN,
 // компоненты по ценности: valueOfComps(Ship.cost)); обязательны атомный реактор и базовые модули; скорость «комфортная» — систему насквозь не дольше
@@ -10155,7 +10209,7 @@ function ensureStart(ship) {
     // запас пищи на перелёт туда и обратно до ближайших звёзд на два таких рейса, и буров сотню, и всё»): кошелёк — PLAYER_START_CRYPTO
     // (world.js), в трюме — буры и пища на 4 скачка до ближайшей звезды (Ship.jumpFood: экипаж × путь со скоростью света игры).
     const g = World.galaxy().stars, me = g[ship.star]; let d = 0;
-    if (me) { d = Infinity; for (const s of g) if (s !== me) d = Math.min(d, Math.hypot(s.x - me.x, s.y - me.y)); if (!isFinite(d)) d = 0; }
+    if (me) { d = Infinity; for (const s of World.galaxy().real || g) if (s !== me) d = Math.min(d, Math.hypot(s.x - me.x, s.y - me.y)); if (!isFinite(d)) d = 0; }
     Colony.add(ship.cargo, 'equip1', START_TRADER_DRILLS);
     Colony.add(ship.cargo, 'weapon1', START_TRADER_AMMO);
     const food = Math.ceil(START_TRADER_JUMPS * Ship.jumpFood(ship, d)); if (food > 0) Colony.add(ship.cargo, 'food', food);
@@ -10255,7 +10309,7 @@ const Habitat = (() => {
     const key = 'ouro.v3.habAvg2.' + gal.seed + '.' + RACE_DEFAULT;
     { const c = Core.store.json(key, null); if (c && c.v > 0) { avgCache = { seed: gal.seed, v: c.v }; return c.v; } }
     let sum = 0, n = 0;
-    for (const s of gal.stars) for (const p of systemOf(s).planets) {
+    for (const s of gal.real || gal.stars) for (const p of systemOf(s).planets) {
       if (!solid(p)) continue;
       sum += raceFactors(planetEnv(p, s)).all; n++;
     }

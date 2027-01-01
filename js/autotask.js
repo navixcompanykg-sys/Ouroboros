@@ -165,7 +165,7 @@ const AutoTask = (() => {
   // лучший свободный гекс с ресурсом k: своя система, иначе ближние звёзды, куда хватает пищи на скачок
   function findHex(env, ship, k, t) {
     const G = World.galaxy().stars, me = G[ship.star];
-    const stars = [ship.star].concat(G.filter(s => s.id !== ship.star).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y)).slice(0, NEAR_STARS).map(s => s.id));
+    const stars = [ship.star].concat((World.galaxy().real || G).filter(s => s.id !== ship.star).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y)).slice(0, NEAR_STARS).map(s => s.id));
     for (const star of stars) {
       const sys = systemOf(G[star]); let best = null;
       for (const b of (sys.bodies || sys.planets)) {

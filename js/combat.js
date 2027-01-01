@@ -54,6 +54,7 @@ const Combat = (() => {
       hp: st.durability,                       // «защита» = прочность всех модулей (§7.4.1)
       accel: st.accel,                         // «скорость» в бою — это ускорение: кто быстрее разгоняется
       radar: st.range,
+      ecm: designPlaced(design).filter(m => m.key === 'ecm').reduce((s, m) => s + m.tier, 0),   // Σ уровней модулей РЭБ — для боевой силы (power)
       maxRange: guns.reduce((s, g) => Math.max(s, g.range), 0),
       minRange: guns.reduce((s, g) => Math.min(s, g.range), Infinity),
     };
@@ -89,6 +90,25 @@ const Combat = (() => {
   }
   // Один корабль тоже «сторона» — чтобы дальше не разбирать два случая.
   const asSide = x => (x && x.dpsAt) ? x : side([x]);
+
+  // ---------- ЕДИНАЯ БОЕВАЯ СИЛА (слова пользователя 2027-01-01: «нужна формула расчёта боевых сил, зависящих от огневой мощи, РЭБ, прочности и скорости»;
+  // «она будет единая для всех оценок ИИ») ----------
+  //   сила = √(Σ урон в секунду × Σ прочность) × (разгон ÷ A0)^SPEED_K × (1 + ECM_K × Σ уровней РЭБ)
+  // Корень из «урон × прочность» (Ланчестер: кто кого успевает убить — тот же размен, что trade) — сила растёт с числом кораблей линейно: вдвое больше
+  // одинаковых кораблей — вдвое сильнее. Урон — на нулевой дистанции без спада (все орудия, перезарядка), прочность — нынешняя (p.hp, у повреждённого
+  // меньше), разгон — средний по стороне (строй идёт со средним), РЭБ — всех кораблей. Сторона сильнее другой в k раз — её сила больше в k раз.
+  // A0, SPEED_K, ECM_K — ДОПУЩЕНИЯ. Этой формулой меряют: нападение враждебных NPC (system.js hostileStep), пиратство вольных (Npc.Free), штурм мёртвых
+  // станций колониями NPC (Npc.raidStep).
+  const POWER = { A0: 20, SPEED_K: 0.3, ECM_K: 0.1 };
+  function power(x) {
+    const L = !x ? [] : Array.isArray(x) ? x : x.list || [x];
+    if (!L.length) return 0;
+    let dps = 0, hp = 0, acc = 0, ecm = 0;
+    for (const p of L) { for (const g of p.guns || []) dps += g.burst / Math.max(1e-6, g.cycle); hp += p.hp || 0; acc += p.accel || 0; ecm += p.ecm || 0; }
+    return Math.sqrt(dps * hp) * Math.pow(Math.max(0.05, acc / L.length / POWER.A0), POWER.SPEED_K) * (1 + POWER.ECM_K * ecm);
+  }
+  // сила сборок по именам (гарнизон данжа, флот колонии): профиль — компоненты 1 уровня, как у остальных оценок
+  const powerOf = (tbl, designs) => power(designs.map(d => typeof d === 'string' ? findDesign(d) : d).filter(Boolean).map(d => profile(tbl, d, 1)));
 
   // ---------- Тактика: на какой дистанции держаться ----------
   // Перебираем дистанции от нуля до самой дальней стрельбы любой из сторон и выбираем по тактике.
@@ -215,7 +235,7 @@ const Combat = (() => {
   };
   const locked = (ship, t) => lockLeft(ship, t) > 0;
 
-  return { SPIN, SPINS, TACTICS, TACTIC_NAME, profile, dpsAt, side, pickRange, trade, matrix,
+  return { power, powerOf, POWER, SPIN, SPINS, TACTICS, TACTIC_NAME, profile, dpsAt, side, pickRange, trade, matrix,
     hit, lockLeft, locked,
     decide, boardRun };
 })();

@@ -69,7 +69,51 @@ function stationSurface(body) {
     volcanic: 0, pressure: 1, radiation: 0, toxicity: 0, tempK: 288, optimal: true }, hexes };
 }
 
+// СЫРЬЁ ПЛАНЕТ ТОЧЕК ИНТЕРЕСА (слова пользователя 2027-01-01: мёртвая планета — «ресурсов мало, в основном пустая порода, но бывают редкие ресурсы»;
+// разрушенная система — «доля редких ресурсов там больше»; «ресурсы на них не вписываются в общий баланс ресурсов»): обычная раскладка × k, порода
+// прибавляет недостающее; с шансом rare на гексе — осмирид или родий 10–40. СВОЙ rng — раскладка rng поверхности не сдвигается. Числа — ДОПУЩЕНИЯ (gen.js POI_SYS.res).
+function poiExtras(hexes, planet, gstar) {
+  const P = planet.poiRes; if (!P) return;
+  const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(planet.index + 7, 0x3c6ef372) ^ 0x9015) >>> 0));
+  for (const h of hexes) {
+    let cut = 0; for (const k in h.res) { const v = Math.round(h.res[k] * P.k); cut += h.res[k] - v; if (v > 0) h.res[k] = v; else delete h.res[k]; }
+    h.waste = Math.min(100, (h.waste || 0) + Math.round(cut));
+    if (rng() < P.rare) { const key = rng() < 0.6 ? 'osmirid' : 'rhodium'; h.res[key] = (h.res[key] || 0) + Math.round(10 + rng() * 30); }
+  }
+}
+// ПАЛУБЫ МЁРТВОЙ СТАНЦИИ (слова пользователя 2027-01-01: «станция имеет небольшое число установленных и сохранившихся модулей, которые можно разобрать после
+// посадки и получить ресурсы; для разбора используются буры, так же как и для добычи; часть палуб находится под охраной роботов (гарнизон), так что разборка
+// несёт риски»): палуба станции (stationSurface) с долей RUIN.mod несёт 1–2 модуля корабля (SHIP_PARTS, кроме реактора) уровня 1–3, сохранность 30–100 %:
+// на палубе — их компоненты (struct2, compute1…), их снимает съём бурами (Ship.harvest). Доля RUIN.guard таких палуб — под охраной гарнизона (h.guard).
+// Разобранное и откуп — в мире (World.ruinTaken): поверхность станции выводится из seed, а снятое вычитается. Своим rng. Доли — ДОПУЩЕНИЯ.
+// Уровень данжа (gen.js DUNGEON, ruinLevel): доля палуб с модулями и их уровни. ПАЛУБА 0 — СКЛАД СТАНЦИИ (слово пользователя: «трофей, что есть в трюме — на
+// складе станции, помимо ресурсов, что могут лежать там, и игрок может их забрать»): сырьё на DUNGEON.stock (виды — случайно из сырья, кроме антиматерии)
+// и трофей (блок информации или модуль ИИ) — забираются без буров (Ship.ruinLoot), трофей — для задания на рейд.
+const RUIN = { guard: 0.35 };
+function ruinSurface(body, gstar) {
+  const S = stationSurface(body), rng = mulberry32(hashSeed((gstar.seed ^ 0x5a1f0e) >>> 0)), P = SHIP_PARTS.filter(p => p.key !== 'reactor_atomic');
+  const L = body.level || ruinLevel(gstar) || 1, D = DUNGEON.levels[L - 1];
+  const store = S.hexes[0]; store.store = true; store.level = L; store.relic = DUNGEON.relics[Math.floor(rng() * DUNGEON.relics.length)];
+  { const raws = RESOURCES.filter(r => r.key !== 'antimatter').map(r => r.key); let left = D.stock;
+    while (left > 0) { const k = raws[Math.floor(rng() * raws.length)], q = Math.min(left, Math.round(D.stock * (0.15 + 0.35 * rng()))); store.res[k] = (store.res[k] || 0) + q; left -= q; } }
+  for (const h of S.hexes) {
+    h.ruin = true; if (h.store || rng() >= D.mod) continue;
+    const mods = [];
+    for (let m = rng() < 0.3 ? 2 : 1; m > 0; m--) {
+      const u = rng(), p = P[Math.floor(rng() * P.length)], tier = u < D.tiers[0] ? 1 : u < D.tiers[0] + D.tiers[1] ? 2 : 3, keep = 0.3 + 0.7 * rng();
+      for (const ck in p.comp) { const v = Math.round(p.comp[ck] * keep); if (v > 0) h.res[ck + tier] = (h.res[ck + tier] || 0) + v; }
+      mods.push(p.name + ' ' + tier + ' ур. (' + Math.round(keep * 100) + ' %)');
+    }
+    h.salvage = mods; if (rng() < (D.guardShare != null ? D.guardShare : RUIN.guard)) h.guard = true;
+  }
+  const T = typeof World !== 'undefined' && World.ruinTaken ? World.ruinTaken(gstar.id) : null;
+  if (T) for (const h of S.hexes) { const t = T[h.q]; if (!t) continue;
+    for (const k in t.got || {}) { h.res[k] = (h.res[k] || 0) - t.got[k]; if (!(h.res[k] > 0.5)) delete h.res[k]; }
+    if (t.paid) h.guardPaid = true; if (t.relic) h.relicTaken = true; }
+  S.ruin = true; return S;
+}
 function generateSurface(planet, gstar) {
+  if (planet.ruin) return ruinSurface(planet, gstar);
   if (planet.station) return stationSurface(planet);
   if (planet.sector) return fieldSurface(planet);
   // У газового гиганта твёрдой поверхности нет, но гексы есть: это верхние слои атмосферы,
@@ -96,6 +140,7 @@ function generateSurface(planet, gstar) {
   distributeHexResources(hexes, planet, gstar, R);   // может поменять местность (океан, водородное море)
   beltExtras(hexes, planet, gstar);                  // криолёд на шапках и осмирид в горах пояса жизни
   debrisExtras(hexes, planet, gstar);                // крупный астероид поля обломков — осмирид и родий
+  poiExtras(hexes, planet, gstar);                   // планета точки интереса — своё сырьё (вне общего баланса)
   markFreshWater(hexes);
   return { radius: R, env, hexes };
 }
@@ -115,6 +160,7 @@ function surfaceEnv(p, rng) {
   const tectonic = { hot: rand(0.3, 0.8), rocky: rand(0.05, 0.35), cold: rand(0.02, 0.2), core: 0.05, asteroid: 0, gas: 0 }[p.type];
   // −1 холодная целиком, 0 нейтрально, +1 жаркая (по температуре планеты, 288 K — земная).
   const heatBias = Math.min(1, Math.max(-1, (p.tempK - 288) / 250));
+  if (p.dead) return { water, life: false, atmo: false, tectonic: 0, heatBias };   // планета точки интереса: без атмосферы и вулканизма (броски rng те же)
   return { water, life, atmo, tectonic, heatBias };
 }
 

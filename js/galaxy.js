@@ -253,6 +253,24 @@
   const starPos = s => cam.toScreen(s.x * K, s.y * K);
   const zoomRel = () => cam.zoom / fitZoom();
   const DOT = { red: 0.9, yellow: 1.2, white: 1.2, blue: 1.7, neutron: 1, protostar: 1.4, blackhole: 1.6, nebula: 1.4 };
+  // ТОЧКИ ИНТЕРЕСА (galaxy-gen.js POI_KINDS, План «Точки интереса»; слово пользователя 2027-01-01: «делай такие объекты точками, и игроку не видно, что
+  // именно там»): на карте все виды — одинаковая тусклая серая точка без имени; что это, игрок узнаёт, побывав там (World.poiKnown('seen')). Мёртвая
+  // станция — не видна вовсе, пока нет кода маяка (World.poiSeen). Размер и яркость — ДОПУЩЕНИЯ.
+  const poiShown = () => true;
+  function drawPoi(s, p, scale) {
+    if (!World.poiSeen(s)) return;
+    ctx.fillStyle = 'rgba(150,158,172,0.6)'; ctx.beginPath(); ctx.arc(p.x, p.y, 0.7 * scale, 0, Math.PI * 2); ctx.fill();
+  }
+  // МЕТКИ ЦЕЛЕЙ «ПОЛУЧИТЬ ДАННЫЕ» (World.poiMarks): кольцо и подпись при любом приближении, пока игрок их не снимет (карточка цели)
+  function drawPoiMarks() {
+    if (!World.poiMarks) return;
+    ctx.save(); ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+    for (const m of World.poiMarks()) { const s = gal.stars[m.id]; if (!s) continue; const p = starPos(s), col = m.kind === 'gate' ? '#5fe0ff' : '#9fffd0';
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p.x, p.y - 11); ctx.lineTo(p.x, p.y - 7); ctx.moveTo(p.x, p.y + 7); ctx.lineTo(p.x, p.y + 11); ctx.moveTo(p.x - 11, p.y); ctx.lineTo(p.x - 7, p.y); ctx.moveTo(p.x + 7, p.y); ctx.lineTo(p.x + 11, p.y); ctx.stroke();
+      const t = (m.kind === 'gate' ? 'Врата · ' : 'Станция · ') + s.name; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(4,7,16,0.85)'; ctx.strokeText(t, p.x, p.y - 15); ctx.fillStyle = col; ctx.fillText(t, p.x, p.y - 15); }
+    ctx.restore();
+  }
   const MAP_COLOR = { nebula: '#d08cff' }; // у туманности на карте свой цвет, а не цвет звезды внутри
 
   // ЛИНИИ ПОРТАЛОВ (решение пользователя 2026-12-11: «звёзды, соединённые порталами, — линии, чтоб показывать,
@@ -344,6 +362,7 @@
     for (const s of gal.stars) {
       const p = starPos(s);
       if (p.x < -10 || p.y < -10 || p.x > cam.W + 10 || p.y > cam.H + 10) continue;
+      if (s.poi) { drawPoi(s, p, scale); continue; }
       const k = s.type.key, r = DOT[k] * scale;
       if (k === 'blackhole') {
         // Чёрная дыра — неброско: маленькая тёмная точка с тонким тусклым ободком,
@@ -367,6 +386,7 @@
 
     drawStreams(scale);
     drawHoles(holes);
+    drawPoiMarks();
     drawPortalLinks();
 
     // Подписи при сильном приближении.
@@ -376,7 +396,7 @@
       ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(4,7,16,0.85)'; ctx.fillStyle = 'rgba(215,228,248,0.92)';
       for (const s of gal.stars) {
         const p = starPos(s);
-        if (p.x < 0 || p.y < 0 || p.x > cam.W || p.y > cam.H) continue;
+        if (p.x < 0 || p.y < 0 || p.x > cam.W || p.y > cam.H || (s.poi && !World.poiKnown('seen', s.id))) continue;
         ctx.strokeText(s.name, p.x, p.y + 14); ctx.fillText(s.name, p.x, p.y + 14);
       }
     }
@@ -797,6 +817,7 @@
   function starAt(sx, sy) {
     let best = null, bd = 16;
     for (const s of gal.stars) {
+      if (s.poi && !World.poiSeen(s)) continue;
       const p = starPos(s), d = Math.hypot(p.x - sx, p.y - sy);
       if (d < bd) { best = s; bd = d; }
     }
@@ -820,7 +841,7 @@
     const cur = World.currentStar();
     $('h-star').textContent = 'Галактика';
     $('h-seed').textContent = '#' + gal.seed;
-    $('h-class').textContent = `Звёзд: ${gal.stars.length} · секторов: ${Object.keys(gal.sectors).length}`;
+    $('h-class').textContent = `Звёзд: ${(gal.real || gal.stars).length} · точек интереса: ${(gal.pois || []).length} · секторов: ${Object.keys(gal.sectors).length}`;
     $('h-gal').textContent = travel ? travelText() : `Корабль у звезды ${cur.name} (сектор ${cur.sectorKey})`;
   }
 
@@ -874,11 +895,12 @@
       const here = s.id === cur.id;
       const counts = {};
       for (const p of sys.planets) counts[p.type] = (counts[p.type] || 0) + 1;
-      $('c-swatch').style.background = s.type.key === 'blackhole'
+      $('c-swatch').style.background = s.poi && !World.poiKnown('seen', s.id) ? 'radial-gradient(circle, #96a0b0 30%, transparent 60%)' : s.type.key === 'blackhole'
         ? 'radial-gradient(circle, #000 45%, #ff9a3c 60%, transparent 72%)'
         : `radial-gradient(circle at 40% 40%, #fff, ${MAP_COLOR[s.type.key] || s.type.color} 55%, transparent 75%)`;
-      $('c-name').textContent = s.name;
-      $('c-type').textContent = s.type.name + (s.inArm ? ' · рукав' : '') + (s.bh ? ' · донор чёрной дыры' : '');
+      const poiHid = s.poi && !World.poiKnown('seen', s.id);   // точка интереса до посещения — без имени и вида
+      $('c-name').textContent = poiHid ? 'Неизвестный объект' : s.name;
+      $('c-type').textContent = (poiHid ? 'Точка в межзвёздной пустоте' : s.type.name) + (s.inArm ? ' · рукав' : '') + (s.bh ? ' · донор чёрной дыры' : '');
       $('c-facts').innerHTML =
         `<div><span>Зона</span>${GALAXY_ZONES[s.zone - 1].name}</div>` +
         `<div><span>Сектор</span>${s.sectorKey}</div>` +
@@ -914,7 +936,12 @@
             ? `<div class="wide"><span>Совет</span>На максимальной скорости корабль этот перелёт не тянет: в баке ${f(have)}. Летите экономно (ползунок «Цена скорости» — сколько топлива готовы отдать за скорость). Быстро смогут корабли с бо́льшим запасом топлива или сильнее реактором.</div>`
             : fastShort && ecoShort ? `<div class="wide"><span>Совет</span>Топлива не хватит даже экономно: в баке ${f(have)}. Заправьтесь при посадке.</div>` : '');
         })());
-      $('c-desc').innerHTML = `Планет: ${sys.planets.length} — ` +
+      const mk = s.poi && World.poiMarks ? World.poiMarks().find(m => m.id === s.id) : null, unmark = mk ? '<div><button type="button" onclick="World.poiUnmark(' + s.id + ');location.reload()">Снять метку</button></div>' : '';
+      if (s.poi && !World.poiKnown('seen', s.id)) $('c-desc').innerHTML = '<div>' + (mk ? (mk.kind === 'gate' ? 'Звёздные врата — по данным маяка мёртвой станции' : 'Мёртвая станция — по данным маяка') : 'Что здесь — неизвестно: звезды нет, приборы видят только точку. Узнать можно, долетев.') + '</div>' + unmark;
+      else if (s.poi) $('c-desc').innerHTML = '<div>' + s.type.desc + '</div>' + (s.poi === 'gate' ? '<div>' + (World.poiKnown('gate', s.id) ? 'Код этих врат известен' : 'Код врат неизвестен — узнать его можно, только побывав у них') + '</div>' : '') +
+        (sys.planets.length ? '<div>' + sys.planets.filter(p => p.type !== 'asteroid').length + ' планет, ' + sys.planets.filter(p => p.type === 'asteroid').length + ' астероидных полей</div>' : '') +
+        (s.am ? '<div>Появляется антиматерия</div>' : '') + unmark;
+      else $('c-desc').innerHTML = `Планет: ${sys.planets.length} — ` +
         Object.entries(counts).map(([k, n]) => `${PLANET_TYPES[k].name.toLowerCase()} ${n}`).join(', ') +
         (s.bh ? `<div class="bhwarn">Чёрная дыра ${gal.stars[s.bh.id].name} вытягивает вещество звезды. Индекс влияния ${fmt(s.bh.index)} — мир нестабилен: жизни нет, больше антиматерии, изотопов и трития, меньше водорода и силикатов.</div>` : '');
       // Кнопка «Экономно» скрыта, когда экономить нечего (реактор кормит двигатели): полёт был бы

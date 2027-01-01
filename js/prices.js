@@ -119,7 +119,7 @@
     const sum = {}, max = {}, perPlanetBest = {}, groupSum = { s: 0, c: 0, e: 0, b: 0 };
     const groupBest = { s: [], c: [], e: [], b: [] };
     let hexes = 0, planets = 0;
-    for (let i = 0; i < gal.stars.length && planets < limit; i++) {
+    for (let i = 0; i < (gal.real || gal.stars).length && planets < limit; i++) {
       const sys = generateSystem(gal.stars[i]);
       for (const pl of sys.planets) {
         if (planets >= limit) break;

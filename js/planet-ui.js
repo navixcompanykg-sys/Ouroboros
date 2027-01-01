@@ -125,7 +125,9 @@ const PlanetUI = (() => {
     // поле автоуправления в работе — не сбивать ввод; только ПОЛЕ ввода (жалоба пользователя 2026-12-30 «кнопка Добыча не кликабельна»: фокус оставался на
     // нажатой кнопке вкладки, и склад переставал перерисовываться)
     { const a = document.activeElement; if (!(a && $('p-rb').contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))) put('p-rb', panelStock()); }
-    put('vtabs', SECTIONS.map(v => '<button class="vt' + (view === v[0] && sectOpen ? ' on' : '') +
+    if (ctxRef && ctxRef.planet && ctxRef.planet.ruin) for (const id of ['p-rt', 'p-rm', 'p-rb']) { const e = $(id); if (e) e.style.display = 'none'; }   // панели колонии, зданий и склада — не у мёртвой станции
+    put('vtabs', SECTIONS.filter(v => !(ctxRef && ctxRef.planet && ctxRef.planet.ruin)).map(v =>   // мёртвая станция — без разделов (слово пользователя 2027-01-01: «убери их вовсе, она же мёртвая»)
+ '<button class="vt' + (view === v[0] && sectOpen ? ' on' : '') +
       '" data-view="' + v[0] + '">' + v[1] + '</button>').join(''));
     if (PlanetUI.renderLayersHook) PlanetUI.renderLayersHook();   // кнопки слоёв живут в панели планеты
     stackPanels();                                                // нижние панели — сразу под верхними
@@ -205,10 +207,10 @@ const PlanetUI = (() => {
       row('Баланс', n0(Math.round(World.crypto != null ? World.crypto : (col ? col.crypto : 0))) + ' крипты') +
       '</div>' +
       '<div class="acts">' +
-      '<button data-go="system">Система</button>' +
-      '<button data-go="galaxy">Галактика</button>' +
+      (ctxRef.planet.ruin ? '<button data-go="ruindata">Получить данные</button>' : '<button data-go="system">Система</button>' +
+      '<button data-go="galaxy">Галактика</button>') +
       '<button data-go="takeoff" class="primary">' + (st ? 'Отстыковка' : 'Взлёт') + '</button>' +
-      repairBtn() +
+      (ctxRef.planet.ruin ? '' : repairBtn()) +
       '</div>' +
       '<div class="acts" id="layers"></div>';
   }
@@ -281,7 +283,8 @@ const PlanetUI = (() => {
   const GAP = 10;
   // ТЕЛЕФОН: панели не стоят по углам, а показываются по одной листом под картой (css/style.css, то же условие @media).
   const PHONE_MQ = window.matchMedia('(max-width: 700px), (max-height: 520px)'), PNL_KEY = 'ouro.v3.planetPanel';
-  const pnlTabs = () => [['p-lt', ctxRef.planet.station ? 'Станция' : 'Планета'], ['p-lb', 'Корабли'], ['p-rt', 'Колония'], ['p-rm', 'Здания'], ['p-rb', 'Склад']];
+  const pnlTabs = () => [['p-lt', ctxRef.planet.station ? 'Станция' : 'Планета'], ['p-lb', 'Корабли'], ['p-rt', 'Колония'], ['p-rm', 'Здания'], ['p-rb', 'Склад']]
+    .filter(() => !ctxRef.planet.ruin);   // мёртвая станция — без вкладок: только сведения о станции, палубы и «Разобрать» (слово пользователя 2027-01-01)
   function setPnl(id) { if (id) document.body.dataset.pnl = id; else delete document.body.dataset.pnl; }
   { let p = null; try { p = localStorage.getItem(PNL_KEY); } catch (_) { /* хранилище закрыто — вид по умолчанию */ } setPnl(p == null ? 'p-lt' : p); }
   $('ptabs').addEventListener('click', e => {
@@ -292,6 +295,7 @@ const PlanetUI = (() => {
   });
   PHONE_MQ.addEventListener('change', () => { if (ctxRef) render(); });
   function stackPanels() {
+    if (ctxRef && ctxRef.planet && ctxRef.planet.ruin && document.body.dataset.pnl !== 'p-lt') setPnl('p-lt');   // мёртвая станция: вкладок нет, панель станции (Отстыковка) — всегда
     $('ptabs').innerHTML = PHONE_MQ.matches ? pnlTabs().map(([id, name]) => '<button class="vt' + (document.body.dataset.pnl === id ? ' on' : '') +
       '" data-pnl="' + id + '">' + name + '</button>').join('') : '';
     if (PHONE_MQ.matches) return;
@@ -522,9 +526,23 @@ const PlanetUI = (() => {
       '<div class="sub">' + (h.deck ? ctxRef.planet.name : 'Гекс ' + h.q + ', ' + h.r) + (h.crater ? ' · кратеры' : '') +
       (h.fresh ? ' · пресная вода' : '') + (h.deposits ? ' · месторождение' : '') + '</div>';
 
+    // 0. ПАЛУБА МЁРТВОЙ СТАНЦИИ (surface.js ruinSurface): уцелевшие модули, охрана, компоненты — разбираются бурами (Ship.harvest)
+    if (h.ruin) {
+      const C = Object.keys(h.res || {}).filter(k => h.res[k] >= 1), nm = k => Colony.compName(k.slice(0, -1), +k.slice(-1)) || k;
+      if (h.store) {   // склад станции: сырьё и трофей — забираются без буров (Ship.ruinLoot)
+        const rn = k => (RAW_ALL.find(r => r.key === k) || {}).name || nm(k), S0 = Object.keys(h.res || {}).filter(k => h.res[k] >= 1);
+        out += '<div class="sect"><div class="rg-h">Склад станции · уровень данжа ' + (h.level || 1) + '</div>' +
+          (S0.length ? '<div class="kv">' + S0.map(k => '<span>' + rn(k) + '</span><b>' + n0(h.res[k]) + '</b>').join('') + '</div>' : '<div class="note">Сырья нет.</div>') +
+          '<div class="note">' + (h.relic && !h.relicTaken ? 'Трофей: <b>' + h.relic + '</b> — его ждут по заданиям на рейд (столицы фракций, торговые и пиратские станции).' : 'Трофея нет — его уже забрали.') + '</div>' +
+          '<div class="actions"><button data-act="ruinloot" class="primary"' + (S0.length || (h.relic && !h.relicTaken) ? '' : ' disabled') + '>Забрать со склада</button></div></div>';
+      } else
+      out += '<div class="sect"><div class="rg-h">Уцелевшее на палубе</div>' + (h.salvage ? '<div class="note">' + h.salvage.join(', ') + '</div>' : '<div class="note">Ничего не сохранилось.</div>') +
+        (C.length ? '<div class="kv">' + C.map(k => '<span>' + nm(k) + '</span><b>' + n0(h.res[k]) + '</b>').join('') + '</div>' : h.salvage ? '<div class="note">Палуба разобрана.</div>' : '') +
+        (h.guard && !h.guardPaid ? '<div class="note" style="color:#ff9a8a">Палубу охраняет гарнизон килеоботов: первая разборка — стычка (50 боеприпасов, иначе погибнет колонист, а без колонистов — экипаж).</div>' : '') + '</div>';
+    }
     // 1. что лежит на гексе
     const res = RESOURCES.filter(r => h.res[r.key] > 0);
-    if (!h.deck || res.length) out += '<div class="sect"><div class="rg-h">Сырьё на ' + (h.deck ? 'палубе' : 'гексе') + '</div>' +
+    if (!h.ruin && (!h.deck || res.length)) out += '<div class="sect"><div class="rg-h">Сырьё на ' + (h.deck ? 'палубе' : 'гексе') + '</div>' +
       (res.length ? '<div class="kv">' + res.map(r =>
         '<span>' + r.name + (h.deposits && h.deposits.includes(r.key) ? ' ◆' : '') + '</span><b>' +
         n0(h.res[r.key]) + '</b>').join('') + '</div>'
@@ -533,7 +551,7 @@ const PlanetUI = (() => {
 
     // 1б. ДОБЫЧА КОРАБЛЁМ С ЭТОГО ГЕКСА (слово пользователя 2026-12-19: «при щелчке на гекс нет кнопки добывать») — те же действия, что
     // в разделе «Управление» (act: harvest / park / unpark → Ship.harvest), чужая планета — отказ с причиной (Colony.foreign).
-    if (!h.deck) {                                     // с палубы станции корабль не копает
+    if (!h.deck || (h.ruin && h.salvage)) {            // с палубы станции корабль не копает; мёртвую станцию — разбирает
       const ship = World.active(), st = Ship.stats(tbl, ship);
       const here = ship.star === ctxRef.gstar.id && ship.planet === ctxRef.planet.index && (ship.landed || lowOrbit);
       const fo = Colony.foreign(Colony.shipOwner(ship), ctxRef.gstar.id, ctxRef.planet.index);
@@ -552,7 +570,7 @@ const PlanetUI = (() => {
         const parked = ship.mine && ship.mine.q === h.q && ship.mine.r === h.r;
         mine = '<div class="kv"><span>Отдаст кораблю за съём</span><b>' + n0(y) + ' ед.</b></div>' +
           '<div class="actions"><button data-act="harvest" class="primary" ' + (wait || free <= 0 ? 'disabled' : '') + '>' +
-          (wait ? 'Быстрый съём через ' + Math.floor(wait / 60) + ':' + String(wait % 60).padStart(2, '0') : free <= 0 ? 'Трюм полон' : lowOrbit ? 'Зачерпнуть газ' : 'Снять добычу') + '</button>' +   // отсчёт до следующего такта — окно перерисовывается раз в секунду
+          (wait ? 'Быстрый съём через ' + Math.floor(wait / 60) + ':' + String(wait % 60).padStart(2, '0') : free <= 0 ? 'Трюм полон' : h.ruin ? 'Разобрать' : lowOrbit ? 'Зачерпнуть газ' : 'Снять добычу') + '</button>' +   // отсчёт до следующего такта — окно перерисовывается раз в секунду
           '<button data-act="' + (parked ? 'unpark' : 'park') + '">' + (parked ? 'Снять с добычи' : 'Добывать до полного трюма') + '</button></div>' +
           (parked ? '<div class="note">Корабль стоит на этом гексе и берёт добычу каждые 10 минут до полного трюма (пока есть пища и топливо).</div>'
             : wait ? '<div class="note">С этого гекса в этом такте уже снимали. Оставьте корабль на добыче — он снимет сам в следующий такт и дальше до полного трюма.</div>' : '');
@@ -1377,6 +1395,10 @@ const PlanetUI = (() => {
       }
       if (b.dataset.go) {                       // переходы из панели планеты
         if (b.dataset.go === 'system') location.href = World.systemUrl(ctxRef.gstar.id);
+        if (b.dataset.go === 'ruindata') {   // «Получить данные» мёртвой станции: ближайшая станция и врата — сообщением и метками на карте галактики
+          const r = World.poiData(ctxRef.gstar.id), at = x => x ? x.s.name + ' — ' + x.kpc.toFixed(2).replace('.', ',') + ' кпк, сектор ' + x.s.sectorKey + ', x ' + x.s.x.toFixed(2).replace('.', ',') + ' · y ' + x.s.y.toFixed(2).replace('.', ',') + ' кпк' : 'нет';
+          alert('Данные маяка станции:\nближайшая станция: ' + at(r && r.ruin) + '\nближайшие врата: ' + at(r && r.gate) + '\nОбе цели отмечены на карте галактики — метку снимает кнопка в карточке цели.');
+        }
         else if (b.dataset.go === 'galaxy') location.href = World.galaxyUrl();
         else if (b.dataset.go === 'takeoff') location.href = World.systemUrl(ctxRef.gstar.id) + '&takeoff=1';
         return;
@@ -1479,8 +1501,10 @@ const PlanetUI = (() => {
     if (a === 'shipmenu') { location.href = 'ship.html?ship=' + ship.id; return; }
     if (a === 'harvest' && sel) {
       const r = Ship.harvest(tbl, ship, sel, ctxRef.gstar.id, ctxRef.planet.index, Date.now());
-      if (r.err) alert(r.err);
+      if (r.err) alert(r.err); else if (r.guard) alert(r.guard);   // стычка с гарнизоном палубы мёртвой станции
     }
+    if (a === 'ruinloot') { const r = Ship.ruinLoot(tbl, ship, ctxRef.gstar.id, ctxRef.planet.index, ctxRef.surf);
+      if (r.err) alert(r.err); else alert('Со склада станции: ' + (Object.keys(r.got).length ? Object.entries(r.got).map(([k, n]) => ((RAW_ALL.find(x => x.key === k) || {}).name || k) + ' ' + n).join(', ') : 'сырья не взято') + (r.relic ? '\nТрофей: ' + r.relic.name : '')); }
     if (a === 'park' && sel) Ship.park(ship, sel.q, sel.r);
     if (a === 'unpark') Ship.park(ship, null);
     if (a === 'unload' && col) Ship.unload(ship, col);

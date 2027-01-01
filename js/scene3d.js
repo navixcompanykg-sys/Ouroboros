@@ -319,6 +319,18 @@ const Scene3D = (() => {
       if (kind === 'blackhole') {
         starG.add(new THREE.Mesh(sphere, new THREE.MeshBasicMaterial({ color: '#000000' })));
         for (const [a, b, op] of [[1.15, 1.7, 0.85], [1.7, 2.5, 0.45], [2.5, 3.4, 0.18]]) { const g = new THREE.RingGeometry(a, b, 96); g.rotateX(Math.PI / 2 - 0.25); starG.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: st.color, transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }))); }
+      } else if (st.poi) {
+        // ЦЕНТР ТОЧКИ ИНТЕРЕСА (как drawPoiCenter в system.js; размеры — в радиусах центра): мёртвая планета и поле — пусто (первый ребёнок — пустышка:
+        // его крутит кадр); станция — кольцо со ступицей и огнём маяка; врата — стоячее кольцо с тёмной гладью; распад — два ядра в зареве; карлик — белая точка в облаке
+        const flat = (a, b, color, op, up) => { const out = new THREE.Group(); for (const f of [0, Math.PI]) { const g = new THREE.RingGeometry(a, b, 96); if (!up) g.rotateX(-Math.PI / 2 + f); else g.rotateY(f);
+          out.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: op < 1, opacity: op, depthWrite: op >= 1 }))); } return out; };
+        const ball = (k, color, x) => { const m = new THREE.Mesh(sphereS, new THREE.MeshBasicMaterial({ color })); m.scale.setScalar(k); m.position.x = x || 0; return m; };
+        const k = st.poi;
+        if (k === 'ruin') { const b = spr('#9fffd0', 0.9, 0.9); b.position.set(0.9, 0.2, -0.9); starG.add(b); }   // станция — тело (stMesh), здесь огонь маяка
+        else if (k === 'gate') { starG.add(flat(0.8, 1, '#5fe0ff', 1, true)); starG.add(flat(0, 0.8, '#081428', 0.85, true)); starG.add(spr('#5fe0ff', 4, 0.5)); }
+        else if (k === 'wreck') { starG.add(ball(0.75, '#fff6e6', -0.55)); starG.add(ball(0.6, '#eaf2ff', 0.6)); starG.add(spr('#ffa050', 14, 0.8)); }
+        else if (k === 'dwarf') { starG.add(ball(0.6, '#ffffff')); starG.add(spr('#a8c4ff', 18, 0.7)); }
+        else starG.add(new THREE.Group());
       } else {
         starG.add(new THREE.Mesh(sphere, new THREE.MeshBasicMaterial({ map: starTexture(st) })));
         starG.add(spr(st.color, kind === 'neutron' ? 14 : kind === 'protostar' ? 12 : 8, 0.85));

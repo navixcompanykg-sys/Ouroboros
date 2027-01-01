@@ -78,7 +78,7 @@
   // не уходят на сервер: обёртки сети сами (сделки — /api/rpc) и чтение/служебное
   const NO_SEND = new Set(['World.towSync', 'Ship.advance', 'Colony.advance', 'Colony.refitStep', 'Ship.rememberHull', 'Ship.ensureStart', 'Ship.ensureStartColony']);   // такты — сервер ведёт сам
 
-  const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart'];   // фракция и дипломатия — свои у игрока (Dip)
+  const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart', 'poiKnown', 'poiMarks', 'raids'];   // фракция и дипломатия — свои у игрока (Dip); коды маяков и врат — свои (poiKnown)
   const designs = () => localStorage.getItem('ouro.v3.ships');
   // ---------- предметы общего мира и их адреса (game-server.js entity) ----------
   let where = new Map();

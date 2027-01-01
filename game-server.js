@@ -24,7 +24,7 @@ const ROOT = __dirname, DATA = path.join(ROOT, 'data'), FILE = path.join(DATA, '
 const PORT = +process.env.PORT || 8080;
 const TICK_MS = 5000, SAVE_MS = 60000, ONLINE_MS = 30000, BEAT_BUDGET = 400;
 // ключи состояния мира (World), которые принадлежат игроку; прочие — общие. warm — прокрутка мира страницей, у сервера своя.
-const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart'];   // фракция и дипломатия — свои у игрока (Dip)
+const PLAYER_KEYS = ['me', 'star', 'trader', 'crypto', 'fleet', 'active', 'ship', 'col', 'travel', 'arrival', 'design', 'fuel', 'hostile', 'wrecks', 'faction', 'dip', 'pickStart', 'poiKnown', 'poiMarks', 'raids'];   // фракция и дипломатия — свои у игрока (Dip); коды маяков и врат — свои (poiKnown)
 const NOT_SHARED = new Set(PLAYER_KEYS.concat(['warm', 'clockAt', 'others', 'ext']));
 
 // ---------- код игры в отдельном контексте (как tools/game-run.js) ----------
@@ -417,7 +417,9 @@ const BAT_BACK_R = [10, 30];   // мировых ед. сверх полусек
 const BAT_FAR = () => 2 * ctx.radarRange(1);
 const activeOf = p => (p.slice.fleet || []).find(s => s.id === p.slice.active) || null;
 function npcShipAt(star, id) {   // корабль NPC (колония или торговец) у этой звезды по номеру — в мире сервера
-  return withView(beatView(), null, () => Npc.battleShips().find(x => x.ship.id === id && x.ship.star === star && !String(x.owner).startsWith('player:')) || null); }
+  return withView(beatView(), null, () => Npc.battleShips().find(x => x.ship.id === id && x.ship.star === star && !String(x.owner).startsWith('player:'))
+    || ((x => x && x.star === star && !x.ship.dead ? { ship: x.ship, owner: 'kileo:' + star } : null)(Npc.kileoById(id)))   // гарнизон мёртвой станции — создаётся по номеру
+    || null); }
 // Корабль игрока — запись боя (внешний, сторона side): место — из его движения на мгновение T, боезапас — трюм, прочность и щиты — из корабля.
 function playerEntry(p, sh, k, side, T) { const C = sh.cargo || {}, ammo = {}; for (const a of ['weapon1', 'weapon2', 'weapon3', 'energy1', 'energy2', 'energy3']) ammo[a] = C[a] || 0;
   const d = Math.max(0, Math.min(1.5, T - k.ts));

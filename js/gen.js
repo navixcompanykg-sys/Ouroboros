@@ -20,6 +20,7 @@ function hashSeed(h) {
 // СИСТЕМА ДЛЯ РАСЧЁТОВ — ОБЩАЯ, ИЗ ПАМЯТИ (ускорение прогона 2026-12-31): система звезды неизменна, а такт мира спрашивал её заново десятки тысяч раз (≈ 20 % времени).
 // Ответ — ТОЛЬКО ЧИТАТЬ; кому нужна своя копия (экран системы, бой) — generateSystem. Держим последние SYS_KEEP звёзд.
 const SYS_KEEP = 1000, sysKept = new Map();
+const systemForget = gstar => sysKept.delete(gstar);   // точка интереса переехала (World.poiRelocate) — система из памяти устарела
 function systemOf(gstar) {
   let s = sysKept.get(gstar); if (s) return s;
   s = generateSystem(gstar); if (sysKept.size >= SYS_KEEP) sysKept.delete(sysKept.keys().next().value);
@@ -27,6 +28,7 @@ function systemOf(gstar) {
 }
 // gstar — звезда из generateGalaxy: тип, имя, зона и seed уже заданы галактикой.
 function generateSystem(gstar) {
+  if (gstar.poi) return generatePoiSystem(gstar);
   const rng = mulberry32(gstar.seed);
   const rand = (a, b) => a + (b - a) * rng();
   const randInt = (a, b) => Math.floor(rand(a, b + 1));
@@ -160,6 +162,95 @@ function generateSystem(gstar) {
     galR, galAngle, zone, outer, radius: SYSTEM_RADIUS, comets, streams };
 }
 
+// ===== СИСТЕМА БЕЗ ЗВЕЗДЫ — ТОЧКА ИНТЕРЕСА (слова пользователя 2027-01-01, galaxy-gen.js POI_KINDS) =====
+// Тот же вид ответа, что у generateSystem; свой rng от seed точки. «Звезда» — центр системы: у мёртвой планеты, поля и станции — почти без массы
+// (поля и кометы почти неподвижны, тяги к центру нет), у врат — сами врата (размер — чуть меньше самой малой планеты, слово пользователя), у
+// разрушенной системы — распадающаяся звезда, у туманности — белый карлик. Планеты точек — мёртвые (p.dead: без атмосферы, без вулканизма, без
+// жизни); сырьё — по своему правилу (p.poiRes, surface.js poiExtras): «ресурсы на них не вписываются в общий баланс». Числа — ДОПУЩЕНИЯ.
+// УРОВНИ ДАНЖЕЙ — МЁРТВЫХ СТАНЦИЙ (слово пользователя 2027-01-01: «разные уровни данжей, от которого зависит класс и количество кораблей охраны и количество
+// награды; прикинь так, чтоб данж окупался хотя бы по цене боеприпасов»): уровень 1…5 — из seed станции и зоны (к центру галактики выше, ruinLevel).
+// guard — гарнизон килеоботов (сборки библиотеки; замер tools/dungeon.js — против него же ×2), mod — доля палуб с уцелевшими модулями, guardShare — доля их под охраной,
+// tiers — доли уровней модулей 1/2/3, stock — сырья на складе станции (палуба 0), reward — награда банка за трофей (задание на рейд). Числа подобраны
+// замером tools/dungeon.js (Журнал 2027-01-01): награда станции и трофея не меньше цены боезапаса боя и откупа охраняемых палуб. ДОПУЩЕНИЯ.
+const DUNGEON = { levels: [
+  { guard: ['Перехватчик', 'Перехватчик'], mod: 0.25, guardShare: 0.2, tiers: [0.85, 0.15, 0], stock: 400, reward: 300000 },
+  { guard: ['Клипер Охраны', 'Клипер Охраны', 'Клипер Охраны'], mod: 0.25, guardShare: 0.3, tiers: [0.6, 0.35, 0.05], stock: 800, reward: 600000 },
+  { guard: ['Эсминец Обороны', 'Эсминец Обороны', 'Клипер Охраны', 'Клипер Охраны'], mod: 0.3, guardShare: 0.35, tiers: [0.4, 0.45, 0.15], stock: 1500, reward: 1200000 },
+  { guard: ['Крейсер Ударный', 'Эсминец Обороны', 'Эсминец Обороны', 'Эсминец Ракетный'], mod: 0.35, guardShare: 0.4, tiers: [0.2, 0.5, 0.3], stock: 2500, reward: 2400000 },
+  { guard: ['Линкор', 'Крейсер Ударный', 'Крейсер Ударный', 'Эсминец Ракетный'], mod: 0.4, guardShare: 0.45, tiers: [0.1, 0.4, 0.5], stock: 4000, reward: 5000000 },
+], relics: ['Блок информации', 'Модуль ИИ'] };
+function ruinLevel(gstar) {
+  if (!gstar || gstar.poi !== 'ruin') return 0;
+  const u = mulberry32((gstar.seed ^ 0x1e7e1) >>> 0)();
+  return Math.max(1, Math.min(DUNGEON.levels.length, Math.round((gstar.zone || 1) * 0.8 + (u - 0.5) * 2.2)));
+}
+const POI_SYS = {
+  rogue: { fields: [1, 3], fieldA: [6, 40] },
+  field: { fields: [4, 8], fieldA: [3, 44] },
+  wreck: { planets: [2, 6], comets: 3, am: 0.6 },
+  dwarf: { streams: 4, am: 0.5 },
+  res: { rogue: { k: 0.25, rare: 0.12 }, wreck: { k: 0.8, rare: 0.35 }, lost: { k: 0.3, rare: 0.15 } },
+};
+function generatePoiSystem(gstar) {
+  const rng = mulberry32((gstar.seed ^ 0x5017c0de) >>> 0);
+  const rand = (a, b) => a + (b - a) * rng(), randInt = (a, b) => Math.floor(rand(a, b + 1));
+  const k = gstar.poi, T = gstar.type, C = POI_SYS[k] || {};
+  const star = { name: gstar.name, type: T, color: T.color, lum: T.lum, mass: T.mass, radius: T.radius, poi: k };
+  star.excl = Math.max(0.5, star.radius * 1.7);
+  const zone = GALAXY_ZONES[gstar.zone - 1], planets = [], letters = 'bcdefghijk', garrison = [];
+  let ruin = null;
+  const mk = (type, a, diameter, extra) => {
+    const i = planets.length, period = a > 0 ? 240 * Math.pow(a / AU, 1.5) / Math.sqrt(star.mass) * ORBIT_SLOW : Infinity, size = diameter * 12;
+    const p = Object.assign({ index: i, origin: null, name: gstar.name + ' ' + letters[i], type, a, d: a > 0 ? a / (AU * Math.sqrt(star.lum)) : 50,
+      r: size, diameter, hexRadius: planetHexRadius(diameter, type), ...planetPhysics(type, diameter), phase: rand(0, Math.PI * 2),
+      omega: isFinite(period) ? 2 * Math.PI / period : 0, period, tempK: a > 0 ? Math.max(3, Math.round(278 * Math.pow(star.lum, 0.25) / Math.sqrt(a / AU))) : 4,
+      habitable: false, life: 'none', dead: true, atmoChance: 0, composition: composition(type, T, zone, 'none', 0, gstar.r),
+      clearR: size * 2 + 8, orbitR: size * 1.2 + 1.5, moons: [] }, extra || {});
+    planets.push(p); return p;
+  };
+  const field = (a, rich) => { const p = mk('asteroid', a, 0.25, { origin: rng() < 0.5 ? 'debris' : 'primordial', poiRich: rich }); return p; };
+  if (k === 'rogue') {
+    mk(rng() < 0.6 ? 'cold' : 'core', 0, rand(0.55, 0.8), { poiRes: POI_SYS.res.rogue, center: true });
+    const n = randInt(...C.fields); for (let i = 0; i < n; i++) field(AU * rand(...C.fieldA), 1);
+  } else if (k === 'field') {
+    // «чем ближе к центру системы, тем гуще»: богатство поля × (1,6 − расстояние ÷ радиус системы)
+    const n = randInt(...C.fields); for (let i = 0; i < n; i++) { const a = AU * rand(...C.fieldA); field(a, 1.6 - a / SYSTEM_RADIUS); }
+  } else if (k === 'ruin') {
+    // МЁРТВАЯ СТАНЦИЯ — тело в центре (номер RUIN_INDEX, sysBody): к ней стыкуются, её палубы разбирают (surface.js ruinSurface); ГАРНИЗОН КИЛЕОБОТОВ
+    // (слова пользователя 2027-01-01: «назначаем гарнизон автоботов вооружённой охраны, которые патрулируют систему»; «килеоботами назовём»; «без содержания,
+    // это как данж в играх»; «атакуют всех, кого видят в радаре») — 2–4 корабля на кольцах патруля вокруг станции. Число, кольца и скорость — ДОПУЩЕНИЯ.
+    ruin = { index: RUIN_INDEX, station: true, starOrbit: false, ruin: true, type: 'station', name: gstar.name + ' — мёртвая станция', a: 0, d: 50, phase: 0,
+      omega: 0, period: Infinity, tempK: 4, r: 2.5, clearR: 6, orbitR: 4, radiusKm: 0, massE: 0, gSurf: 0, mu: 0, rReal: 0, habitable: false, life: 'none',
+      composition: {}, hexRadius: 0, moons: [] };
+    ruin.level = ruinLevel(gstar);   // гарнизон — по уровню данжа (DUNGEON)
+    DUNGEON.levels[ruin.level - 1].guard.forEach((design, n) => { const a = AU * rand(2, 14); garrison.push({ n, design, a, phase: rand(0, Math.PI * 2), dir: rng() < 0.5 ? -1 : 1, w: AU * rand(0.3, 0.8) / a }); });
+    if (gstar.variant === 1) for (let i = randInt(1, 3); i > 0; i--) field(AU * rand(4, 30), 1);
+    if (gstar.variant === 2) mk('cold', AU * rand(2, 6), rand(0.55, 0.75), { poiRes: POI_SYS.res.lost, lost: true });
+  } else if (k === 'wreck') {
+    let a = AU * rand(0.6, 1.5);
+    for (let i = randInt(...C.planets); i > 0; i--) { const t = ['core', 'hot', 'cold', 'rocky'][Math.floor(rng() * 4)]; mk(t, a, rand(...PLANET_DIAMETER[t]), { poiRes: POI_SYS.res.wreck }); a = a * rand(1.5, 2.1) + 15; if (a > SYSTEM_RADIUS * 0.9) break; }
+  }
+  planets.sort((x, y) => x.a - y.a).forEach((p, i) => { p.index = i; p.name = gstar.name + ' ' + letters[i]; });
+  const moons = [], sectors = [];
+  for (const p of planets) if (p.type === 'asteroid') {
+    generateField(gstar, star, p); if (p.poiRich) p.field.rich *= p.poiRich;
+    moons.push(...p.moons); sectors.push(...p.sectors);
+  }
+  // кометы и пыль: разрушенная — кометы ×C.comets, туманность — потоки ×C.streams (пылевые облака уходят за край: перигелий у карлика)
+  let comets = [], streams = [];
+  if (k === 'wreck' || k === 'dwarf') {
+    const times = k === 'wreck' ? C.comets : C.streams;
+    for (let j = 0; j < times; j++) { const sb = generateSmallBodies(Object.assign({}, gstar, { seed: (gstar.seed ^ Math.imul(j + 1, 0x68e31da4)) >>> 0 }), star);
+      const base = comets.length; comets.push(...sb.comets.map((c, q) => Object.assign(c, { name: c.name + (j ? '·' + j : '') })));
+      streams.push(...sb.streams.map(o => o.parent != null ? Object.assign({}, o, { parent: o.parent + base }) : o)); }
+    if (k === 'dwarf') comets = comets.slice(0, 2), streams = streams.map(o => Object.assign({}, o, { parent: o.parent != null && o.parent < 2 ? o.parent : null }));
+  }
+  if (C.am) gstar.am = C.am;   // антиматерия (antimatterAt): «здесь появляется антиматерия»
+  const outer = planets.length ? planets[planets.length - 1].a : SYSTEM_RADIUS * 0.6;
+  return { seed: gstar.seed, gstar, star, planets, moons, sectors, bodies: planets.concat(moons, sectors),
+    galR: gstar.r, galAngle: Math.atan2(gstar.y, gstar.x), zone, outer, radius: SYSTEM_RADIUS, comets, streams, poi: k, ruin, garrison };
+}
+
 // ---------- ЛУНЫ (ТЗ §5.9) ----------
 // НОМЕР ЛУНЫ В СИСТЕМЕ = 10 × (номер планеты + 1) + номер луны: у планеты 3 луны — 40…45. Планет не
 // больше 9 (номера 0…8), поэтому номера не пересекаются. По этому номеру луну находят колония,
@@ -222,8 +313,10 @@ function stationSlots(sys, pi, busy) {
   }
   return out;
 }
+const RUIN_INDEX = 2999;   // мёртвая станция точки интереса (generatePoiSystem)
 function sysBody(sys, i) {
   if (!sys || i == null) return null;
+  if (i === RUIN_INDEX) return sys.ruin || null;
   if (isStationIndex(i)) return stationBody(sys, i);
   if (isSectorIndex(i)) {
     const p = sys.planets[Math.floor((i - 100) / FIELD.sectors)];
@@ -652,11 +745,11 @@ function bhChannel(gstar, stars, radius) {
 // (d = 1,1, как у habitable 0,8…1,4: d = а. е. ÷ √светимости), σ = 0,45 по ln; не ближе двух запретных радиусов звезды и
 // не дальше последней орбиты планеты; угол — любой. Радиус растянут той же кривой, что орбиты (orbitSpread). Число за такт — по редкости (ANTIMATTER.perTick × индекс).
 function antimatterAt(gstar, sys, tick) {
-  if (!gstar.bh) return [];
+  const amK = gstar.bh ? gstar.bh.index : gstar.am || 0; if (!(amK > 0)) return [];
   const rng = mulberry32(hashSeed((gstar.seed ^ Math.imul(tick | 0, 0x2c1b3c6d) ^ 0x7a17) >>> 0));
   const lum = sys.star.lum, hz = 1.1 * AU * Math.sqrt(lum);
   const rMin = Math.max(2 * (sys.star.excl || 0), 0.15 * AU), rMax = Math.max(rMin * 1.5, sys.outer);
-  let left = Math.round(ANTIMATTER.perTick * gstar.bh.index);
+  let left = Math.round(ANTIMATTER.perTick * amK);
   const out = [];
   for (let i = 0; left > 0 && i < 400; i++) {
     const [a, b] = ANTIMATTER.clump;

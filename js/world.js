@@ -31,7 +31,19 @@ const World = WORLD_SHARED || (() => {
     if (state.clock) { const d = state.clock; Date.now = () => real() - d; } }
 
   let gal = null;
-  const galaxy = () => gal || (gal = generateGalaxy(seed));
+  // ПЕРЕЕЗД ТОЧЕК ИНТЕРЕСА (state.poiMoves[номер] = { x, y, seed, gen, at }): ограбленная мёртвая станция исчезает вместе с локацией и появляется в новом
+  // месте (poiRelocate) — галактика из seed, переезды накладываются поверх; счётчик state.poiMovesN — чтобы страница сетевой игры увидела переезд сервера
+  let movesSeen = -1;
+  function applyPoiMoves(g) {
+    const M = state.poiMoves || {};
+    for (const id in M) { const s = g.stars[+id], m = M[id]; if (!s || !s.poi || s.movedAt === m.at) continue;
+      const r = Math.hypot(m.x, m.y), zone = zoneOf(Math.min(r, GALAXY_RADIUS_KPC * 0.999)), sector = sectorOf(m.x, m.y);
+      Object.assign(s, { x: m.x, y: m.y, r, zone, sector, sectorKey: sectorKey(zone, sector), seed: m.seed, movedAt: m.at, gen: m.gen });
+      if (s.poi === 'ruin') s.variant = (m.seed >>> 0) % 3;
+      delete s.am; if (typeof systemForget === 'function') systemForget(s); }
+    movesSeen = state.poiMovesN || 0; return g;
+  }
+  const galaxy = () => { if (!gal) gal = applyPoiMoves(generateGalaxy(seed)); else if ((state.poiMovesN || 0) !== movesSeen) applyPoiMoves(gal); return gal; };
 
   // Стартовая звезда — жёлтая на ОКРАИНЕ галактики (решение пользователя: «первоначальный
   // корабль нужно размещать на внешних звёздах вселенной на окраине, а не ближе к центру»).
@@ -419,6 +431,65 @@ const World = WORLD_SHARED || (() => {
   const freeList = () => (state.free = state.free || []);
   // ПИРАТСКИЕ СТАНЦИИ АВТОБОТОВ (Npc.Free.bases) и счёт событий вольных (пиратство, бои, выбросы, подбор) — общий мир
   const pirateList = () => (state.pirates = state.pirates || []);
+  // ТОЧКИ ИНТЕРЕСА (План «Точки интереса»): state.poiKnown = { beacon: {номер: время}, gate: {номер: время} } — код маяка (мёртвая станция видна на карте;
+  // первый — заданием, дальше — маяк открывает путь к следующему) и код врат («можно узнать, посетив их, и только так»)
+  // seen — побывал в системе точки: до того на карте она безымянная точка, что там — не видно (слово пользователя 2027-01-01)
+  const poiKnownAll = () => { const K = state.poiKnown = state.poiKnown || {}; for (const k of ['beacon', 'gate', 'seen']) K[k] = K[k] || {}; return K; };
+  // знание о точке — только после её последнего переезда (иначе код маяка вёл бы в новое место)
+  const movedAt = id => ((state.poiMoves || {})[id] || {}).at || 0;
+  const poiKnown = (kind, id) => { const t = poiKnownAll()[kind][id]; return !!t && t > movedAt(id); };
+  function poiLearn(kind, id) { const K = poiKnownAll(); if (!K[kind] || K[kind][id]) return false; K[kind][id] = Date.now(); save(); return true; }
+  // видна ли точка на карте: мёртвая станция — только по коду маяка
+  // МЁРТВЫЕ СТАНЦИИ: state.ruin[звезда][палуба] = { got: {ключ: снято}, paid } — что разобрано и откуп гарнизону палубы; state.kileo[номер] — корабль
+  // гарнизона килеоботов (повреждения, гибель; возрождается system.js KILEO.respawn)
+  const ruinTaken = star => ((state.ruin = state.ruin || {})[star] = (state.ruin || {})[star] || {});
+  function ruinMark(star, deck, got, paid, relic) { const T = ruinTaken(star), t = T[deck] = T[deck] || { got: {} };
+    for (const k in got || {}) t.got[k] = (t.got[k] || 0) + got[k]; if (paid) t.paid = true; if (relic) t.relic = true; }
+  // ЗАДАНИЯ НА РЕЙД (Npc.raidOffers): взятые игроком — state.raids [{ id: станция, gen, from: { key, star, planet, name }, reward, level, at }] (свои у игрока)
+  const raids = () => (state.raids = state.raids || []);
+  const kileoShip = (id, make) => { const K = state.kileo = state.kileo || {}; return K[id] || (K[id] = make()); };
+  const kileoAll = () => Object.values(state.kileo || {});
+  // ОГРАБЛЕННАЯ СТАНЦИЯ (слово пользователя 2027-01-01: «когда станция ограблена и всё с неё снято, она исчезает, как и вся локация, и спавнится в новом
+  // случайном месте»): снята последняя палуба — state.poiGone[номер] = время; переезд — когда в системе не осталось кораблей (Npc.poiStep), чтобы не унести
+  // их вместе с локацией. Новое место — как при создании точки (вид, вес места, не ближе POI.minD к звезде), новый seed — новая станция и гарнизон.
+  function ruinCheck(star) {
+    const g = galaxy().stars[star]; if (!g || g.poi !== 'ruin' || (state.poiGone || {})[star]) return false;
+    const sys = systemOf(g); if (!sys.ruin) return false;
+    const S = generateSurface(sys.ruin, g);
+    if (S.hexes.some(h => (h.salvage || h.store) && Object.keys(h.res).some(k => h.res[k] >= 1)) || S.hexes.some(h => h.store && h.relic && !h.relicTaken)) return false;   // палубы, склад и трофей
+    (state.poiGone = state.poiGone || {})[star] = Date.now(); save(); return true;
+  }
+  const poiGoneList = () => Object.keys(state.poiGone || {}).map(Number);
+  function poiRelocate(id) {
+    const G = galaxy(), s = G.stars[id]; if (!s || !s.poi) return null;
+    const gen = (s.gen || 0) + 1, rng = mulberry32((hashSeed(seed) ^ Math.imul(id + 1, 0x2545f491) ^ Math.imul(gen, 0x9e3779b1)) >>> 0), kind = POI_KIND[s.poi];
+    let p = null;
+    for (let t = 0; t < 2000 && !p; t++) { const q = sampleGalaxyPoint(rng); if (kind && kind.accept && rng() > kind.accept(q)) continue;
+      if ((G.real || G.stars).some(o => Math.abs(o.x - q.x) < POI.minD && Math.abs(o.y - q.y) < POI.minD && Math.hypot(o.x - q.x, o.y - q.y) < POI.minD)) continue; p = q; }
+    if (!p) return null;
+    const at = Date.now();
+    (state.poiMoves = state.poiMoves || {})[id] = { x: p.x, y: p.y, seed: hashSeed((seed * 7919 + id * 104729 + gen) >>> 0), gen, at };
+    state.poiMovesN = (state.poiMovesN || 0) + 1;
+    if (state.ruin) delete state.ruin[id]; if (state.poiGone) delete state.poiGone[id];
+    if (state.kileo) for (let n = 0; n < 10; n++) delete state.kileo[9000000 + id * 10 + n];   // гарнизон прежнего места (Npc.KILEO.id0)
+    applyPoiMoves(G); save(); return state.poiMoves[id];
+  }
+  // «ПОЛУЧИТЬ ДАННЫЕ» НА МЁРТВОЙ СТАНЦИИ (слово пользователя 2027-01-01: «вместо кнопок меню есть кнопка получить данные, и там будут даны координаты
+  // ближайшей другой станции и ближайших врат сообщением (так же появятся постоянные метки на карте галактики), пока не будут сняты»): код маяка этой и
+  // ближайшей другой станции, метки обеих целей — state.poiMarks (свои у игрока), снимает игрок (poiUnmark). Метка старше переезда цели — не действует.
+  function poiData(star) {
+    const G = galaxy(), me = G.stars[star]; if (!me || me.poi !== 'ruin') return null;
+    poiLearn('beacon', star);
+    const near = k => { let b = null, bd = Infinity; for (const q of G.pois || []) if (q.poi === k && q.id !== star) { const d = Math.hypot(q.x - me.x, q.y - me.y); if (d < bd) { bd = d; b = q; } } return b ? { s: b, kpc: bd } : null; };
+    const ruin = near('ruin'), gate = near('gate'), M = state.poiMarks = state.poiMarks || {}, at = Date.now();
+    if (ruin) { poiLearn('beacon', ruin.s.id); M[ruin.s.id] = { kind: 'ruin', at }; }
+    if (gate) M[gate.s.id] = { kind: 'gate', at };
+    save(); return { ruin, gate };
+  }
+  const poiMarks = () => { const M = state.poiMarks || {}, out = []; for (const id in M) if (M[id].at > movedAt(+id)) out.push(Object.assign({ id: +id }, M[id])); return out; };
+  function poiMarkSet(id, kind) { (state.poiMarks = state.poiMarks || {})[id] = { kind, at: Date.now() }; save(); }   // метка цели (задание на рейд)
+  function poiUnmark(id) { if (state.poiMarks && state.poiMarks[id]) { delete state.poiMarks[id]; save(); return true; } return false; }
+  const poiSeen = s => !s || !s.poi || !(s.type && s.type.hidden) || poiKnown('beacon', s.id);
   const freeStat = () => (state.freeStat = state.freeStat || {});
   // СЧЁТ КОРАБЛЕЙ МИРА (слово пользователя 2027-01-01: «сбитые в бою корабли… считай» и «сколько выпущено военных кораблей в счётчик добавь») — там же, в freeStat:
   //   fightDown — сбито в бою, fightDown_<чей> — по хозяину (player, col, trader, free, pirate); yardShips — выпущено космодромами, yardWar — из них военных.
@@ -464,7 +535,7 @@ const World = WORLD_SHARED || (() => {
     fleetList: () => state.fleet || [], wrecks: () => (state.wrecks = (state.wrecks || []).filter(s => !s.scrapped && Date.now() - (s.deadAt || 0) < WRECK_MS)), isTrader: () => { fleet(); return !!state.trader; },
     warm: () => (fleet(), state.warm || null), setWarm: v => { state.warm = v; save(); },
     seed, galaxy, setCurrent, setShip, design, setDesign, fuel, setFuel, setArrival, takeArrival, travel, setTravel,
-    hitAt, setHitAt, hitLeft, pickStart, askStart, cancelStart, faction, dip, freeList, pirateList, freeStat, countDown, countYard, law,
+    hitAt, setHitAt, hitLeft, pickStart, askStart, cancelStart, faction, dip, freeList, pirateList, freeStat, poiKnown, poiLearn, poiSeen, ruinTaken, ruinMark, kileoShip, kileoAll, ruinCheck, raids, poiGoneList, poiRelocate, poiData, poiMarks, poiMarkSet, poiUnmark, countDown, countYard, law,
     ship: () => state.ship || null,
     currentStarId,
     currentStar: () => galaxy().stars[currentStarId()],
@@ -479,7 +550,7 @@ const World = WORLD_SHARED || (() => {
 // КОМАНДЫ ЯДРА (План «Ядро игры», шаг 1): место корабля, перелёт, топливо, флот, груз в космосе, вражда — Core.do('World.…')
 // Мир хозяина (попап) уже обёрнут его ядром — второй раз не оборачиваем
 if (!WORLD_SHARED) Core.wrap(World, 'World', ['setShip', 'setCurrent', 'setTravel', 'setArrival', 'takeArrival', 'setFuel', 'setActive', 'addShip', 'setHitAt',
-  'setDesign', 'restart', 'lootAdd', 'lootTake', 'amTake', 'setHostile', 'towSync', 'setCrypto']);
+  'setDesign', 'restart', 'lootAdd', 'lootTake', 'amTake', 'setHostile', 'towSync', 'setCrypto', 'poiLearn', 'poiData', 'poiUnmark']);
 // Сетевая игра (js/online.js): смена места корабля уходит серверу приказом — обёртки ставятся до того, как экраны начнут звать World
 if (!WORLD_SHARED && typeof OURO_WORLD_HOOK === 'function') OURO_WORLD_HOOK(World);
 if (!WORLD_SHARED && typeof window !== 'undefined') window.OURO_WORLD = World;   // попап меню корабля берёт этот мир (см. WORLD_SHARED)

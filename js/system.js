@@ -201,12 +201,12 @@
     // Корабль — там, где его оставили (World.ship), иначе на орбите случайной планеты, где можно сесть.
     const saved = World.ship();
     const pick = landable.length ? landable[Math.floor(rng() * landable.length)] : sys.planets[0];
-    const home = (saved && sysBody(sys, saved.planet)) || pick;
-    const startLanded = !!(saved && saved.landed && (home.station || (PLANET_TYPES[home.type] || {}).landable));
-    const pp = planetPos(home, simT);
+    const home = (saved && sysBody(sys, saved.planet)) || pick || null;   // у точки интереса без тел (врата, карлик, пустая станция) — открытый космос
+    const startLanded = !!(home && saved && saved.landed && (home.station || (PLANET_TYPES[home.type] || {}).landable));
+    const pp = home ? planetPos(home, simT) : { x: 3 * AU, y: 0 };
     ship = {
-      x: pp.x + home.orbitR, y: pp.y, vx: 0, vy: 0, heading: -Math.PI / 2,
-      state: startLanded ? 'landed' : 'orbit', planet: home, target: null, orbitAng: 0, orbitRad: home.orbitR,
+      x: pp.x + (home ? home.orbitR : 0), y: pp.y, vx: 0, vy: 0, heading: -Math.PI / 2,
+      state: !home ? 'idle' : startLanded ? 'landed' : 'orbit', planet: home, target: null, orbitAng: 0, orbitRad: home ? home.orbitR : 0,
       anim: 0, thrust: false, trail: [], pending: null, eco: null,
       maxSpeed: SHIP_LIGHT, ...shipFromDesign(),
     };
@@ -223,6 +223,8 @@
     const left = World.hitLeft();
     if (left > 0) ship.hitT = simT - (COMBAT_LOCK_T - left);
     selected = home;
+    if (gstar.poi && World.poiLearn) { World.poiLearn('seen', gstar.id); if (gstar.poi === 'gate') World.poiLearn('gate', gstar.id); }   // точка интереса узнана; код врат — «посетив их»
+    if (gstar.poi === 'ruin' && World.poiLearn) World.poiLearn('beacon', gstar.id);   // станция, куда долетели, видна; код следующей — «Получить данные» на станции
 
     if (S3) S3.load(sys, belt, nebula);
     if (v3) {                                    // 3D: сразу за кораблём; наклон и расстояние — какие оставил игрок, поворот не хранится
@@ -894,11 +896,13 @@
     if (fight || ROOM || (hostT += dt) < HOST_DT) return; hostT = 0;
     const a = World.active(); if (!a || a.dead || !World.hostile || ['landed', 'landing'].includes(ship.state)) return;
     const groups = {}; radarWorld();
-    for (const v of npcView) { if (v.ship.dead || npcGrounded(v) || !World.hostile(hostKey(v))) continue; const P = npcPosAt(v, simT); if (!P || Math.hypot(P.w.x - ship.x, P.w.y - ship.y) > npcRadar(v)) continue;   // замечает своим радаром (с глушением)
+    for (const v of npcView) { if (v.ship.dead || npcGrounded(v) || !(v.kind === 'kileo' || World.hostile(hostKey(v)))) continue; const P = npcPosAt(v, simT); if (!P || Math.hypot(P.w.x - ship.x, P.w.y - ship.y) > npcRadar(v)) continue;   // замечает своим радаром (с глушением)
       (groups[hostKey(v)] = groups[hostKey(v)] || []).push(v); }
-    for (const k in groups) { const G = groups[k], foe = G.map(v => profNow(v.ship)).filter(Boolean), me = profNow(a, a.shieldQ); if (!foe.length || !me) continue;
+    for (const k in groups) { const G = groups[k];
+      if (k.startsWith('kileo:')) { if (fightStart(G[0].ship.id, true)) hzFeed('Гарнизон килеоботов атакует: вы в их радаре', true); return; }   // килеоботы — без оценки шансов
+      const foe = G.map(v => profNow(v.ship)).filter(Boolean), me = profNow(a, a.shieldQ); if (!foe.length || !me) continue;
       if (!foe.some(p => p.guns.length)) continue;
-      const t = Combat.trade(Combat.side(foe), me, 'ratio', 'attack'); hostLast = { key: k, edge: t.edge, meHp: me.hp, foeHp: foe.reduce((x, p) => x + p.hp, 0), n: G.length };
+      const t = { edge: Combat.power(me) > 0 ? Combat.power(foe) / Combat.power(me) : Infinity }; hostLast = { key: k, edge: t.edge, meHp: me.hp, foeHp: foe.reduce((x, p) => x + p.hp, 0), n: G.length };   // единая боевая сила (Combat.power)
       if (t.edge >= HOST_EDGE) { if (fightStart(G[0].ship.id, true)) hzFeed('На вас напали: ' + (G[0].owner || 'враждебные корабли') + ' — у них перевес (размен ' + (t.edge === Infinity ? '∞' : t.edge.toFixed(1).replace('.', ',')) + ')', true); return; } }
   }
   const fightShip = id => fight && !fight.room && fight.byNpc.get(id);
@@ -1125,7 +1129,7 @@
   if (typeof Law !== 'undefined') { Law.liveHook = lawLive;
     if (typeof LawUI !== 'undefined') LawUI.onAttack = a => { if (fight && fight.me || !sys || a.star !== sys.gstar.id || (World.active() || {}).id !== a.toSid || ['landed', 'landing'].includes(ship.state)) return false;
       if (Colony.isHuman(a.from)) return !!(window.OURO_NET && liveNow(a.from, a.sid) && netPvp({ me: a.from, id: a.sid }));   // требовал игрок — бой с ним у сервера (ТЗ §11.7)
-      if (!npcView.some(v => v.ship.id === a.sid)) npcView = Npc.shipsView(Date.now()); return !!fightStart(a.sid, a.kind === 'demand'); }; }
+      if (!npcView.some(v => v.ship.id === a.sid)) npcView = Npc.shipsView(Date.now()).concat(kileoViews()); return !!fightStart(a.sid, a.kind === 'demand'); }; }
   // ОСТОВЫ В ЭТОЙ СИСТЕМЕ: погибшие корабли игрока, колоний NPC, торговцев и их станций с местом в космосе (sx, sy), не разобранные, не на тросе, моложе
   // World.WRECK_MS. Рисунок — серый корпус из уцелевших палуб; наведение — что это и сколько палуб уцелело.
   let wreckDrawn = [];
@@ -1624,7 +1628,7 @@
   let nbList = null;
   function nearStars() {
     if (nbList) return nbList;
-    const g = World.galaxy().stars, me = sys.gstar;
+    const g = World.galaxy().real || World.galaxy().stars, me = sys.gstar;
     nbList = g.filter(s => s.id !== me.id).map(s => ({ s, kpc: Math.hypot(s.x - me.x, s.y - me.y) })).sort((a, b) => a.kpc - b.kpc).slice(0, NB.N)
       .map(o => { const l = o.kpc || 1; return Object.assign(o, { dx: (o.s.x - me.x) / l, dy: (o.s.y - me.y) / l }); });
     return nbList;
@@ -2490,7 +2494,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   const amTick = () => Math.floor(Date.now() / COL.TICK_MS);
   let amCache = { key: '', list: [] }, amMove = {}, amSel = null;
   function amList() {
-    if (!sys.gstar.bh) return [];
+    if (!sys.gstar.bh && !sys.gstar.am) return [];   // донор ЧД или точка интереса с антиматерией (разрушенная система, карлик)
     const t = amTick(), key = sys.gstar.id + ':' + t;
     if (amCache.key !== key) { amCache = { key, list: antimatterAt(sys.gstar, sys, t) }; amMove = {}; }
     const taken = World.amTaken(sys.gstar.id, t);
@@ -2643,6 +2647,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     const sr = Math.max(4, st.radius * cam.zoom);
     const disc = (r, fill) => { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.fill(); };
 
+    if (st.poi) { drawPoiCenter(c, st, sr); return; }
     if (kind === 'blackhole') {
       // Аккреционный диск — сплюснутое светящееся кольцо, в центре чёрный горизонт.
       ctx.save();
@@ -2686,6 +2691,39 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     disc(sr, hexA(col, 0.8));
   }
 
+  // ЦЕНТР ТОЧКИ ИНТЕРЕСА (План «Точки интереса»): мёртвая планета и поле — центра нет (планета сама на месте центра, gen.js generatePoiSystem); мёртвая
+  // станция — кольцо со спицами, тусклый маяк мигает; врата — кольцо (размер — чуть меньше самой малой планеты), внутри тёмная гладь; разрушенная
+  // система — два сливающихся ядра и выброс (по образцу пользователя — столкновение двух звёзд); распылившаяся звезда — белый карлик в облаке.
+  function drawPoiCenter(c, st, sr) {
+    const k = st.poi, R = Math.max(5, st.radius * cam.zoom), disc = (x, y, r, f) => { ctx.fillStyle = f; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); };
+    ctx.save();
+    if (k === 'ruin') {   // сама станция — тело (sys.ruin), её рисует drawStations; здесь — огонь маяка
+      if (Math.floor(Date.now() / 900) % 2 === 0) disc(c.x + R * 0.9, c.y - R * 0.9, Math.max(1.5, R * 0.12), '#9fffd0');   // маяк
+    } else if (k === 'gate') {
+      const g = ctx.createRadialGradient(c.x, c.y, R * 0.6, c.x, c.y, R * 1.8);
+      g.addColorStop(0, 'rgba(95,224,255,0.35)'); g.addColorStop(1, 'rgba(95,224,255,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c.x, c.y, R * 1.8, 0, Math.PI * 2); ctx.fill();
+      disc(c.x, c.y, R * 0.8, 'rgba(8,20,40,0.9)');
+      ctx.strokeStyle = '#5fe0ff'; ctx.lineWidth = Math.max(2, R * 0.22); ctx.beginPath(); ctx.arc(c.x, c.y, R, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = 'rgba(200,250,255,0.7)'; ctx.lineWidth = 1;
+      for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; ctx.beginPath(); ctx.moveTo(c.x + Math.cos(a) * R * 0.85, c.y + Math.sin(a) * R * 0.85); ctx.lineTo(c.x + Math.cos(a) * R * 1.15, c.y + Math.sin(a) * R * 1.15); ctx.stroke(); }
+    } else if (k === 'wreck') {
+      const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, R * 7);
+      g.addColorStop(0, 'rgba(255,230,190,0.95)'); g.addColorStop(0.2, 'rgba(255,160,80,0.45)'); g.addColorStop(1, 'rgba(255,120,40,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c.x, c.y, R * 7, 0, Math.PI * 2); ctx.fill();
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(-0.9);
+      for (const s of [1, -1]) { const j = ctx.createLinearGradient(0, 0, 0, s * R * 14); j.addColorStop(0, 'rgba(255,245,220,0.75)'); j.addColorStop(1, 'rgba(255,200,140,0)');
+        ctx.fillStyle = j; ctx.beginPath(); ctx.moveTo(-R * 0.35, 0); ctx.lineTo(R * 0.35, 0); ctx.lineTo(R * 0.9, s * R * 14); ctx.lineTo(-R * 0.9, s * R * 14); ctx.fill(); }
+      ctx.restore();
+      disc(c.x - R * 0.55, c.y + R * 0.2, R * 0.75, '#fff6e6'); disc(c.x + R * 0.6, c.y - R * 0.25, R * 0.6, '#eaf2ff');
+    } else if (k === 'dwarf') {
+      const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, R * 9);
+      g.addColorStop(0, 'rgba(225,238,255,0.9)'); g.addColorStop(0.15, 'rgba(170,200,255,0.35)'); g.addColorStop(1, 'rgba(120,150,255,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c.x, c.y, R * 9, 0, Math.PI * 2); ctx.fill();
+      disc(c.x, c.y, R * 0.6, '#ffffff');
+    }
+    ctx.restore();
+  }
   function drawNebula() {
     for (const b of nebula) {
       const s = toScreen(b.x, b.y), r = b.r * cam.zoom;
@@ -2922,6 +2960,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
     }
     for (const t of (typeof World.traderList === 'function' ? World.traderList() : [])) if (t.station) take(t.station.star, t.station.planet, t.station);
     for (const p of (typeof World.pirateList === 'function' ? World.pirateList() : [])) take(p.star, p.planet, { pirate: p, buildings: [] });   // пиратская станция автоботов
+    if (sys.ruin && !seen.has(RUIN_INDEX)) { seen.add(RUIN_INDEX); out.push({ b: sys.ruin, col: { ruin: true, buildings: [] } }); }   // мёртвая станция точки интереса
     return out;
   }
   // ---------- КОРАБЛИ NPC (2026-12-13, слово пользователя: «корабли и станции NPC не рисуются на картах — это первым делом») ----
@@ -2944,7 +2983,17 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   // Где корабль NPC в мире системы в момент t (simT): { w — точка, h — курс, L — размер рисунка } или null (не в этой системе).
   // Одна функция на рисунок и на погоню за кораблём (npcTrack).
   const BACK_T = 20;
+  // ГАРНИЗОН КИЛЕОБОТОВ МЁРТВОЙ СТАНЦИИ (ТЗ §3.1): корабли системы — Npc.kileo (общая логика: их знает и сервер сетевой игры), патруль — круг вокруг станции
+  // (sys.garrison). Нападают сами (hostileStep) на всё в радаре без оценки шансов; в сетевой игре — тем же запросом боя серверу (netStart), сервер находит их по номеру (Npc.kileoById).
+  function kileoViews() {
+    if (!sys || !sys.ruin || typeof Npc === 'undefined' || !Npc.kileo) return [];
+    return Npc.kileo(sys.gstar.id).filter(x => !x.ship.dead).map(x => ({ ship: x.ship, kind: 'kileo', owner: 'Килеоботы', okey: 'kileo:' + x.star, home: null, job: null,
+      at: { star: x.star, planet: null, landed: false }, patrol: x.patrol }));
+  }
   function npcPosAt(v, tt) {
+    if (v.patrol) { const g = v.patrol, an = g.phase + g.dir * g.w * tt, w0 = { x: Math.cos(an) * g.a, y: Math.sin(an) * g.a };
+      const bf = v.ship.backFrom; let w = w0; if (bf) { const k = (tt - bf.t) / BACK_T; if (k < 0 || k >= 1) delete v.ship.backFrom; else { const e = k * k * (3 - 2 * k); w = { x: bf.x + (w0.x - bf.x) * e, y: bf.y + (w0.y - bf.y) * e }; } }
+      return { w, h: an + g.dir * Math.PI / 2, L: 7 }; }
     const here = sys.gstar.id, a0 = v.at; let w = null, h = 0, L = 7;
     // доля пути — по часам кадра, не из снимка раз в секунду (Npc.flyK): иначе корабль стоял секунду и прыгал
     const a = a0.fly && Npc.flyK ? Object.assign({}, a0, { k: Npc.flyK(a0, Date.now() + (tt - simT) * 1000) }) : a0;
@@ -2996,7 +3045,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
   function drawNpcShips() {
     if (typeof Npc === 'undefined' || !Npc.shipsView || ROOM) return;   // боевая комната: только корабли боя
     const now = Date.now();
-    if (now - npcViewAt > 1000) { npcViewAt = now; try { npcView = Npc.shipsView(now); } catch (_) { npcView = []; } }
+    if (now - npcViewAt > 1000) { npcViewAt = now; try { npcView = Npc.shipsView(now).concat(kileoViews()); } catch (_) { npcView = []; } }
     const here = sys.gstar.id; npcDrawn = [];
     radarZones(); lawMarks(now);
     let i = 0;
@@ -3143,7 +3192,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       }
       const kinds = new Set(((col && col.buildings) || []).filter(x => !x.dead).map(x => x.kind));
       const glow = col && col.pirate ? '255,60,60' : kinds.has('portal') ? '170,120,255' : kinds.has('accel') ? '110,210,255' : kinds.has('collector') ? '255,150,70' : null;
-      const rot = stationRot(b.index, simT), owner = col && col.pirate ? '#c9ced8' : col && col.station && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
+      const rot = stationRot(b.index, simT), owner = col && col.ruin ? '#7d8896' : col && col.pirate ? '#c9ced8' : col && col.station && col.trader != null ? '#ffd25a' : col && col.npc ? '#ff6a5a' : '#6dff9a';
       if (v3) stMesh.push({ id: b.index, x: bp.x, y: bp.y, r: stationR3(b), rot, glow, owner, blink: Math.floor(Date.now() / 600) % 2 === 0 });
       else {
       if (glow) {
@@ -3385,7 +3434,7 @@ const al = pa.a * Math.min(1, tl * 6) * Math.min(1, (1 - tl) * 5);
       const T = (World.traderList ? World.traderList() : []).find(x => x.station === stHit.col), b = stHit.b;
       const PA = stHit.col && stHit.col.pirate, PC = PA && Npc.Free.baseCol(PA), arm = PA ? designPlaced(shipDesign(PA.ship)).reduce((o, m) => (o[m.key] = (o[m.key] || 0) + 1, o), {}) : {},
         ar = [['hangar', 'ангары'], ['gun_missile', 'ракеты'], ['gun_kinetic', 'кинетика'], ['gun_energy', 'лучи'], ['shield', 'щиты'], ['ecm', 'РЭБ']].filter(x => arm[x[0]]).map(x => x[1] + ' ' + arm[x[0]]).join(', ');
-      const who = PA ? 'пиратская станция автоботов · вооружена: ' + ar + ' · производства внаём всем, ' + Math.round(Colony.jobShare(PC) * 100) + ' % за работу · буров на складе: ' + Math.floor((((PA.ship || {}).cargo) || {}).equip1 || 0) : T ? 'торговец #' + (T.id - Npc.TRADER_ID) : stHit.col && stHit.col.npc ? 'колония NPC' : 'станция';
+      const who = stHit.col && stHit.col.ruin ? 'мёртвая станция древней цивилизации · охраняет гарнизон килеоботов' : PA ? 'пиратская станция автоботов · вооружена: ' + ar + ' · производства внаём всем, ' + Math.round(Colony.jobShare(PC) * 100) + ' % за работу · буров на складе: ' + Math.floor((((PA.ship || {}).cargo) || {}).equip1 || 0) : T ? 'торговец #' + (T.id - Npc.TRADER_ID) : stHit.col && stHit.col.npc ? 'колония NPC' : 'станция';
       return { key: 'st' + b.index, name: b.name, at: () => planetPos(b, simT), open: () => openPoint({ planet: b }, b.name, who) };
     }
     // Севших на планету на карте нет; стоящий у станции — щелчок выбирает станцию.

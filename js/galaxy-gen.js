@@ -144,7 +144,11 @@ function generateGalaxy(seed) {
   // Туманности — СВОИМ rng после всего (мир звёзд не сдвигается): звезда внутри облака помнит его (s.neb = { i, k }, k — глубина 0…1).
   const nebulae = generateNebulae(seed);
   for (const s of stars) { const n = nebulaAt(nebulae, s.x, s.y); if (n) s.neb = n; }
-  return { seed, stars, sectors, nebulae };
+  // Точки интереса — СВОИМ rng после всего, номера — после звёзд (мир звёзд и номера в сохранениях не сдвигаются). stars — звёзды и точки (поиск по
+  // номеру: stars[id]); real — только звёзды: по нему ходят колонии, торговцы, автоботы, маршруты, счёт «Звёзд».
+  const real = stars.slice(), pois = generatePois(seed, real, nebulae, usedNames);
+  for (const p of pois) stars.push(p);
+  return { seed, stars, real, pois, sectors, nebulae };
 }
 
 // ТУМАННОСТИ ГАЛАКТИКИ (слово пользователя 2026-12-30: «туманности на карте галактики, которые занимают большие области в кольцах галактики, разных цветов
@@ -195,6 +199,57 @@ function nebulaAt(nebulae, x, y) {
   return best;
 }
 
+// ===== ТОЧКИ ИНТЕРЕСА — СИСТЕМЫ БЕЗ ЗВЁЗД (слова пользователя 2027-01-01, План «Точки интереса») =====
+// «Заполняя ими пустое пространство меж звёзд»; «соотношение звёзд и объектов 1 к 1»; доли — ответ пользователя: мёртвая планета 40 %, астероидное поле 40 %,
+// мёртвая станция с маяком 12 %, звёздные врата 5 %, разрушенная система 3 %; распылившаяся звезда (белый карлик) — по одной в центре каждой туманности, вне
+// доли. Размещение (слово пользователя): «мёртвые больше между рукавами; станции и врата больше по краю, катастрофы ближе к центру — согласно общему
+// распределению»: точка — из того же распределения, что звёзды (sampleGalaxyPoint), и принимается с весом вида (accept); врата — равномерно по площади галактики. Не ближе POI.minD к звезде и к
+// другой точке. Вид центра — type (поля как у STAR_TYPES: для генерации системы), в STAR_TYPES не входит. Веса приёма и minD — ДОПУЩЕНИЯ.
+const POI = { ratio: 1, minD: 0.1 };
+const POI_KINDS = [
+  { key: 'rogue',  share: 40, short: 'Пустошь', name: 'Мёртвая планета',            color: '#7f8796', lum: 0.0005, mass: 0.02, radius: 0.3,
+    accept: s => s.inArm ? 0.35 : 1, desc: 'Система без звезды: одна мёртвая планета у самого нуля, вокруг — разбросанные астероидные поля' },
+  { key: 'field',  share: 40, short: 'Россыпь', name: 'Астероидное поле',            color: '#b39a78', lum: 0.0005, mass: 0.02, radius: 0.3,
+    accept: s => s.inArm ? 0.35 : 1, desc: 'Множество астероидных полей без звезды, к центру гуще; много крупных астероидов' },
+  { key: 'ruin',   share: 12, short: 'Маяк',    name: 'Мёртвая станция',             color: '#9fb4c8', lum: 0.0005, mass: 0.02, radius: 2.5, hidden: true,
+    accept: s => 0.15 + 0.85 * s.r / GALAXY_RADIUS_KPC, desc: 'Мёртвая станция древней цивилизации с маяком' },
+  { key: 'gate',   share: 5,  short: 'Врата',   name: 'Звёздные врата',              color: '#5fe0ff', lum: 0.0005, mass: 0.02, radius: 5,
+    uniform: true, accept: () => 1, desc: 'Врата предыдущей цивилизации: заряженные антиматерией, переносят к другим вратам по их коду' },
+  { key: 'wreck',  share: 3,  short: 'Распад',  name: 'Разрушенная система',         color: '#ffb066', lum: 2.5,    mass: 1.4,  radius: 13,
+    accept: s => 0.15 + 0.85 * (1 - s.r / GALAXY_RADIUS_KPC), desc: 'Распадающаяся звезда, кометы и пыль; планеты без жизни и атмосферы, редкого сырья больше; опасно. Появляется антиматерия' },
+  { key: 'dwarf',  share: 0,  short: 'Карлик',  name: 'Распылившаяся звезда',        color: '#e8f0ff', lum: 0.05,   mass: 0.6,  radius: 5,
+    desc: 'Белый карлик в сердце туманности; пылевые облака исходят из него за пределы видимости. Появляется антиматерия' },
+].map(k => Object.assign(k, { mod: new Array(12).fill(0), poi: true }));
+const POI_KIND = Object.fromEntries(POI_KINDS.map(k => [k.key, k]));
+function generatePois(seed, stars, nebulae, used) {
+  const rng = mulberry32((hashSeed(seed) ^ 0x901a7e) >>> 0), out = [], id0 = stars.length, C = POI.minD;
+  const grid = new Map(), gk = (x, y) => Math.floor(x / C) + ',' + Math.floor(y / C);
+  const put = p => { const k = gk(p.x, p.y); let L = grid.get(k); if (!L) grid.set(k, L = []); L.push(p); };
+  const near = (x, y, d = C) => { const cx = Math.floor(x / C), cy = Math.floor(y / C);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const q of grid.get((cx + dx) + ',' + (cy + dy)) || []) if (Math.hypot(q.x - x, q.y - y) < d) return true;
+    return false; };
+  for (const s of stars) put(s);
+  const make = (kind, x, y, inArm) => {
+    const id = id0 + out.length, r = Math.hypot(x, y), zone = zoneOf(Math.min(r, GALAXY_RADIUS_KPC * 0.999)), sector = sectorOf(x, y);
+    const p = { id, x, y, r, inArm: !!inArm, zone, sector, sectorKey: sectorKey(zone, sector), type: kind, poi: kind.key,
+      name: kind.short + ' ' + uniqueStarName(rng, used), seed: hashSeed((seed * 7919 + id) >>> 0) };
+    if (kind.key === 'ruin') p.variant = Math.floor(rng() * 3);   // 0 — пустота, 1 — в астероидном поле, 2 — на орбите потерянной планеты
+    out.push(p); put(p); return p;
+  };
+  for (const N of nebulae) make(POI_KIND.dwarf, N.x, N.y, false);   // «есть у каждой туманности»: в центре
+  const K = POI_KINDS.filter(k => k.share > 0), total = K.reduce((a, k) => a + k.share, 0), n = Math.round(stars.length * POI.ratio);
+  for (let i = 0; i < n; i++) {
+    let roll = rng() * total, kind = K[0];
+    for (const k of K) { if ((roll -= k.share) < 0) { kind = k; break; } }
+    for (let t = 0; t < 400; t++) {
+      // врата — «рассеяно равномерно по всей галактике» (слово пользователя 2027-01-01): равномерно по площади круга между шаром хаоса и краем, не по плотности звёзд
+      const s = kind.uniform ? (() => { const c = GALAXY.chaosR, R0 = GALAXY_RADIUS_KPC * 0.995, r = Math.sqrt(c * c + rng() * (R0 * R0 - c * c)), th = rng() * Math.PI * 2; return { x: Math.cos(th) * r, y: Math.sin(th) * r, r, inArm: false }; })() : sampleGalaxyPoint(rng);
+      if (rng() > kind.accept(s) || near(s.x, s.y, kind.uniform ? C * 0.1 : C)) continue;   // врата — зазор меньше: иначе густые места их выталкивают к краю
+      make(kind, s.x, s.y, s.inArm); break;
+    }
+  }
+  return out;
+}
 function uniqueStarName(rng, used) {
   const syl = ['Ка', 'Ри', 'Ол', 'Ве', 'Та', 'Сур', 'Ан', 'Ми', 'Зе', 'Ор', 'Ла', 'Нис', 'Вар', 'Тэ', 'Ки', 'Мор', 'Эл', 'Дан',
     'Ас', 'Бе', 'Го', 'Иль', 'Ну', 'Пра', 'Ск', 'Ул', 'Фе', 'Хо', 'Це', 'Шар', 'Юм', 'Яр'];

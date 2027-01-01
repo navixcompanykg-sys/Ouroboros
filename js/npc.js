@@ -34,7 +34,7 @@ const Npc = (() => {
   // строить их все — минуты. Занято = там уже есть колония игрока или NPC, либо это стартовая
   // звезда игрока.
   function pickSpot(taken, tries) {
-    const stars = World.galaxy().stars.filter(World.startZone);   // только окраина — правило одно с игроком
+    const stars = (World.galaxy().real || World.galaxy().stars).filter(World.startZone);   // только окраина — правило одно с игроком
     const busy = new Set(taken);
     if (!World.isTrader()) busy.add(World.startStarId());   // торговцу стартовая звезда отдана первой колонии NPC (refill)
     for (let n = 0; n < (tries || 400); n++) {
@@ -3216,7 +3216,7 @@ const Npc = (() => {
     let best = null;
     for (const A of Colony.hubs('portal')) { if (A.col.trader != null || A.col === S || Colony.isHuman(Colony.colOwner(A.col))) continue;   // портал колонии NPC — якорь
       const R = Math.min(Colony.PORTAL_LY[A.b.lvl || 1] || 0, Colony.PORTAL_LY[L] || 0);
-      for (const st of gal.stars) { if (busy.has(st.id) || Colony.starLy(A.col.star, st.id) > R || !me || Math.hypot(st.x - me.x, st.y - me.y) * 3261.56 > far) continue;
+      for (const st of gal.real || gal.stars) { if (busy.has(st.id) || Colony.starLy(A.col.star, st.id) > R || !me || Math.hypot(st.x - me.x, st.y - me.y) * 3261.56 > far) continue;
         const v = sysValue(st.id); if (v > 0 && (!best || v > best.v)) best = { to: st.id, name: st.name, anchor: A.col.star, v }; } }
     return best;
   }
@@ -3233,7 +3233,7 @@ const Npc = (() => {
     if (!S.jump || bad(S.jump) || (!S.space && (S.t || 0) - (S.jump.t || 0) >= JUMP_PICK_TICKS)) { let J = jumpPick(S, L);
       // в открытом космосе без цели — к ближайшей свободной звезде, чтобы не остаться в пустоте
       if (!J && S.space) { const busy = new Set(World.traderList().filter(x => x.station && x.station !== S).flatMap(x => [x.station.star].concat(x.station.jump ? [x.station.jump.to] : []))); let b = null;
-        for (const st of gal.stars) { if (busy.has(st.id)) continue; const dd = Math.hypot(st.x - S.space.x, st.y - S.space.y); if (!b || dd < b.dd) b = { dd, to: st.id, name: st.name }; } if (b) J = { to: b.to, name: b.name, anchor: null }; }
+        for (const st of gal.real || gal.stars) { if (busy.has(st.id)) continue; const dd = Math.hypot(st.x - S.space.x, st.y - S.space.y); if (!b || dd < b.dd) b = { dd, to: st.id, name: st.name }; } if (b) J = { to: b.to, name: b.name, anchor: null }; }
       if (!J) { if (!S.space) delete S.jump; return; } S.jump = Object.assign(J, { t: S.t || 0 }); }
     const cap = typeof portalTpCap === 'function' ? portalTpCap(L) : 0; if (!(cap > 0)) return;
     const free = Math.max(0, (S.energy || 0) - (S.enNeed || 0)), take = Math.min(free, cap - (S.tpE || 0));
@@ -3464,8 +3464,139 @@ const Npc = (() => {
   }
   // КОРАБЛИ ДЛЯ БОЯ И ЗАКОНА (js/law.js, game-server.js, js/autotask.js): все корабли мира плюс вольные (автоботы, bot — их запись) и пиратские станции (base).
   // Отдельно от allShips: спасатели, угон и разбор останков вольных кораблей не касаются.
+  // ГАРНИЗОН КИЛЕОБОТОВ МЁРТВОЙ СТАНЦИИ (ТЗ §3.1; слова пользователя 2027-01-01: «назначаем гарнизон автоботов вооружённой охраны, которые патрулируют систему»;
+  // «килеоботами назовём»; «без содержания, это как данж в играх»; «атакуют всех, кого видят в радаре»; сетевая игра — «внедрить»): корабли — в общем мире
+  // (World.kileoShip: повреждения и гибель), патруль — кольца sys.garrison (gen.js). Номер корабля — KILEO.id0 + звезда × 10 + номер в гарнизоне: по нему
+  // сервер находит корабль в бою (battleShips → npcShipAt), даже если его ещё не создавали. Сбитый возрождается через KILEO.respawn. Сборка и срок — ДОПУЩЕНИЯ.
+  const KILEO = { design: 'Клипер Охраны', id0: 9000000, respawn: 24 * 3600 * 1000 };
+  function kileo(star, now = Date.now()) {
+    const g = World.galaxy().stars[star]; if (!g || g.poi !== 'ruin' || !World.kileoShip) return [];
+    const sys = systemOf(g), out = [];
+    for (const p of sys.garrison || []) {
+      const id = KILEO.id0 + star * 10 + p.n;
+      const sh = World.kileoShip(id, () => ({ id, design: p.design || KILEO.design, owner: 'kileo:' + star, star, planet: null, robot: true, cargo: {} }));   // класс — по уровню данжа
+      if (sh.dead && now - (sh.deadAt || 0) > KILEO.respawn) { delete sh.dead; delete sh.deadAt; delete sh.deadWhy; sh.deckDmg = {}; sh.deckDead = []; }
+      out.push({ ship: sh, patrol: p, star });
+    }
+    return out;
+  }
+  // корабль гарнизона по номеру (сервер: бой с килеоботом, которого ещё не было в мире)
+  function kileoById(id) { const k = id - KILEO.id0; if (!(k >= 0) || k >= 1e6) return null; return kileo(Math.floor(k / 10)).find(x => x.ship.id === id) || null; }
+  // ОГРАБЛЕННЫЕ СТАНЦИИ ПЕРЕЕЗЖАЮТ (World.ruinCheck/poiRelocate): когда в системе не осталось ни одного корабля (игроков, NPC, вольных)
+  function poiStep() {
+    if (!World.poiGoneList) return;
+    for (const id of World.poiGoneList()) if (!battleShips('alive').some(x => x.ship.star === id && !x.kileo)) World.poiRelocate(id);
+  }
+  // ===== ЗАДАНИЯ НА РЕЙД МЁРТВЫХ СТАНЦИЙ (слова пользователя 2027-01-01: «на планетах-столицах фракции при отношении к игроку больше 20 сделай задания на рейд
+  // заброшенных станций с наградой за выполнение… трофей… нужно привезти в колонию… награду соразмерно уровню данжа; такое же задание должно быть на станциях
+  // торговых и пиратских, но на другие объекты рядом, чтоб у игрока был выбор»; «выплата за счёт банка»). Место задания — планета колонии NPC (столица
+  // фракции; отношение фракции к игроку > RAID.REL), торговая станция, пиратская станция. Цели не пересекаются по видам мест: станция с номером % 3 = 0 — у
+  // колоний, 1 — у торговцев, 2 — у пиратов; место предлагает RAID.N ближайших своих. Взять — код маяка и метка цели; сдать трофей этой станции (того же
+  // переезда, gen) — награда DUNGEON.reward её уровня от банка (кошелёк игрока пополняется, ничей не убывает). RAID.N, RAID.REL — ДОПУЩЕНИЕ и слово пользователя.
+  const RAID = { N: 3, REL: 20, MAX: 5 };
+  function raidPlace(star, planet) {
+    for (const e of World.npcList()) if (e.col && e.star === star && e.planet === planet) return { key: 'c' + star, kind: 0, star, planet, name: 'колония ' + (World.galaxy().stars[star] || {}).name, col: e.col };
+    for (const t of World.traderList()) if (t.station && t.station.star === star && t.station.planet === planet) return { key: 't' + t.id, kind: 1, star, planet, name: 'торговая станция' };
+    for (const p of World.pirateList ? World.pirateList() : []) if (p.star === star && p.planet === planet) return { key: String(p.id), kind: 2, star, planet, name: p.name || 'пиратская станция' };
+    return null;
+  }
+  function raidOffers(star, planet) {
+    const P = raidPlace(star, planet); if (!P) return { place: null, list: [] };
+    if (P.kind === 0 && typeof Dip !== 'undefined' && Dip.rel && !(Dip.rel(slotOf(P.col)) > RAID.REL)) return { place: P, list: [], why: 'фракция даёт задания при отношении больше ' + RAID.REL };
+    const G = World.galaxy(), me = G.stars[star], L = [];
+    for (const q of G.pois || []) if (q.poi === 'ruin' && q.id % 3 === P.kind && !(World.poiGoneList && World.poiGoneList().includes(q.id))) L.push({ q, kpc: Math.hypot(q.x - me.x, q.y - me.y) });
+    L.sort((a, b) => a.kpc - b.kpc);
+    return { place: P, list: L.slice(0, RAID.N).map(({ q, kpc }) => { const lv = ruinLevel(q); return { id: q.id, gen: q.gen || 0, name: q.name, level: lv, reward: DUNGEON.levels[lv - 1].reward, kpc, taken: World.raids().some(r => r.id === q.id && r.from.key === P.key) }; }) };
+  }
+  function raidTake(star, planet, id) {
+    const O = raidOffers(star, planet), o = O.list.find(x => x.id === id); if (!o) return { err: O.why || 'задания нет' };
+    const R0 = World.raids(); if (R0.some(r => r.id === id && r.from.key === O.place.key)) return { err: 'задание уже взято' };
+    if (R0.length >= RAID.MAX) return { err: 'взято заданий на рейд: ' + RAID.MAX + ' — сначала выполните' };
+    R0.push({ id, gen: o.gen, level: o.level, reward: o.reward, name: o.name, from: { key: O.place.key, star, planet, name: O.place.name }, at: Date.now() });
+    if (World.poiLearn) World.poiLearn('beacon', id);
+    if (World.poiMarkSet) World.poiMarkSet(id, 'ruin');   // метка цели на карте галактики
+    return { ok: true, o };
+  }
+  function raidGive(ship, star, planet) {
+    const P = raidPlace(star, planet); if (!P) return { n: 0, sum: 0 };
+    if (!(ship.landed && ship.star === star && ship.planet === planet)) return { n: 0, sum: 0, err: 'корабль должен стоять здесь' };
+    const R0 = World.raids(), Rel = ship.relics || []; let n = 0, sum = 0;
+    for (let i = R0.length - 1; i >= 0; i--) { const r = R0[i]; if (r.from.key !== P.key) continue;
+      const j = Rel.findIndex(x => x.star === r.id && (x.gen || 0) === (r.gen || 0)); if (j < 0) continue;
+      Rel.splice(j, 1); R0.splice(i, 1); n++; sum += r.reward; }
+    if (sum) { const pu = World.purse(); pu.set(pu.get() + sum); }   // платит банк игры: деньги создаются, ничей кошелёк не убывает
+    return { n, sum };
+  }
+  // ===== ШТУРМ МЁРТВЫХ СТАНЦИЙ КОЛОНИЯМИ NPC (слова пользователя 2027-01-01: «научи колонии, когда они накапливают войска, самим производить зачистки с
+  // целью добычи ресурсов»; «на штурм колонии идут, если у них перевес более чем вдвое кораблями, которые они отправят, при условии, что ещё охрана останется»;
+  // «и нужен расчёт, конечно, дальности и снабжения (питания), что на туда-сюда хватит»). Раз в RAID_CD: военные корабли колонии (роль охраны/обороны/дозора)
+  // у дома делятся на охрану (роль охраны, обороны, дозора или сборка «охрана системы», range 'sys') и экспедиционные (остальные: 'mid', 'far' и прочие
+  // военные; слово пользователя: «есть разделение на корабли охраны и экспедиционные, которые позволяют себе далёкие перелёты»). Охрана остаётся вся (нужен
+  // хотя бы один корабль охраны), в отряд — экспедиционные. Путь — прыжками через звёзды (слова пользователя: «перелёт может быть в несколько прыжков»;
+  // «с пополнением ЖО пищей из трюма на промежуточных станциях с посадкой»): Ship.hopPlan каждого корабля (шаг — его ЖО), пищи на туда и обратно — ЖО и
+  // трюм, недостачу колония выдаёт в трюм только сверх брони (Colony.compFree пищи); в походе пища съедается (Ship.hopEat туда и обратно). Цель — мёртвая
+  // станция не дальше RAID_KPC по прямой; отряд под неё — сильнейшие экспедиционные, пока сила не больше силы гарнизона вдвое (меньше кораблей — меньше
+  // пищи); из RAID_EVAL лучших по «награда ÷ путь» — с наибольшей чистой выгодой: всё, что лежит на палубах и складе станции, по цене минус вся пища похода
+  // туда и обратно по цене пищи 1 ур.; не в плюс — не идут. Трофей (если не забран) — награда уровня от банка колонии при победе, и в выгоду. Исход — расчётом (игрока в системе нет): шанс отряда A^1,5 ÷ (A^1,5 + V^1,5); победа — гарнизон сбит, сырьё и
+  // компоненты палуб и склада — на склад колонии (Colony.store, что влезет), станция ограблена (переедет); поражение — погибает сильнейший корабль отряда.
+  // Полёт отряда не рисуется (ПЛАН). RAID_CD и KEEP — ДОПУЩЕНИЯ.
+  const RAID_CD = 24 * 3600 * 1000, RAID_TRY = 3600 * 1000, RAID_KPC = 4, RAID_EVAL = 24;
+  const guardClass = s => { const D = shipDesign(s) || {}; return guardRole(shipRole(s)) || D.range === 'sys'; };   // охрана системы — дома; экспедиционные — в отряд
+  function raidStep(tbl, e, surfaceOf, now) {
+    const col = e.col; if (!col || typeof Combat === 'undefined' || !Combat.powerOf || now - (col.raidAt || 0) < RAID_CD || now - (col.raidTry || 0) < RAID_TRY) return null;
+    col.raidTry = now;   // проба — раз в RAID_TRY; штурм — не чаще RAID_CD (col.raidAt)
+    const mil = ownFleet(col).filter(s => { const D = findDesign(s.design) || {}; return !s.dead && (militaryRole(shipRole(s)) || D.kind === 'military' || D.battle) && s.star === e.star && !s.route; });   // военные — по роли, виду сборки или боевой сборке
+    const send = mil.filter(s => !guardClass(s)); if (!send.length || !mil.some(guardClass)) { col.raidDbg = { why: !send.length ? 'нет экспедиционных кораблей' : 'нет охраны дома', n: mil.length }; return null; }   // охрана остаётся дома, в отряд — экспедиционные
+    const pw = s => Combat.powerOf(tbl, [shipDesign(s)]); send.sort((a, b) => pw(b) - pw(a));
+    const A = Combat.powerOf(tbl, send.map(s => shipDesign(s))); if (!(A > 0)) return null;
+    // отряд под цель — сильнейшие первыми, пока сила не больше силы гарнизона вдвое (меньше кораблей — меньше пищи)
+    const squad = V => { const out = []; for (const s of send) { out.push(s); if (Combat.powerOf(tbl, out.map(x => shipDesign(x))) > 2 * V) return out; } return null; };
+    // ЦЕННОСТЬ СТАНЦИИ (слово пользователя 2027-01-01: «важно учитывать ресурсы, что там будут при разборе и в трюме»): всё, что сейчас лежит на палубах и
+    // на складе (с вычетом разобранного), по цене (compValue / RESOURCE_VALUE)
+    const unitV = k => RESOURCE_VALUE[k] != null ? RESOURCE_VALUE[k] : /\d$/.test(k) ? compValue(k.slice(0, -1), +k.slice(-1)) : 0;
+    // ТРОФЕЙ — ЗАДАНИЕ С ВЫПЛАТОЙ БАНКА (слово пользователя 2027-01-01: «денежный трофей выполняется как задание с выплатой от банка, остальное колония оценивает как
+    // сырьё и компоненты, что можно как продать, так и использовать в своём строительстве»): трофей на месте — + награда уровня (DUNGEON.reward)
+    const trophyOf = (q, S) => S.hexes.some(h => h.store && h.relic && !h.relicTaken) ? DUNGEON.levels[ruinLevel(q) - 1].reward : 0;
+    const stationValue = q => { const S = generateSurface(systemOf(q).ruin, q); let v = trophyOf(q, S); for (const h of S.hexes) for (const k in h.res) v += h.res[k] * unitV(k); return v; };
+    const G = World.galaxy(), me = G.stars[e.star], cand = [];
+    for (const q of G.pois || []) { if (q.poi !== 'ruin' || (World.poiGoneList && World.poiGoneList().includes(q.id))) continue;
+      const kpc = Math.hypot(q.x - me.x, q.y - me.y); if (kpc > RAID_KPC) continue;
+      const dead = new Set(((World.kileoAll && World.kileoAll()) || []).filter(x => x.dead && now - (x.deadAt || 0) <= KILEO.respawn).map(x => x.id));
+      const gs = (systemOf(q).garrison || []).filter(g => !dead.has(KILEO.id0 + q.id * 10 + g.n));
+      const V = Combat.powerOf(tbl, gs.map(g => g.design || KILEO.design));   // гарнизон — по кольцам генерации: записи килеоботов не создаются
+      if (!(A > 2 * V)) continue;   // перевес больше чем вдвое
+      const lv = ruinLevel(q); cand.push({ q, kpc, V, lv, sc: DUNGEON.levels[lv - 1].reward / (kpc + 0.1) }); }
+    cand.sort((a, b) => b.sc - a.sc);
+    let best = null, free = Colony.compFree ? Colony.compFree(col, 'food1') : 0;
+    for (const c of cand.slice(0, RAID_EVAL)) {   // путь прыжками и пища на туда и обратно — каждому кораблю
+      const plans = []; let lack = 0, eat = 0, ok = true;
+      const team = squad(c.V); if (!team) continue;
+      for (const s of team) { const P = Ship.hopPlan(tbl, s, G.stars, e.star, c.q.id); if (!P.hops) { ok = false; break; }
+        const have = Ship.lifeLeft(tbl, s, Ship.stats(tbl, s)) + ((s.cargo || {}).food || 0), need = 2 * P.food; lack += Math.max(0, need - have); eat += need; plans.push({ s, P, add: Math.max(0, need - have) }); }
+      // чистая выгода: награда уровня (мерка добычи, DUNGEON.reward) минус съеденная в походе пища по цене компонента — невыгодный поход не идёт
+      const gain = ok ? stationValue(c.q) : 0, net = gain - eat * compValue('food', 1);   // добыча станции минус пища похода
+      if (ok && lack <= free && net > 0) { if (!best || net > best.net) best = Object.assign(c, { plans, net, eat, gain, team }); continue; }
+      (col.raidDbg = col.raidDbg && col.raidDbg.t === now ? col.raidDbg : { t: now, why: 'цели не подошли', tried: [] }).tried.push({ id: c.q.id, kpc: +c.kpc.toFixed(2), path: ok, lack: Math.round(lack), free: Math.round(free), net: Math.round(net) }); }
+    if (!best) { if (!cand.length) col.raidDbg = { why: 'нет цели, где отряд сильнее гарнизона больше чем вдвое', A: Math.round(A) }; return null; }
+    for (const x of best.plans) if (x.add > 0) { const got = Ship.takeColFood(col, Math.ceil(x.add)); x.s.cargo = x.s.cargo || {}; x.s.cargo.food = (x.s.cargo.food || 0) + got; }   // провизия сверх брони
+    for (const x of best.plans) { Ship.hopEat(tbl, x.s, x.P.hops); Ship.hopEat(tbl, x.s, x.P.hops.slice().reverse()); }   // поход туда и обратно: пища съедена
+    const A2 = Combat.powerOf(tbl, best.team.map(s => shipDesign(s))), p = Math.pow(A2, 1.5) / (Math.pow(A2, 1.5) + Math.pow(best.V, 1.5)), win = Math.random() < p, q = best.q;
+    const log = col.raidLog = col.raidLog || [];
+    if (!win) { col.raidAt = now; const s = best.team[0]; Object.assign(s, { dead: true, deadAt: now, deadWhy: 'погиб при штурме мёртвой станции ' + q.name }); log.push({ at: now, star: q.id, win: false }); Colony.note && Colony.note(col, 'Штурм мёртвой станции ' + q.name + ' отбит, погиб ' + s.design); return { win: false }; }
+    col.raidAt = now;
+    for (const x of kileo(q.id, now)) if (!x.ship.dead) Object.assign(x.ship, { dead: true, deadAt: now, deadWhy: 'сбит при штурме колонией' });
+    const sys = systemOf(q), S = generateSurface(sys.ruin, q), got = {}, pay = trophyOf(q, S);
+    if (pay) { col.crypto = (col.crypto || 0) + pay; if (Colony.note) Colony.note(col, 'Трофей мёртвой станции ' + q.name + ' сдан: банк заплатил ' + pay.toLocaleString('ru')); }   // банк игры: деньги создаются
+    for (const h of S.hexes) { const take = {}; for (const k in h.res) { const n = Math.floor(h.res[k]); if (n >= 1) { const put = Colony.store(col, k, n); const v = typeof put === 'number' ? put : n; take[k] = n; got[k] = (got[k] || 0) + v; } }
+      if (Object.keys(take).length || (h.store && h.relic)) World.ruinMark(q.id, h.q, take, !!h.guard, !!(h.store && h.relic)); }
+    World.ruinCheck(q.id);
+    log.push({ at: now, star: q.id, win: true, got, pay }); if (log.length > 20) log.shift();
+    if (Colony.note) Colony.note(col, 'Штурм мёртвой станции ' + q.name + ' (уровень ' + best.lv + '): гарнизон сбит, добыча на складе');
+    return { win: true, got, q };
+  }
   function battleShips(mode = 'alive') {
     const out = allShips(mode); if (!World.freeList) return out;
+    if (World.kileoAll) for (const sh of World.kileoAll()) if (mode === 'any' || (mode === 'alive') === !sh.dead) out.push({ ship: sh, owner: 'kileo:' + sh.star, from: null, kileo: true });
     for (const b of World.freeList()) if (b.ship && (mode === 'any' || (mode === 'alive') === !b.ship.dead)) out.push({ ship: b.ship, owner: 'free:' + b.id, from: null, bot: b });
     for (const p of World.pirateList ? World.pirateList() : []) { const sh = Free.baseShip(p); if (sh && (mode === 'any' || (mode === 'alive') === !sh.dead)) out.push({ ship: sh, owner: p.id, from: null, base: p }); }
     return out;
@@ -4141,7 +4272,9 @@ const Npc = (() => {
     traderFill(now);
     traderBeat(tbl, surfaceOf, now, deadline);
     if (typeof Law !== 'undefined') Law.beat(tbl, surfaceOf, now);   // закон: патрули, погоня, арест, задания (js/law.js)
-    Free.beat(tbl, surfaceOf, now);   // вольные корабли (автоботы)
+    Free.beat(tbl, surfaceOf, now);
+    poiStep();   // ограбленные мёртвые станции — на новое место
+    for (const e of World.npcList()) { try { raidStep(tbl, e, surfaceOf, now); } catch (err) { if (e.col) e.col.raidWhy = String(err && err.message || err).slice(0, 160); } }   // штурм мёртвых станций колониями   // вольные корабли (автоботы)
     if (died || born) World.save();
     return { died, born, alive: World.npcList().length };
   }
@@ -4223,7 +4356,7 @@ const Npc = (() => {
       const S = surfOf(surfaceOf, star, pl); if (!S || !S.hexes) { bodyMemo.set(key, []); return 0; }
       const V = S.hexes.map(h => h.field ? 0 : hexVal(h, G)).sort((a, b) => b - a); w = [0, 1, 2, 3, 4, 5].map(i => V.slice(4 * i, 4 * i + 4).reduce((a, v) => a + v, 0)); bodyMemo.set(key, w); return w[n] || 0;
     }
-    const stars = () => World.galaxy().stars;
+    const stars = () => World.galaxy().stars, realStars = () => World.galaxy().real || stars();   // real — без точек интереса
     const nearMemo = { S: null, m: new Map() };   // звёзды неподвижны — соседство считается раз
     function nearStars(star) {
       const S = stars(), a = S[star]; if (!a) return [star];
@@ -4231,7 +4364,7 @@ const Npc = (() => {
       let L = nearMemo.m.get(star); if (!L) nearMemo.m.set(star, L = nearCalc(S, a, star)); return L.slice();
     }
     function nearCalc(S, a, star) {
-      return [star].concat(S.filter(s => s !== a && Math.hypot(s.x - a.x, s.y - a.y) <= NEAR_KPC).sort((x, y) => Math.hypot(x.x - a.x, x.y - a.y) - Math.hypot(y.x - a.x, y.y - a.y)).slice(0, NEAR_STARS).map(s => s.id));
+      return [star].concat(realStars().filter(s => s !== a && Math.hypot(s.x - a.x, s.y - a.y) <= NEAR_KPC).sort((x, y) => Math.hypot(x.x - a.x, x.y - a.y) - Math.hypot(y.x - a.x, y.y - a.y)).slice(0, NEAR_STARS).map(s => s.id));
     }
     // следующее тело для добычи: выгода (4 лучших гекса) ÷ (дорога + такт); чужие планеты (Colony.mineForeign) — нет
     function nextBody(tbl, b, surfaceOf, now) {
@@ -4323,7 +4456,7 @@ const Npc = (() => {
       const busy = new Set([star].concat(World.npcList().map(e => e.star), World.traderList().filter(t => t.station).map(t => t.station.star), P.map(p => p.star),
         (World.colonyList ? World.colonyList() : []).map(e => e.star)));
       let best = null, bd = Infinity;
-      for (const s of S0) { if (busy.has(s.id)) continue; const d = Math.hypot(s.x - a.x, s.y - a.y); if (d <= BASE_KPC && d < bd) { bd = d; best = s; } }
+      for (const s of realStars()) { if (busy.has(s.id)) continue; const d = Math.hypot(s.x - a.x, s.y - a.y); if (d <= BASE_KPC && d < bd) { bd = d; best = s; } }
       return best;
     }
     function bases() {
@@ -4532,7 +4665,9 @@ const Npc = (() => {
     // которых пират видит своим радаром, — против него; шанс победы меньше BOLD и не уйти — не нападает. В пустой системе — ожидаемая цена потери корабля
     // меньше награды. Бой — Law.battle: расчётом, а при игроке в системе — боевым ядром. Пороги 1,2 и 0,6 — ДОПУЩЕНИЯ.
     const PIRATE_LOW = 4000, DEMAND_K = 0.1, DEMAND_MAX = 10000, PAID_MS = 86400000, TRY_MS = 3600000, BOLD = 0.6;
-    const powOf = (d, gone) => { let p = 0; const G = new Set(gone || []); for (const m of designPlaced(d)) { if (G.size && G.has(m.deck[0] + ':' + m.deck[1])) continue; if (/^gun_/.test(m.key)) p += m.tier; else if (m.key === 'shield') p += m.tier / 2; } return p; };
+    // единая боевая сила (Combat.power, слово пользователя 2027-01-01: «она будет единая для всех оценок ИИ»); разбитые палубы — пустые (их модули не в счёт)
+    const powOf = (d, gone) => { if (!d || typeof Combat === 'undefined' || !Combat.powerOf) return 0; const G = new Set(gone || []);
+      const D2 = G.size ? Object.assign({}, d, { decks: d.decks.map(dk => G.has(dk[0] + ':' + dk[1]) ? [dk[0], dk[1], []] : dk) }) : d; return Combat.powerOf(partsTable(), [D2]); };
     const ecm1 = d => designPlaced(d).filter(m => m.key === 'ecm' && m.tier === 1).length;
     const chance = (A, V) => Math.pow(A, 1.5) / (Math.pow(A, 1.5) + Math.pow(Math.max(V, 0.01), 1.5));   // шанс А в бою расчётом (ДОПУЩЕНИЕ)
     const demandOf = cash => Math.min(DEMAND_MAX, Math.round(Math.max(0, cash) * DEMAND_K));
@@ -4699,13 +4834,13 @@ const Npc = (() => {
   })();
 
   const baseYardOrder = (...a) => Free.yardOrder(...a);
-  return { Free, feeAt, feeOf, lotUnit, lotSight, baseYardOrder, battleShips, ownerPurse, bodyOf, sysOf, flyTo, exShipSell, exShipBack, exShipBuy, bankShipQuote, bankShipBuy, shipLots, shipLotList, shipLotBuy, shipLotBack, SHIP_LOT, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, signOf, signFor, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  return { raidOffers, raidTake, raidGive, raidStep, RAID, poiStep, kileo, kileoById, KILEO, Free, feeAt, feeOf, lotUnit, lotSight, baseYardOrder, battleShips, ownerPurse, bodyOf, sysOf, flyTo, exShipSell, exShipBack, exShipBuy, bankShipQuote, bankShipBuy, shipLots, shipLotList, shipLotBuy, shipLotBack, SHIP_LOT, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, signOf, signFor, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();
 // КОЛОНИИ NPC, ВАХТЫ, СТАНЦИИ И ТОРГОВЦЫ — ШАГ ТАКТА ЯДРА (План «Ядро игры», шаг 3): тот же Npc.beat, бюджет — env.budget (0 — без предела)
 const Free = Npc.Free;   // вольные корабли (этап 1, План «Вольные корабли»)
 Core.stage('npc', (t, env) => Npc.beat(env.tbl, env.surfaceOf, t, env.budget || 0), 10);
 // КОМАНДЫ ЯДРА: биржа и задания банка (План «Ядро игры», шаг 4)
-Core.wrap(Npc, 'Npc', ['exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'baseYardOrder', 'shipLotList', 'shipLotBuy', 'shipLotBack', 'stagePick', 'stageDrop', 'stageBack']);
+Core.wrap(Npc, 'Npc', ['raidTake', 'raidGive', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'baseYardOrder', 'shipLotList', 'shipLotBuy', 'shipLotBack', 'stagePick', 'stageDrop', 'stageBack']);
 
 // ===== ДИПЛОМАТИЯ (слова пользователя 2026-12-31, ТЗ §8.42) =====
 // Отношение каждой фракции (знак зодиака, ZODIAC) к игроку: −100…100 = события (state.dip.ev) + 10 за гражданство − 10, пока игрок запрещает фракции добычу

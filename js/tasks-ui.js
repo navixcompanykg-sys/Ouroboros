@@ -19,6 +19,15 @@ const TasksUI = (() => {
     const here = ship.landed && ship.star === star && ship.planet === planet, b = ship.bankBox, S = station(star, planet), out = [], C = ship.cargo || {};
     const btn = (act, id, text, ok) => `<button data-task="${act}" data-id="${esc(id)}" ${ok && here ? '' : 'disabled'}>${text}</button>`;
     const wait = (obj, id) => { const ms = Npc.slotLeft(Colony.me(), obj, id); return ms > 0 ? Math.ceil(ms / 60000) : 0; }, W = m => 'Через ' + m + ' мин';   // одно задание одной колонии за 30 минут
+    // ЗАДАНИЯ НА РЕЙД МЁРТВЫХ СТАНЦИЙ (Npc.raidOffers): взять — код маяка и метка цели; сдать трофей этой станции — награда от банка
+    if (Npc.raidOffers) { const O = Npc.raidOffers(star, planet);
+      if (O.place) { const mine = World.raids().filter(r => r.from.key === O.place.key), rel = ship.relics || [];
+        if (O.why) out.push(row('Рейды на мёртвые станции', esc(O.why)));
+        for (const o of O.list) out.push(row(`Рейд: ${esc(o.name)} · уровень ${o.level}`, `${o.kpc.toFixed(2).replace('.', ',')} кпк. Привезти трофей со склада станции — награда банка ${n0(o.reward)}.`,
+          o.taken ? '<button disabled>Взято</button>' : `<button data-task="raidtake" data-id="${o.id}">Взять</button>`));
+        for (const r of mine) { const has = rel.some(x => x.star === r.id && (x.gen || 0) === (r.gen || 0));
+          out.push(row(`Взято: рейд на ${esc(r.name)}`, has ? 'Трофей на борту — сдайте его здесь.' : 'Трофея на борту нет: он на складе станции (палуба 0).', btn('raidgive', r.id, 'Сдать трофей', has))); } } }
+    if ((ship.relics || []).length) out.push(row('Трофеи на борту', (ship.relics || []).map(x => esc(x.name) + ' — ' + esc((World.galaxy().stars[x.star] || {}).name || '')).join(', ')));
     if (b) out.push(row(`На борту груз банка: ${esc(resName(b.k))}, ${n0(b.n)} шт.`, `Везти: ${esc(bodyName(b.star, b.planet))} · ${kpc(star, b.star)}. Оплата ${n0(b.n * b.pay)}, залог вернётся: ${n0(b.n * (b.dep || 0))}`,
       b.star === star && b.planet === planet ? btn('drop', 'box', 'Сдать груз', true) : (b.haul ? b.haul.from.star === star && b.haul.from.planet === planet : S) ? btn('back', 'box', 'Вернуть груз', true) : ''));
     for (const T of Npc.taskList()) {
@@ -73,6 +82,8 @@ const TasksUI = (() => {
   }
   function click0(b, tbl, ship, surf) {
     const act = b.dataset.task, id = b.dataset.id;
+    if (act === 'raidtake') { const r = Npc.raidTake(ship.star, ship.planet, +id); return r.err ? 'Не вышло: ' + r.err : 'Задание взято: ' + r.o.name + ' — код маяка получен, цель отмечена на карте галактики'; }
+    if (act === 'raidgive') { const r = Npc.raidGive(ship, ship.star, ship.planet); return r.err ? r.err : r.n ? 'Трофеев сдано: ' + r.n + ', награда банка ' + n0(r.sum) : 'Сдавать нечего'; }
     if (act === 'tpost' || act === 'tcancel') {   // свои задания — с экрана своей колонии, корабль не нужен
       const col = World.colony(+b.dataset.star, +b.dataset.planet); if (!col) return 'Колонии нет';
       if (act === 'tcancel') return Colony.taskCancel(col, +id) ? 'Задание снято' : 'Задание уже закрыто';
