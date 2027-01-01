@@ -171,6 +171,22 @@
     });
   }
 
+  // СОСТОЯНИЕ ЖИЗНЕОБЕСПЕЧЕНИЯ (слово пользователя 2027-01-01: «не хватает статуса жизнеобеспечения — сколько из скольки загружено, сколько потребление и на
+  // сколько хватит»): на палубе с модулем ЖО — запас корабля (Ship.lifeLeft, пайки 1 ур. с учётом сытости) из вместимости (Ship.lifeCap), едоки (Ship.crew:
+  // экипаж и занятые колониальные модули), расход за такт и сутки, сколько хватит (сутки и длина скачка по пище), пища в трюме — пополнит ЖО при посадке.
+  // Те же функции, что тратят пищу в полёте; своих расчётов нет.
+  function lifeHtml(mods) {
+    if (!tbl || !mods.some(x => modKey(x) === 'life_support')) return '';
+    const st = Ship.stats(tbl, ship), cap = Ship.lifeCap(tbl, st, ship), left = Ship.lifeLeft(tbl, ship, st), eaters = Ship.crew(ship);
+    const perTick = eaters * COL.FOOD_PER_POP, perDay = perTick * COL.DAY_TICKS, days = perTick > 0 ? left / perDay : Infinity;
+    const kpcNow = perTick > 0 ? left / (perTick * Ship.jumpTicks(1)) : Infinity, kpcFull = Ship.lifeKpc(tbl, ship), hold = (ship.cargo || {}).food || 0;
+    const k = ship.foodK > 0 ? ship.foodK : 1, pct = cap > 0 ? Math.round(left / cap * 100) : 0;
+    const f1 = v => !isFinite(v) ? '∞' : v < 10 ? v.toFixed(1).replace('.', ',') : n0(v), kp = v => !isFinite(v) ? '∞' : v.toFixed(2).replace('.', ',');
+    return '<div class="durline" style="margin-top:6px"><span>Жизнеобеспечение корабля</span><b>' + n0(left) + ' из ' + n0(cap) + ' пайков · ' + pct + ' %</b></div>' +
+      '<div class="note">Едоков ' + eaters + (eaters > 1 ? ' (экипаж и колонисты в анабиозе)' : ' (экипаж)') + ' · расход ' + f1(perTick) + ' пайка за такт, ' + n0(perDay) + ' в сутки · ' +
+      'хватит на ' + (isFinite(days) && days < 2 ? Math.round(days * 24) + ' ч' : f1(days) + ' сут') + ' · скачок до ' + kp(kpcNow) + ' кпк (полное ЖО — ' + kp(kpcFull) + ' кпк)' + (k !== 1 ? ' · сытость пищи ×' + k.toFixed(2).replace('.', ',') : '') +
+      ' · пища в трюме: ' + n0(hold) + (hold > 0 ? ' — пополнит ЖО при посадке' : '') + '.</div>';
+  }
   // Что стоит на выбранной палубе — и правка на месте: снять одно, поставить другое.
   function renderDeck() {
     const el = $('sh-deck'), d = shipDesign(ship);
@@ -186,7 +202,7 @@
       `<div class="durline"><span>Прочность палубы</span><b>${dmg > 0 ? n0(dur - dmg) + ' из ' : ''}${n0(dur)}</b>` +
       (hits ? `<i>держит ${hits} попад. кинетического орудия ${deckTier(mods)} ур.</i>` : '') + '</div>' +
       (gone ? '<div class="note bad">Палуба разрушена — её модули не работают.</div>' : '') +
-      (RO || !(dmg > 0) ? '' : deckRepairBtn(selDeck));
+      (RO || !(dmg > 0) ? '' : deckRepairBtn(selDeck)) + lifeHtml(mods);
     if (RO || ship.refit) {                       // чужой корабль или идёт перестройка: модули списком, без правки
       el.innerHTML = html + (RO ? '' : refitHtml()) + (live.length ? live.map((x, i) => `<div class="slot"><span>${i + 1}</span><div class="lock">${esc(SHIP_PART[modKey(x)].name)}` +
         ` · ${modTier(x)} ур. · ${partSlotSize(modTier(x), modKey(x))} слот${partSlotSize(modTier(x), modKey(x)) > 1 ? 'а' : ''} · ${partMass(modKey(x), modTier(x))} т</div></div>`).join('')

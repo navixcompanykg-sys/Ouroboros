@@ -3502,7 +3502,7 @@ const Npc = (() => {
   }
   function raidOffers(star, planet) {
     const P = raidPlace(star, planet); if (!P) return { place: null, list: [] };
-    if (P.kind === 0 && typeof Dip !== 'undefined' && Dip.rel && !(Dip.rel(slotOf(P.col)) > RAID.REL)) return { place: P, list: [], why: 'фракция даёт задания при отношении больше ' + RAID.REL };
+    // отношение фракции задания на рейд не ограничивает (слово пользователя 2027-01-01: «рейд на мёртвые станции — ограничение для NPC, зачем игроку запрещаешь?»)
     const G = World.galaxy(), me = G.stars[star], L = [];
     for (const q of G.pois || []) if (q.poi === 'ruin' && q.id % 3 === P.kind && !(World.poiGoneList && World.poiGoneList().includes(q.id))) L.push({ q, kpc: Math.hypot(q.x - me.x, q.y - me.y) });
     L.sort((a, b) => a.kpc - b.kpc);
@@ -3517,6 +3517,7 @@ const Npc = (() => {
     if (World.poiMarkSet) World.poiMarkSet(id, 'ruin');   // метка цели на карте галактики
     return { ok: true, o };
   }
+  function raidDrop(id, key) { const R0 = World.raids(), i = R0.findIndex(r => r.id === id && (key == null || r.from.key === key)); if (i < 0) return { err: 'задания нет' }; R0.splice(i, 1); return { ok: 'Задание снято' }; }
   function raidGive(ship, star, planet) {
     const P = raidPlace(star, planet); if (!P) return { n: 0, sum: 0 };
     if (!(ship.landed && ship.star === star && ship.planet === planet)) return { n: 0, sum: 0, err: 'корабль должен стоять здесь' };
@@ -4834,13 +4835,13 @@ const Npc = (() => {
   })();
 
   const baseYardOrder = (...a) => Free.yardOrder(...a);
-  return { raidOffers, raidTake, raidGive, raidStep, RAID, poiStep, kileo, kileoById, KILEO, Free, feeAt, feeOf, lotUnit, lotSight, baseYardOrder, battleShips, ownerPurse, bodyOf, sysOf, flyTo, exShipSell, exShipBack, exShipBuy, bankShipQuote, bankShipBuy, shipLots, shipLotList, shipLotBuy, shipLotBack, SHIP_LOT, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, signOf, signFor, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
+  return { raidOffers, raidTake, raidGive, raidDrop, raidStep, RAID, poiStep, kileo, kileoById, KILEO, Free, feeAt, feeOf, lotUnit, lotSight, baseYardOrder, battleShips, ownerPurse, bodyOf, sysOf, flyTo, exShipSell, exShipBack, exShipBuy, bankShipQuote, bankShipBuy, shipLots, shipLotList, shipLotBuy, shipLotBack, SHIP_LOT, loan: { onLoan, loanRepay, loanForgive, stat: loanStat }, fuelBuy, haulBusy, shipQuote, sellRev, makeQty, shipBuyStep, NPC_COLORS, slotOf, colorOf, signOf, signFor, ownedAt, colonyStars, shipColor, traderColor, stationPurse, doing, nextOf, beat, refill, born, dead, spotAt, pickSpot, tick, catchUp, pilot, subTick, traderFill, traderBeat, traderStep, traderRepair, REBORN, lossStep, colLoss, traderLoss, shipsView, flyK, allShips, sosList, keyOf, rescueStep, wreckComps, lootStep, lootValue, TRADER_ID, TRADER_CRYPTO, TR, RESCUE, exch, exLots, openLots, lotPrice, exStats, exList, exTake, exBuy, exAsk, exMean, exTasks, exTaskStep, exAllow, arbPlans, taskList, stageOpen, stageKeys, stageGive, slotLeft, carryAll, stagePick, stageDrop, stageBack, wayOf, EX, exPlan, exArrive, makeUnit, makeBuy };
 })();
 // КОЛОНИИ NPC, ВАХТЫ, СТАНЦИИ И ТОРГОВЦЫ — ШАГ ТАКТА ЯДРА (План «Ядро игры», шаг 3): тот же Npc.beat, бюджет — env.budget (0 — без предела)
 const Free = Npc.Free;   // вольные корабли (этап 1, План «Вольные корабли»)
 Core.stage('npc', (t, env) => Npc.beat(env.tbl, env.surfaceOf, t, env.budget || 0), 10);
 // КОМАНДЫ ЯДРА: биржа и задания банка (План «Ядро игры», шаг 4)
-Core.wrap(Npc, 'Npc', ['raidTake', 'raidGive', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'baseYardOrder', 'shipLotList', 'shipLotBuy', 'shipLotBack', 'stagePick', 'stageDrop', 'stageBack']);
+Core.wrap(Npc, 'Npc', ['raidTake', 'raidGive', 'raidDrop', 'exList', 'exTake', 'exBuy', 'exShipSell', 'exShipBack', 'exShipBuy', 'bankShipBuy', 'baseYardOrder', 'shipLotList', 'shipLotBuy', 'shipLotBack', 'stagePick', 'stageDrop', 'stageBack']);
 
 // ===== ДИПЛОМАТИЯ (слова пользователя 2026-12-31, ТЗ §8.42) =====
 // Отношение каждой фракции (знак зодиака, ZODIAC) к игроку: −100…100 = события (state.dip.ev) + 10 за гражданство − 10, пока игрок запрещает фракции добычу

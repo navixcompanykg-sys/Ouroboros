@@ -1357,7 +1357,7 @@
   }
   function roomResults() {
     let box = $('room-res'); if (!box) { box = document.createElement('div'); box.id = 'room-res'; box.className = 'glass'; document.body.appendChild(box); }
-    box.innerHTML = BattleDraw.report(fight.B, fight.me.id) + '<div style="margin-top:10px"><button id="rm-res-new">Новый бой</button> <button id="rm-res-close">Смотреть дальше</button></div>';
+    box.innerHTML = BattleDraw.report(fight.B, fight.me.id) + '<div style="margin-top:10px"><button id="rm-res-new">Новый бой</button> <button id="rm-res-close">Смотреть дальше</button> <a class="btn" href="menu.html">В меню</a></div>';
     box.hidden = false; $('rm-res-new').onclick = () => $('rm-new').onclick(); $('rm-res-close').onclick = () => { box.hidden = true; };
   }
   // БОЕВАЯ ПАНЕЛЬ (ТЗ §10.8, этап 6 боя в игре, слово пользователя 2026-12-27: «да, этап 6»): справа внизу, только в стычке — схема палуб своего корабля

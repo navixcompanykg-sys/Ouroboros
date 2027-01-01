@@ -19,6 +19,14 @@ const TasksUI = (() => {
     const here = ship.landed && ship.star === star && ship.planet === planet, b = ship.bankBox, S = station(star, planet), out = [], C = ship.cargo || {};
     const btn = (act, id, text, ok) => `<button data-task="${act}" data-id="${esc(id)}" ${ok && here ? '' : 'disabled'}>${text}</button>`;
     const wait = (obj, id) => { const ms = Npc.slotLeft(Colony.me(), obj, id); return ms > 0 ? Math.ceil(ms / 60000) : 0; }, W = m => 'Через ' + m + ' мин';   // одно задание одной колонии за 30 минут
+    // РОЗЫСК И ОХРАНА — У ВЫДАВШЕЙ КОЛОНИИ (js/law.js: задание помнит колонию m.col и её звезду m.star; слово пользователя 2027-01-01: «они должны выдаваться
+    // на колониях»): задания этой колонии NPC, взять — Law.take активным кораблём, отказаться — Law.drop
+    if (typeof Law !== 'undefined' && World.law) { const e = World.npcList().find(x => x.col && x.star === star && x.planet === planet);
+      if (e) { const who = Colony.colOwner(e.col), me = World.me(), L = World.law().missions.filter(m => !m.res && m.col === who), G = World.galaxy().stars;
+        for (const m of L) { const kill = m.kind === 'kill', pay = kill ? m.price : Law.shipPrice ? Math.round(Law.shipPrice(ship.design) * (Law.GUARD_K || 0.005)) : 0;
+          out.push(row(kill ? 'Розыск: уничтожить ' + esc(m.target.name) : 'Охрана системы ' + esc((G[m.star] || {}).name || ''),
+            (kill ? esc(m.target.design || '') + ' · ' : 'В системе есть пираты · 30 минут без сбитых и повторных грабежей · ') + 'награда банка ' + n0(pay || 0) + (m.by && m.by !== me ? ' · взято другим' : ''),
+            m.by === me ? `<button data-task="lawdrop" data-id="${m.id}">Отказаться</button>` : m.by ? '' : `<button data-task="lawtake" data-id="${m.id}">Взять</button>`)); } } }
     // ЗАДАНИЯ НА РЕЙД МЁРТВЫХ СТАНЦИЙ (Npc.raidOffers): взять — код маяка и метка цели; сдать трофей этой станции — награда от банка
     if (Npc.raidOffers) { const O = Npc.raidOffers(star, planet);
       if (O.place) { const mine = World.raids().filter(r => r.from.key === O.place.key), rel = ship.relics || [];
@@ -82,6 +90,7 @@ const TasksUI = (() => {
   }
   function click0(b, tbl, ship, surf) {
     const act = b.dataset.task, id = b.dataset.id;
+    if (act === 'lawtake' || act === 'lawdrop') { const r = act === 'lawtake' ? Law.take(+id, ship.id) : Law.drop(+id); return r ? r.err || r.ok || '' : ''; }
     if (act === 'raidtake') { const r = Npc.raidTake(ship.star, ship.planet, +id); return r.err ? 'Не вышло: ' + r.err : 'Задание взято: ' + r.o.name + ' — код маяка получен, цель отмечена на карте галактики'; }
     if (act === 'raidgive') { const r = Npc.raidGive(ship, ship.star, ship.planet); return r.err ? r.err : r.n ? 'Трофеев сдано: ' + r.n + ', награда банка ' + n0(r.sum) : 'Сдавать нечего'; }
     if (act === 'tpost' || act === 'tcancel') {   // свои задания — с экрана своей колонии, корабль не нужен

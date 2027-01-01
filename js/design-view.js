@@ -78,7 +78,7 @@ const DesignView = (() => {
       ['Запас Δv', isFinite(st.dv) ? n0(st.dv) : 'от реактора'], ['Топливо', st.fuelUnits ? esc(st.fuelName) + ' · бак ' + n0(st.fuelUnits) : 'бака нет'],
       ['Энергия', n0(st.energyGen) + ' / с от реактора · запас ' + n0(st.store || st.battery)],
       ['grp', 'Груз и люди'], ['Трюм', n0(cargoCapacity(d))], ['Пассажиров', n0(paxCap(d))],
-      ['Жизнеобеспечение', life ? life + ' сут на человека' : 'нет'],
+      ['Жизнеобеспечение', life ? (life < 2 ? Math.round(life * 24) + ' ч' : +life.toFixed(2) + ' сут') + ' на человека' : 'нет'],
       ...lifeRange(d),
       ['grp', 'Бой и обзор'], ['Орудий', n0(st.weapons)], ['Радар', radar ? radar + ' а. е.' : 'нет'],
       ['grp', 'Модули'], ['list', mods || '—'],

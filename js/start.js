@@ -45,8 +45,8 @@
   function list() {
     if (!tbl) { $('st-ship').innerHTML = '<div class="note">Загружаю таблицу компонентов…</div>'; return; }
     const L = designs();
-    $('st-ship').innerHTML = '<h3>Корабль</h3><div class="note">Бюджет — цена корабля по умолчанию («' + esc(PLAYER_START_DESIGN) + '»). Обязательны: ' +
-      Ship.START_PICK.BASE.map(k => (SHIP_PART[k] || {}).name.toLowerCase() + (Ship.START_PICK.MIN[k] ? ' (не меньше ' + Ship.START_PICK.MIN[k] + ')' : k === 'life_support' ? ' (не меньше ' + Ship.START_PICK.LIFE_DAYS + ' суток)' : '')).join(', ') + '; систему насквозь — не дольше ' + Math.round(Ship.START_PICK.CROSS_MAX / 60) + ' мин. ' +
+    $('st-ship').innerHTML = '<h3>Корабль</h3><div class="note">Бюджет — ' + n0(Ship.START_PICK.BUDGET) + ' крипты, корабль по умолчанию — «' + esc(PLAYER_START_DESIGN) + '». Обязательны: ' +
+      Ship.START_PICK.BASE.map(k => (SHIP_PART[k] || {}).name.toLowerCase() + (Ship.START_PICK.MIN[k] ? ' (не меньше ' + Ship.START_PICK.MIN[k] + ')' : k === 'life_support' ? ' (не меньше ' + Math.round(Ship.START_PICK.LIFE_DAYS * 24) + ' ч)' : '')).join(', ') + '; систему насквозь — не дольше ' + Math.round(Ship.START_PICK.CROSS_MAX / 60) + ' мин. ' +
       '<a class="lnk" href="shipyard.html">Собрать свой в конструкторе</a> — сборка появится здесь.</div>' +
       '<div class="st-list">' + L.map(({ d, c, own }) => { const on = d.name === design;
         return '<div class="st-row' + (c.ok ? '' : ' bad') + (on ? ' on' : '') + '">' +

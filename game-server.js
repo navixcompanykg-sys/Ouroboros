@@ -270,7 +270,11 @@ function views(p) { return withView(playerView(p), p, () => {
   for (let i = 0; i < hs.length; i++) for (let j = i + 1; j < hs.length; j++) if (Colony.portalLink(hs[i], hs[j], 0)) links.push([hs[i], hs[j]]);
   return { tasks: safe(Npc.taskList()), stageKeys: safe(Npc.stageKeys(null, World.me())), colonyStars: safe(Npc.colonyStars()), links,
     stations: World.traderList().filter(t => t.station).map(t => ({ id: t.id, colStar: t.colStar, star: t.station.star, planet: t.station.planet, color: Npc.traderColor(t) })),
-    ships: Npc.shipsView(T).filter(v => v.kind !== 'own').map(v => Object.assign({}, v, { ship: trimShip(v.ship), job: null })) };
+    ships: Npc.shipsView(T).filter(v => v.kind !== 'own').map(v => Object.assign({}, v, { ship: trimShip(v.ship), job: null })),
+    // ПЕРЕЛЁТЫ ДРУГИХ ИГРОКОВ (слово пользователя 2027-01-01: «когда корабль игрока перелетает от звезды к звезде, тоже рисуй его перемещение на карте
+    // галактики… перелёт будет занимать 10 секунд; так игроки друг друга хотя бы видеть будут и суету вокруг каких-то звёзд»): откуда, куда, когда начат
+    trips: Object.values(doc.players).filter(q => q !== p && q.trip && Date.now() - q.trip.t0 < ctx.PLAYER_WARP_S * 3000)
+      .map(q => ({ me: q.slice.me, name: q.name || 'игрок', from: q.trip.from, to: q.trip.to, t0: q.trip.t0 })) };
 }); }
 // Сеанс — одна открытая страница игрока (номер sid придумывает страница): что ей уже отдано. В памяти, на диск не пишется; две вкладки
 // одного игрока не путают друг другу версии. Брошенный сеанс забывается через 10 минут.

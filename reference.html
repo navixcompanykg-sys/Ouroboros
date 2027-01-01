@@ -16,7 +16,11 @@
   .ref th, .ref td { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
   .ref th { color: var(--muted); font-weight: 500; }
   .ref td:first-child, .ref th:first-child { text-align: left; }
+  #t-craft td, #t-craft th, #t-guns td, #t-guns th, #t-gfly th.grp, #t-gdmg th.grp, #t-pcomp td:first-child { white-space: normal; }   /* рецепты и составы переносятся, таблица влезает в экран */
+  .ref a { color: #9ecbff; }
+  .ref th.grp { text-align: center; border-bottom-color: var(--muted); }   /* общий заголовок над колонками уровней */   /* рецепты переносятся по «+», таблица влезает в экран */
   .ref .scroll { overflow-x: auto; }
+  .ref > section { min-width: 0; }   /* широкая таблица прокручивается внутри, страница — нет */
   .ref p, .ref li { font-size: 13px; color: #c6d2e8; }
   .ref code { color: #ffd9a0; }
   .gunfx-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; font-size: 12px; }
@@ -45,62 +49,41 @@
     <h2>Топливо и скорость: средний корабль</h2>
     <p id="avg"></p>
     <div class="scroll"><table id="t-fuel"></table></div>
-    <p>Как считается:</p>
+    <p id="tank-note"></p>
     <ul>
-      <li>Ускорение a₀ = множитель тяги × (сумма тяги двигателей × доля энергии) / масса. <b>В звёздной системе оно постоянное</b>; <b>в межзвёздном пространстве</b> тяга на ту же энергию выше (× <span id="deep"></span>), а ускорение падает с ростом скорости. Доля энергии — сколько спроса двигателей покрывают реактор и сжигание топлива в генераторах (не хватает — тяга падает долей).</li>
-      <li>Тяга берётся из таблицы компонентов: влияние одного компонента × состав двигателя (ТЗ §5.7), затем переводится в ускорение множителем, подобранным по эталону. <b>Топливо тягу не множит</b> — двигатель ест энергию, а топливо задаёт, сколько энергии даёт его единица. Ускорение на всех топливах одинаково, пока энергии хватает; разная у них выносливость: на водороде бак кончится в разы быстрее.</li>
-      <li>Множитель тяги заморожен по эталону: на компонентах 1 уровня он разгоняется в системе с ускорением <span id="sys-a"></span> ед./с², в межзвёздном пространстве доходит до 0,98 c за <span id="light-t"></span> с. Радиус системы — <span id="sys-r"></span> а. е.</li>
+      <li><b>Топливо тягу не множит</b> — двигатель ест энергию, а топливо задаёт, сколько энергии даёт его единица. Ускорение на всех топливах одинаково, пока энергии хватает; разная у них выносливость: на дейтерии бак кончится в разы быстрее, чем на аннигиляте</li>
       <li>Скорость света — настоящая: 299 792 км/с ≈ 263 а. е./с. Расстояния в игре настоящие, время сжато: 1 с игры ≈ 1,52 суток (год Земли — 4 минуты). Ускорения в м/с² — в настоящих единицах.</li>
-      <li>Перелёт «с места до места»: разгон до середины пути, торможение — со второй; при скорости света — участок по инерции. Дальше скорости света — сверхсветовой скачок.</li>
+      <li>В системе ускорение постоянное, в межзвёздном пространстве на ту же энергию выше и падает с ростом скорости. Перелёт «с места до места»: разгон до середины пути, торможение — со второй; при скорости света — участок по инерции. Дальше скорости света — сверхсветовой скачок.</li>
     </ul>
   </section>
 
   <section class="glass panel">
-    <h2>Топливо</h2>
-    <div class="scroll"><table id="t-tank"></table></div>
-    <p id="tank-note"></p>
-  </section>
-
-  <section class="glass panel">
-    <h2>Модули</h2>
-    <div class="scroll"><table id="t-mod"></table></div>
-    <p><span id="mod-n"></span> модулей, у каждого три уровня (ТЗ §7.0). Масса = сумма масс компонентов состава минус 20 % в отходы (§5.7), цена — в крипте от цен компонентов, прочность — по степени 1…10 (§7.4.1). Прочность палубы — сумма прочности её модулей. Проверка чисел: <code>node tools/shipspec.js</code>.</p>
-  </section>
-
-  <section class="glass panel">
-    <h2>Компоненты: 6 видов по 3 уровня</h2>
-    <p>Компонент собирается из двух ингредиентов (ТЗ §5.4). В таблице — основное сырьё рецепта
-      каждого уровня; редкость — средняя концентрация ресурса на планету по всей галактике
-      в сравнении со средним по всем (замер <code>tools/resource-stats.js</code>, галактика #1).</p>
+    <h2>Сырьё</h2>
+    <p>Что добывают на планетах и в космосе. Встречаемость — насколько ресурс чаще или реже среднего по галактике
+      (средняя концентрация на планету, замер <code>tools/resource-stats.js</code>, галактика #1).</p>
     <div class="scroll"><table id="t-res"></table></div>
   </section>
 
   <section class="glass panel">
-    <h2>Рецептура компонентов</h2>
+    <h2>Компоненты: 6 видов по 3 уровня</h2>
     <p>Рецепт — два ингредиента (ТЗ §5.4.1). Партия берёт десять единиц состава; на втором и третьем уровне в неё идут компоненты прошлого уровня, а на выходе выходит 1, 2 или 3 штуки — поэтому сырья на одну штуку растёт медленно, а редкое сырьё в составе не тонет.</p>
     <div class="scroll"><table id="t-craft"></table></div>
-    <h3>Что даёт один компонент</h3>
-    <p>Масса и прочие свойства компонента — из таблицы производства (<code>data/parts.json</code>),
-      там же их правят. Здесь — справка: сколько весит компонент и что он добавляет предмету.</p>
-    <div class="scroll"><table id="t-comp"></table></div>
   </section>
 
   <section class="glass panel">
-    <h2>Энергоёмкость источников</h2>
-    <p>Атомный реактор (мини-реактор корабля) даёт энергию без заправки, генератор — только пока в трюме есть топливо.
-      Энергия — только сжиганием топлива или реактором (ТЗ §7.0). В бою топливо не расходуется: ядро боя считает выработку по топливу 1 уровня.</p>
-    <div class="scroll"><table id="t-energy"></table></div>
-    <p id="energy-note" class="muted small-text"></p>
-    <h3>Потребление и запас энергии</h3>
-    <p>Числа пользователя по уровням модуля (<code>PART_ENERGY_VALUE</code>, <code>PART_CAP_VALUE</code>, ТЗ §7.0); из влияния компонентов не выводятся.
+    <h2>Энергия: выработка, потребление, запас</h2>
+    <p>Энергию дают только генератор (единиц топлива в секунду × энергии единицы; в таблице — на топливе 1 ур.) и атомный реактор (без топлива), ТЗ §7.0.
+      В бою топливо не расходуется: ядро боя считает выработку по топливу 1 уровня. Числа пользователя по уровням модуля (<code>PART_ENERGY_VALUE</code>, <code>PART_CAP_VALUE</code>, ТЗ §7.0); из влияния компонентов не выводятся.
       Активное потребление — только пока модуль работает (двигатель — на тяге, луч — пока заряжается, щит — пока подзаряжается), пассивное — всегда.</p>
     <div class="scroll"><table id="t-enuse"></table></div>
   </section>
 
   <section class="glass panel">
-    <h2>Оборудование: состав, масса и цена</h2>
-    <p>Уровень модуля = уровень всех его компонентов, улучшения модуля нет (ТЗ §5.7). Масса — сумма масс компонентов минус 20 % в отходы; цена — в токенах криптофермы.</p>
-    <div class="scroll"><table id="t-parts"></table></div>
+    <h2>Оборудование</h2>
+    <p>Уровень модуля = уровень всех его компонентов, улучшения модуля нет (ТЗ §5.7).</p>
+    
+    <div class="scroll"><table id="t-pcomp"></table></div>
+    <p>Масса, цена, прочность, цена за тонну и ранжирование модулей — страница <a href="modules.html">«Модули кораблей»</a>.</p>
   </section>
 
   <section class="glass panel">
@@ -109,8 +92,14 @@
     <p>Класс задаётся числом палуб (сетка 5 × 7). Слоты фиксированные (ТЗ §7.0): цитадель — 6, любая другая палуба — 4; модуль занимает 1 слот на первом уровне, 2 на втором и 4 на третьем, то есть модуль 3 уровня забирает обычную палубу целиком. <b>Корпус тоже стоит денег:</b> палуба — <span id="frame"></span>, цена корпуса = число палуб × эта цена.</p>
   </section>
   <section class="glass panel">
-    <h2>Орудия: дальность, выстрел и цвет уровня</h2>
+    <h2>Орудия</h2>
+    <h3>Выстрел</h3>
     <div class="scroll"><table id="t-guns"></table></div>
+    <h3>Дальность и полёт снаряда</h3>
+    <div class="scroll"><table id="t-gfly"></table></div>
+    <h3>Урон и энергия</h3>
+    <div class="scroll"><table id="t-gdmg"></table></div>
+    <p id="gun-colors"></p>
     <p id="guns-note"></p>
     <div class="gunfx-bar">
       <span class="muted">Орудие:</span>
@@ -151,33 +140,27 @@
   // работают по запасным числам. Поэтому рисуем их дважды: сразу и ещё раз, когда таблица пришла.
   function renderTop() {
   const A = avgShip();
-  $('avg').textContent = `Эталон калибровки (встроенная сборка, по нему выставлен масштаб времени): ` +
-    `масса ${f(A.mass)} т, ${f(A.engines, 1)} двигателя в единицах химического (ТЗ §7.1).`;
-  $('t-fuel').innerHTML = '<tr><th>Топливо</th><th>Энергии за единицу</th><th>Ускорение в системе</th><th>До скорости света (в системе)</th><th>Пересечь систему (' + f(2 * SYSTEM_RADIUS / AU) + ' а. е.)</th><th>Между планетами (9 а. е.)</th><th>Хватит бака на тягу</th></tr>' +
-    fuelTable().map(r => `<tr><td>${r.name}</td><td>${f(r.yield)}</td>` +
-      `<td>${f(r.ms2, 2)} м/с² (${f(r.ms2 / 9.81, 2)} g)</td><td>${T(r.toLight)}</td><td>${T(r.cross)}</td><td>${T(r.hop)}</td><td>${T(r.burnTime)}</td></tr>`).join('');
-  $('deep').textContent = f(deepThrust(), 1); $('sys-a').textContent = f(SHIP_SYS_A); $('light-t').textContent = f(SHIP_LIGHT_T); $('sys-r').textContent = f(SYSTEM_RADIUS / AU);
-  $('mod-n').textContent = SHIP_PARTS.length;
+  { const F = fuelTable(), r0 = F[0] || {};
+    $('avg').innerHTML = 'Эталон калибровки (встроенная сборка, по нему выставлен масштаб времени): масса ' + f(avgShip().mass) + ' т (ТЗ §7.1). ' +
+      'На любом топливе: ускорение в системе <b>' + f(r0.ms2 || 0, 2) + ' м/с² (' + f((r0.ms2 || 0) / 9.81, 2) + ' g)</b>, до скорости света в системе — <b>' + T(r0.toLight) + '</b>, ' +
+      'пересечь систему (' + f(2 * SYSTEM_RADIUS / AU) + ' а. е.) — <b>' + T(r0.cross) + '</b>, между планетами (9 а. е.) — <b>' + T(r0.hop) + '</b>.';
+    $('t-fuel').innerHTML = '<tr><th>Топливо</th><th>Энергии за единицу</th><th>Единиц в баке</th><th>Энергии в баке</th><th>Хватит бака на тягу</th></tr>' +
+      F.map((r, i) => { const tank = FUEL[FUEL_KEYS[i]] ? FUEL[FUEL_KEYS[i]].tank : 0;
+        return `<tr><td>${r.name}</td><td>${f(r.yield)}</td><td>${f(tank)}</td><td>${f(r.yield * tank)}</td><td>${T(r.burnTime)}</td></tr>`; }).join(''); }
   $('tank-note').textContent = 'Генератор сжигает ' + SHIP_GEN_BURN.join(' / ') + ' единиц топлива в секунду работы по своему уровню и даёт энергию на двигатели и прочие системы; ' +
-    'разгон и торможение жгут, полёт по инерции — нет. Атомный реактор (мини-реактор корабля) даёт ' + SHIP_REACTOR_GEN.map(v => f(v)).join(' / ') +
-    ' энергии в секунду без топлива, стоит в ' + TIERS.map(t => f(partPrice('reactor_atomic', t) / Math.max(1, partPrice('generator', t)))).join(' / ') +
-    ' раза дороже генератора того же уровня и тяжелее в ' + TIERS.map(t => f(partMass('reactor_atomic', t) / Math.max(1, partMass('generator', t)))).join(' / ') + ' раза.';
-  $('t-tank').innerHTML = '<tr><th>Топливо</th><th>Энергии за единицу</th><th>Единиц в баке генератора</th><th>Энергии в баке</th></tr>' +
-    FUEL_KEYS.map(k => { const F = FUEL[k]; return `<tr><td>${F.name}</td><td>${f(F.yield)}</td><td>${f(F.tank)}</td><td>${f(F.yield * F.tank)}</td></tr>`; }).join('');
+    'разгон и торможение жгут, полёт по инерции — нет. Атомный реактор (мини-реактор корабля) даёт энергию без топлива (выработка — таблица «Энергия»).';
   const T3 = (fn, k = 0) => TIERS.map(t => `<td>${f(fn(t), k)}</td>`).join('');
-  $('t-mod').innerHTML = '<tr><th>Модуль</th><th>Степень прочности</th>' +
-    TIERS.map(t => `<th>Масса ${t} ур., т</th>`).join('') +
-    TIERS.map(t => `<th>Прочность ${t} ур.</th>`).join('') +
-    TIERS.map(t => `<th>Цена ${t} ур., крипты</th>`).join('') + '</tr>' +
-    SHIP_PARTS.map(m => `<tr><td>${m.name}</td><td>${m.grade}</td>` +
-      T3(t => partMass(m.key, t)) + T3(t => partDurability(m.key, t)) + T3(t => partPrice(m.key, t)) +
-      '</tr>').join('');
   $('t-cls').innerHTML = '<tr><th>Класс</th><th>Палуб до</th><th>Слотов всего</th></tr>' +
     SHIP_CLASSES.map(c => `<tr><td>${c.name}</td><td>${c.decks}</td><td>${CITADEL_SLOTS + DECK_SLOTS * (c.decks - 1)}</td></tr>`).join('');
   $('frame').textContent = f(deckMass()) + ' т и ' + f(deckPrice()) + ' крипты (' +
     MAT_TYPES.filter(m => DECK_FRAME[m.key]).map(m => m.name.split(' ')[0].toLowerCase() + ' ' + DECK_FRAME[m.key]).join(', ') + ')';
   }
   renderTop();
+
+  // ЗАГОЛОВОК В ДВЕ СТРОКИ: имя группы один раз над колонками уровней (слово пользователя 2027-01-01)
+  const head2 = (one, groups, tail = []) => '<tr>' + one.map(h => `<th rowspan="2">${h}</th>`).join('') +
+    groups.map(g => `<th colspan="3" class="grp">${g}</th>`).join('') + tail.map(h => `<th rowspan="2">${h}</th>`).join('') + '</tr>' +
+    '<tr>' + groups.map(() => TIERS.map(t => `<th>${t} ур.</th>`).join('')).join('') + '</tr>';
 
   // ---------- Орудия: дальность, скорость снаряда, выстрел, цвет уровня (ТЗ §5.4) ----------
   // Числа — из data.js (gunRange, gunSpeed, gunFlightTime, gunDamage, GUN_ANIM, missileHp),
@@ -187,36 +170,27 @@
   const howFire = A => A.kind === 'burst' ? `${A.shots} снарядов за ${A.time} с`
     : A.kind === 'beam' ? `${A.hits} импульса за нажатие`
     : 'дуга с доворотом на цель';
-  const speedCell = (k, t) => k === 'gun_missile'
-    ? `сход ${f(missileLaunchV(t) / AU, 2)}, потолок ${f(missileVmax(t) / AU, 2)} а. е./с`
-    : `${f(gunSpeed(k, t) / AU, 1)} а. е./с` + (k === 'gun_kinetic' ? ' + скорость стрелка' : '');
   const FALL = { none: 'не падает', linear: 'линейно', quad: 'квадратично' };
-  $('t-guns').innerHTML =
-    '<tr><th>Орудие</th><th>Дальность</th><th>Доля радиуса системы</th><th>Выстрел</th><th>Перезарядка</th>' +
-    '<th>Скорость снаряда</th><th>Летит до цели на своей дальности</th>' +
-    '<th>Урон за попадание</th><th>Попаданий за нажатие</th><th>Урон за нажатие</th>' +
-    '<th>Урон с расстоянием</th><th>Энергия за нажатие</th><th>Боеприпас за нажатие</th><th>Цвет</th></tr>' +
-    GUNS.map(k => TIERS.map(t => {
-      const col = gunColor(t);
-      return `<tr><td>${SHIP_PART[k].name} ${t} ур.</td>` +
-        `<td>${f(gunRange(k, t) / AU)} а. е.</td><td>${f(gunRange(k, t) / SYSTEM_RADIUS * 100)} %</td>` +
-        `<td>${KIND[GUN_ANIM[k].kind]}: ${howFire(GUN_ANIM[k])}</td><td>${gunReload(k)} с</td>` +
-        `<td>${speedCell(k, t)}</td><td>${f(gunFlightTime(k, t, gunRange(k, t)), 2)} с</td>` +
-        `<td>${f(gunDamage(k, t))}</td><td>${GUN_ANIM[k].hits}</td>` +
-        `<td>${f(gunBurstDamage(k, t))}</td><td>${FALL[(GUN_RULES[k] || {}).dmg] || '—'}</td>` +
-        `<td>${k === 'gun_energy' ? f(partEnergy(k, t) * gunReload(k)) : partEnergy(k, t) ? f(partEnergy(k, t)) + ' в с' : '—'}</td><td>${(gunBurstAmmo(k) || '—') + (GUN_CELL[k] ? ' + энергоблок ' + t + ' ур.' : '')}</td>` +
-        `<td style="color:${col.body}">${col.name}</td></tr>`;
-    }).join('')).join('');
-  $('guns-note').innerHTML =
-    `<b>Дальность — в а. е.</b> (ТЗ §5.4): радиус системы — ${f(SYSTEM_RADIUS / AU)} а. е.; кинетика ${GUN_RANGE.gun_kinetic.join(' / ')}, луч ${GUN_RANGE.gun_energy.join(' / ')}, ` +
-    `ракеты ${GUN_RANGE.gun_missile.join(' / ')} а. е. Огонь — только если точка встречи в дальности.<br>` +
+  // ОРУДИЯ — ТРИ ТАБЛИЦЫ (слово пользователя 2027-01-02: «разбить на несколько таблиц»): строка — орудие, уровни — колонками под общим заголовком
+  const gunRow = cell => GUNS.map(k => `<tr><td>${SHIP_PART[k].name}</td>` + cell(k) + '</tr>').join('');
+  const byT = fn => k => TIERS.map(t => `<td>${fn(k, t)}</td>`).join('');
+  const spd = (k, t) => k === 'gun_missile' ? `${f(missileLaunchV(t) / AU, 2)} → ${f(missileVmax(t) / AU, 2)}` : f(gunSpeed(k, t) / AU, 1);
+  $('t-guns').innerHTML = '<tr><th>Орудие</th><th>Выстрел</th><th>Перезарядка</th><th>Попаданий за нажатие</th><th>Урон с расстоянием</th><th>Боеприпас за нажатие</th></tr>' +
+    gunRow(k => `<td>${KIND[GUN_ANIM[k].kind]}: ${howFire(GUN_ANIM[k])}</td><td>${gunReload(k)} с</td><td>${GUN_ANIM[k].hits}</td>` +
+      `<td>${FALL[(GUN_RULES[k] || {}).dmg] || '—'}</td><td>${(gunBurstAmmo(k) || '—') + (GUN_CELL[k] ? ' + энергоблок уровня орудия' : '')}</td>`);
+  $('t-gfly').innerHTML = head2(['Орудие'], ['Дальность, а. е.', 'Скорость снаряда, а. е./с', 'До цели на предельной дальности, с']) +
+    gunRow(k => byT((k, t) => f(gunRange(k, t) / AU))(k) + byT(spd)(k) + byT((k, t) => f(gunFlightTime(k, t, gunRange(k, t)), 2))(k));
+  $('t-gdmg').innerHTML = head2(['Орудие'], ['Урон за попадание', 'Урон за нажатие', 'Энергия за нажатие']) +
+    gunRow(k => byT((k, t) => f(gunDamage(k, t)))(k) + byT((k, t) => f(gunBurstDamage(k, t)))(k) +
+      byT((k, t) => k === 'gun_energy' ? f(partEnergy(k, t) * gunReload(k)) : partEnergy(k, t) ? f(partEnergy(k, t)) + ' в с' : '—')(k));
+  $('gun-colors').innerHTML = 'Цвет выстрела по уровню: ' + TIERS.map(t => { const c = gunColor(t); return `${t} ур. — <b style="color:${c.body}">${c.name}</b>`; }).join(', ') +
+    '. Скорость снаряда кинетики — плюс скорость стрелка; у ракеты — скорость схода → потолок.';
+  $('guns-note').innerHTML = 'Огонь — только если точка встречи в дальности.<br>' +
     `<b>Скорости — в а. е. в секунду игры</b> (1 с ≈ 1,52 суток): снаряд кинетики наследует скорость корабля по направлению стрельбы, поэтому <b>от быстрого ` +
     `корабля снаряды медленного преследователя отстают</b>; луч — летящий импульс ${GUN_SPEED_AU.gun_energy[0]} а. е./с с упреждением, бьёт первое на пути, ` +
     `3 уровень проходит насквозь; ракета сходит на половине своего потолка и разгоняется до него.<br>` +
     `<b>Урон луча падает с расстоянием линейно</b>: на половине дальности — половина урона; щит гасит импульс до своего заряда (${SHIELD_CAP.join(' / ')} по уровням, ` +
     `подзаряд за ${SHIELD_CHARGE_T} с при полной подаче), остаток идёт в палубы. Кинетика и ракеты с расстоянием урон не теряют; у кинетики падает точность.<br>` +
-    `<b>Энергия луча</b> — ${TIERS.map(t => f(partEnergy('gun_energy', t))).join(' / ')} в секунду, пока заряжается (${gunReload('gun_energy')} с): выстрел стоит ` +
-    `${TIERS.map(t => f(partEnergy('gun_energy', t) * gunReload('gun_energy'))).join(' / ')}.<br>` +
     `<b>Радар</b> — ${RADAR_RANGE.join(' / ')} а. е. на модуль (у корабля — лучший радар). <b>Планетарная батарея</b> бьёт лазером на ` +
     `${f(batteryRange() / AU)} а. е.; здание пока не работает, задано только число.<br>` +
     `<b>ПВО</b> — лучи и кинетика сбивают ракеты и аппараты (кинетика — только если нет лучей и враг вне её дальности; случайные попадания очередью — всегда).<br>` +
@@ -303,79 +277,42 @@
     renderTop();                       // теперь тяга считается по таблице пользователя
     const lvl = ['1 ур.', '2 ур.', '3 ур.'];
     const rel = k => { const st = RESOURCE_STATS && RESOURCE_STATS[k]; return st ? st.rel : null; };
-    const relText = v => v === null ? '—' : v >= 1 ? `× ${f(v, 2)} (чаще среднего)`
-      : `× ${f(v, 2)} — реже среднего в ${f(1 / v, 1)} раза`;
 
-    // Сырьё: 4 типа × 3 уровня, масса единицы и редкость в галактике.
-    $('t-res').innerHTML = '<tr><th>Тип компонента</th><th>Уровень</th><th>Ресурс</th>' +
-      '<th>Масса единицы</th><th>Встречаемость в галактике</th><th>Средняя концентрация</th></tr>' +
-      MAT_TYPES.map(m => m.res.map((key, i) => {
-        const r = RAW_ALL.find(x => x.key === key), st = RESOURCE_STATS && RESOURCE_STATS[key];
-        return `<tr><td>${i === 0 ? m.name : ''}</td><td>${lvl[i]}</td><td>${r ? r.name : key}</td>` +
-          `<td>${r ? r.mass : '—'}</td><td>${relText(rel(key))}</td><td>${st ? f(st.avg, 2) : '—'}</td></tr>`;
-      }).join('')).join('');
+
+    // СЫРЬЁ — ПО СТРОКЕ НА РЕСУРС (слово пользователя 2027-01-01: «логически очень неудобная таблица, лучше разбить»): масса, встречаемость,
+    // основой каких компонентов служит (основное сырьё рецепта — MAT_TYPES.res)
+    const relText = v => v === null ? '—' : v > 0.9 && v < 1.1 ? 'как в среднем' : v >= 1 ? `чаще в ${f(v, 1)} раза` : `реже в ${f(1 / v, v > 0.01 ? 1 : 0)} раза`;
+    const uses = key => MAT_TYPES.flatMap(m => m.res.map((k, i) => k === key ? m.name + ' ' + (i + 1) : null)).filter(Boolean);
+    $('t-res').innerHTML = '<tr><th>Сырьё</th><th>Масса единицы</th><th>Встречаемость</th><th>Основа компонентов (уровень)</th></tr>' +
+      RESOURCES.map(r => `<tr><td>${r.name}</td><td>${r.mass}</td><td>${relText(rel(r.key))}</td><td>${uses(r.key).join(', ') || '—'}</td></tr>`).join('');
 
     // Рецепты компонентов.
     // Рецепты — из data.js (COMPONENTS): два ингредиента, партия в COMP_UNITS единиц.
     const ingName = k => { const r = RAW_ALL.find(x => x.key === k); if (r) return r.name;
       const c = COMPONENTS.find(x => x.key === k.slice(0, -1));
       return c ? c.name + ' ' + k.slice(-1) + ' ур.' : k; };
-    $('t-craft').innerHTML = '<tr><th>Компонент</th>' + lvl.map(L => `<th>Рецепт, ${L}</th>`).join('') +
-      '<th>Выход партии</th><th>Цена, крипты</th></tr>' +
+    $('t-craft').innerHTML = head2(['Компонент'], ['Рецепт'], ['Выход партии']) +
       COMPONENTS.map(c => `<tr><td>${c.name}</td>` +
         TIERS.map(t => { const mix = compMix(c.key, t) || {};
           return '<td>' + Object.keys(mix).map(k => ingName(k) + ' ' + mix[k]).join(' + ') + '</td>'; }).join('') +
-        `<td>${c.out.join(' / ')}</td><td>${TIERS.map(t => f(compValue(c.key, t))).join(' / ')}</td></tr>`).join('');
+        `<td>${c.out.join(' / ')}</td></tr>`).join('');
 
-    // Что даёт один компонент: масса и главные вклады.
-    const show = ['mass', 'dur', 'thrust', 'enGen', 'enActive', 'capEnergy'];
-    const inf = (m, key, t) => { const a = tbl.inf[m] && tbl.inf[m][key]; return a ? (+a[t] || 0) : 0; };
-    $('t-comp').innerHTML = '<tr><th>Тип компонента</th><th>Уровень</th>' +
-      show.map(k => { const pr = tbl.params.find(x => x.key === k); return `<th>${pr ? pr.name : k}</th>`; }).join('') + '</tr>' +
-      MAT_TYPES.map(m => lvl.map((L, t) =>
-        `<tr><td>${t === 0 ? m.name : ''}</td><td>${L}</td>` +
-        show.map(k => { const v = inf(m.key, k, t); return `<td>${v ? f(v, v < 10 ? 1 : 0) : '—'}</td>`; }).join('') + '</tr>'
-      ).join('')).join('');
-
-    // Энергоёмкость источников: выработка предмета по уровням против сжигания топлива.
-    const src = ['reactor_atomic', 'generator'];
-    const compTxt = k => MAT_TYPES.filter(m => (partComp(k)[m.key] || 0) > 0)
-      .map(m => m.name.split(' ')[0] + ' ' + partComp(k)[m.key]).join(', ');
-    $('t-energy').innerHTML = '<tr><th>Источник</th><th>Состав</th>' +
-      lvl.map(L => `<th>Выработка, ${L}</th>`).join('') + '<th>Нужно топливо</th></tr>' +
-      src.map(k => {
-        const isGen = k === 'generator';
-        // Генератор: выработка = сколько единиц топлива он жжёт в секунду × энергоёмкость единицы.
-        const cells = TIERS.map(t => isGen
-          ? `<td>${SHIP_GEN_BURN[t - 1]} × ${f(+tbl.fuel[t - 1] || 0)} = ${f(SHIP_GEN_BURN[t - 1] * (+tbl.fuel[t - 1] || 0))}</td>`
-          : `<td>${f(partParam(tbl, k, 'enGen', t))}</td>`).join('');
-        const fuelRow = isGen ? tbl.fuel.map((v, i) => `${FUEL[FUEL_KEYS[i]].name} ${f(v)}`).join(', ') : 'нет';
-        return `<tr><td>${PART[k].name}</td><td>${compTxt(k)}</td>${cells}<td>${fuelRow}</td></tr>`;
-      }).join('');
-    const reactor2 = partParam(tbl, 'reactor_atomic', 'enGen', 2), burn2 = SHIP_GEN_BURN[1] * (+tbl.fuel[1] || 0);
-    $('energy-note').textContent = reactor2 > 0
-      ? `На втором уровне генератор на топливе «${FUEL[FUEL_KEYS[1]].name}» даёт ${f(burn2)} в секунду, атомный реактор — ${f(reactor2)}: ` +
-        `реактор работает без топлива, зато стоит в ${f(partPrice('reactor_atomic', 2) / Math.max(1, partPrice('generator', 2)))} раза дороже генератора и тяжелее в ${f(partMass('reactor_atomic', 2) / Math.max(1, partMass('generator', 2)))} раза.`
-      : '';
 
     // Потребление и запас энергии по уровням (числа пользователя, data.js) — те же, что считает корабль и ядро боя.
     const MODE = { enActive: 'активно', enPassive: 'пассивно' };
     const keys = SHIP_PARTS.map(m => m.key).filter(k => PART_ENERGY_VALUE[k] || PART_CAP_VALUE[k] || k === 'reactor_atomic' || k === 'generator');
-    $('t-enuse').innerHTML = '<tr><th>Модуль</th><th>Режим</th>' + lvl.map(L => `<th>Потребление в с, ${L}</th>`).join('') +
-      lvl.map(L => `<th>Выработка в с, ${L}</th>`).join('') + lvl.map(L => `<th>Запас, ${L}</th>`).join('') + '</tr>' +
+    $('t-enuse').innerHTML = head2(['Модуль', 'Режим'], ['Потребление в секунду', 'Выработка в секунду', 'Запас']) +
       keys.map(k => { const gen = t => k === 'reactor_atomic' ? SHIP_REACTOR_GEN[t - 1] : k === 'generator' ? SHIP_GEN_BURN[t - 1] * (+tbl.fuel[0] || 0) : 0;
         return `<tr><td>${SHIP_PART[k].name}</td><td>${MODE[SHIP_PART_ENERGY[k]] || 'не потребляет'}</td>` +
           TIERS.map(t => `<td>${partEnergy(k, t) ? f(partEnergy(k, t)) : '—'}</td>`).join('') +
-          TIERS.map(t => `<td>${gen(t) ? f(gen(t)) + (k === 'generator' ? ' (топливо 1 ур.)' : '') : '—'}</td>`).join('') +
+          TIERS.map(t => `<td>${gen(t) ? f(gen(t)) : '—'}</td>`).join('') +
           TIERS.map(t => `<td>${partCap(k, t) ? f(partCap(k, t)) : '—'}</td>`).join('') + '</tr>'; }).join('');
 
-    // Массы оборудования по уровням сборки.
-    $('t-parts').innerHTML = '<tr><th>Оборудование</th><th>Состав в компонентах</th>' +
-      lvl.map(L => `<th>Масса, ${L}</th>`).join('') + lvl.map(L => `<th>Цена, ${L}</th>`).join('') + '</tr>' +
-      PART_GROUPS.map(g => PARTS.filter(x => x.group === g.key).map((x, i) =>
-        `<tr><td>${i === 0 ? '<b>' + g.name + '</b> · ' : ''}${x.name}</td><td>${compTxt(x.key)}</td>` +
-        TIERS.map(t => `<td>${f(partMass(x.key, t))}</td>`).join('') +
-        TIERS.map(t => `<td>${f(partPrice(x.key, t))}</td>`).join('') + '</tr>').join('')).join('');
+    // СОСТАВ ОТДЕЛЬНО, МАССА И ЦЕНА ОТДЕЛЬНО, в составе — столбец на каждый вид компонента (слово пользователя 2027-01-01)
+    const modName = (g, x, i) => `<td>${i === 0 ? '<b>' + g.name + '</b> · ' : ''}${x.name}</td>`;
+    const byGroup = row => PART_GROUPS.map(g => PARTS.filter(x => x.group === g.key).map((x, i) => row(g, x, i)).join('')).join('');
+    $('t-pcomp').innerHTML = '<tr><th>Модуль</th>' + MAT_TYPES.map(m => `<th>${m.name}</th>`).join('') + '</tr>' +
+      byGroup((g, x, i) => '<tr>' + modName(g, x, i) + MAT_TYPES.map(m => { const n = partComp(x.key)[m.key] || 0; return `<td>${n ? f(n) : '—'}</td>`; }).join('') + '</tr>');
   })();
 })();
 </script>

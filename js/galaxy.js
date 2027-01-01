@@ -22,7 +22,23 @@
   // С ГРУЗОМ (flightStats, colony.js): гружёный корабль разгоняется до c и тормозит дольше.
   let myShip = flightStats(shipDesign(World.active()), World.active());
   addEventListener('ouro:hull', () => { myShip = flightStats(shipDesign(World.active()), World.active()); });
-  const travelPos = () => { const f = gal.stars[travel.from], k = travel.along / UNITS_PER_KPC; return { x: f.x + travel.dx * k, y: f.y + travel.dy * k }; };
+  // ПЕРЕЛЁТ НА КАРТЕ — РАВНОМЕРНО ЗА PLAYER_WARP_S (слово пользователя 2027-01-01: «рисуй его перемещение… каким бы ни было расстояние, перелёт будет
+  // занимать 10 секунд»): метка корабля идёт по прямой от звезды к звезде по доле отсчёта перехода (T.left); полёт, пища и топливо — прежние (stepTravel)
+  const travelPos = () => { const f = gal.stars[travel.from], to = gal.stars[travel.to];
+    if (to && travel.left != null) { const k = Math.max(0, Math.min(1, 1 - travel.left / PLAYER_WARP_S)); return { x: f.x + (to.x - f.x) * k, y: f.y + (to.y - f.y) * k }; }
+    const k = travel.along / UNITS_PER_KPC; return { x: f.x + travel.dx * k, y: f.y + travel.dy * k }; };
+  // перелёты других игроков сетевой игры (Online.views.trips, сервер): точка с именем и пунктир пути, тоже за PLAYER_WARP_S
+  function drawTrips() {
+    const V = typeof Online !== 'undefined' && Online.views && Online.views.trips; if (!V || !V.length) return;
+    ctx.save(); ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+    for (const q of V) { const A = gal.stars[q.from], B = gal.stars[q.to]; if (!A || !B) continue;
+      const k = Math.max(0, Math.min(1, (Date.now() - q.t0) / (PLAYER_WARP_S * 1000))), pa = starPos(A), pb = starPos(B);
+      const p = cam.toScreen((A.x + (B.x - A.x) * k) * K, (A.y + (B.y - A.y) * k) * K);
+      ctx.strokeStyle = 'rgba(120,255,200,0.35)'; ctx.setLineDash([3, 4]); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#78ffc8'; ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(4,7,16,0.85)'; ctx.strokeText(q.name, p.x, p.y - 9); ctx.fillStyle = '#c8ffe8'; ctx.fillText(q.name, p.x, p.y - 9); }
+    ctx.restore();
+  }
   // Хватит ли жизнеобеспечения активного корабля на скачок в kpc (Ship.jumpCheck) — для карточки звезды.
   const jumpFoodCheck = (kpc, e) => typeof Ship !== 'undefined' && World.active() && kpc > 0
     ? Ship.jumpCheck(typeof partsTable === 'function' ? partsTable() : null, World.active(), e.noJump ? 0 : kpc, e.accel + e.cruise + e.brake) : null;
@@ -576,6 +592,7 @@
     drawStreamParticles();
     drawTasks();
     drawNpcGalaxy();
+    drawTrips();
 
     // Корабль — пульсирующее кольцо у текущей звезды.
     const cur = gal.stars[World.currentStarId()];
