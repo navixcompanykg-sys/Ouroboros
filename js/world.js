@@ -452,9 +452,10 @@ const World = WORLD_SHARED || (() => {
   const NOTE_MS = 86400000;
   const priceNotes = () => { const L = state.priceNotes = state.priceNotes || [], now = Date.now(); for (let i = L.length - 1; i >= 0; i--) if (now - L[i].t > NOTE_MS) L.splice(i, 1); return L; };
   function notePrices(rec) {
-    if (!rec || !Array.isArray(rec.rows)) return { err: 'нечего записать' };
+    if (!rec || !(Array.isArray(rec.rows) || Array.isArray(rec.lines))) return { err: 'нечего записать' };
     const L = priceNotes(), id = (L.reduce((a, x) => Math.max(a, x.id || 0), 0) || 0) + 1;
-    L.unshift({ id, t: Date.now(), star: rec.star, planet: rec.planet, name: String(rec.name || '').slice(0, 80), rows: rec.rows.slice(0, 60).map(r => ({ key: String(r.key), have: +r.have || 0, buyQty: +r.buyQty || 0, bid: +r.bid || 0, sellQty: +r.sellQty || 0, ask: +r.ask || 0 })) });
+    L.unshift({ id, t: Date.now(), star: rec.star, planet: rec.planet, name: String(rec.name || '').slice(0, 80), rows: (rec.rows || []).slice(0, 60).map(r => ({ key: String(r.key), have: +r.have || 0, buyQty: +r.buyQty || 0, bid: +r.bid || 0, sellQty: +r.sellQty || 0, ask: +r.ask || 0 })),
+      kind: rec.lines ? 'tasks' : 'prices', lines: (rec.lines || []).slice(0, 40).map(x => ({ head: String(x.head || '').slice(0, 120), sub: String(x.sub || '').slice(0, 200) })) });   // задания — текстом строк раздела
     save(); return { ok: true, id };
   }
   function dropNote(id) { const L = priceNotes(), i = L.findIndex(x => x.id === id); if (i >= 0) { L.splice(i, 1); save(); } return { ok: i >= 0 }; }

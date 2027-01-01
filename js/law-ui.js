@@ -80,7 +80,9 @@ const LawUI = (() => {
   function priceNotesHtml(rn, body, now) {
     const L = World.priceNotes ? World.priceNotes() : []; if (!L.length) return '';
     const ago = t => { const m = Math.max(0, Math.round((now - t) / 60000)); return m < 60 ? m + ' мин назад' : Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин назад'; };
-    return '<div class="law-h" style="margin-top:8px"><span>Записанные цены</span></div><div class="law-n">Снимки бирж — хранятся сутки.</div>' + L.map(N => {
+    return '<div class="law-h" style="margin-top:8px"><span>Записанные снимки</span></div><div class="law-n">Цены бирж и задания мест — хранятся сутки.</div>' + L.map(N => {
+      if (N.kind === 'tasks') return '<div class="law-row"><div><b>' + esc(N.name || '') + '</b><span>' + esc('система ' + star(N.star) + ' · ' + (N.planet >= 1000 ? 'станция ' : 'планета ') + body(N.star, N.planet)) + ' · ' + ago(N.t) + '</span>' +
+        (N.lines || []).map(x => '<span>• ' + esc(x.head) + (x.sub ? ' — ' + esc(x.sub) : '') + '</span>').join('') + '</div><button data-t="ndrop" data-id="' + N.id + '">Убрать</button></div>';
       const buy = N.rows.filter(r => r.buyQty >= 1 && r.bid > 0).map(r => esc(rn(r.key)) + ' ' + n0(r.buyQty) + ' по ' + n0(Math.round(r.bid))).join(', ');
       const sell = N.rows.filter(r => r.sellQty >= 1 && r.ask > 0).map(r => esc(rn(r.key)) + ' ' + n0(r.sellQty) + ' по ' + n0(Math.round(r.ask))).join(', ');
       const place = 'система ' + star(N.star) + ' · ' + (N.planet >= 1000 ? 'станция ' : 'планета ') + body(N.star, N.planet);   // где снят: система, планета или станция
@@ -92,7 +94,7 @@ const LawUI = (() => {
       const M = missions().filter(m => m.by === me).sort((a, b) => far(a) - far(b)), H = Law.hired(me), now = Date.now();   // только взятые: выдают колонии
       const RA = World.raids ? World.raids() : [], FL = (World.fleet ? World.fleet() : []).filter(x => !x.dead), BX = FL.filter(x => x.bankBox);
       const relic = r => FL.some(x => (x.relics || []).some(q => q.star === r.id && (q.gen || 0) === (r.gen || 0)));
-      const rn = k => (typeof RAW_ALL !== 'undefined' && (RAW_ALL.find(x => x.key === k) || {}).name) || (/\d$/.test(k) && Colony.compName ? Colony.compName(k.slice(0, -1), +k.slice(-1)) : k);
+      const rn = k => k === 'food' ? 'Пища (паёк)' : (typeof RAW_ALL !== 'undefined' && (RAW_ALL.find(x => x.key === k) || {}).name) || (/\d$/.test(k) && Colony.compName ? Colony.compName(k.slice(0, -1), +k.slice(-1)) : k);
       const body = (st, pl) => { try { const b = sysBody(systemOf(G[st]), pl); return b ? b.name : star(st); } catch (_) { return star(st); } };
       d.innerHTML = '<div class="law-h"><span>Журнал заданий</span><button class="law-x" data-t="x" aria-label="Закрыть">✕</button></div>' +
         (!M.length && !RA.length && !BX.length ? '<div class="law-n">Взятых заданий нет. Задания выдают колонии, торговые и пиратские станции — раздел «Задания» на экране планеты или станции.</div>' : '') +

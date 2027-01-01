@@ -143,7 +143,7 @@ const PlanetUI = (() => {
         : view === 'build' ? buildView(ship, here, sel)
         : view === 'prod' ? prodView()
         : view === 'route' ? routeView(ship, here)
-        : view === 'task' ? '<div class="sect"><div class="rg-h">Задания' + (taskMsg ? ' · ' + taskMsg : '') + '</div>' + TasksUI.html(ship, ctxRef.gstar.id, ctxRef.planet.index) + '</div>'
+        : view === 'task' ? ($('sect-note').hidden = false, '<div class="sect"><div class="rg-h">Задания' + (taskMsg ? ' · ' + taskMsg : '') + '</div>' + TasksUI.html(ship, ctxRef.gstar.id, ctxRef.planet.index) + '</div>')
         : view === 'yard' ? yardView()
         : view === 'dip' ? (typeof DipUI !== 'undefined' ? DipUI.html((F0 => F0 && typeof Dip !== 'undefined' ? Dip.signOfCol(F0.col) : null)(!col ? foreign() : null)) : '')   // колония фракции — только её дипломатия
         : fleetView(ship)) + logBlock());
@@ -1672,7 +1672,15 @@ const PlanetUI = (() => {
   document.addEventListener('click', e => {
     if (e.target.id === 'hex-x' || e.target.id === 'hex-wrap') { hexOpen = null; render(); }
     if (e.target.id === 'sect-x' || e.target.id === 'sect-wrap') { sectOpen = false; render(); }
-    if (e.target.id === 'sect-note') { const r = tradeSnap ? World.notePrices(tradeSnap) : { err: 'нечего записать' }; tradeMsg = r.ok ? 'Цены записаны в журнал заданий (' + (tradeSnap.name || '') + ', система ' + ((World.galaxy().stars[tradeSnap.star] || {}).name || '') + ') — хранятся сутки' : r.err; World.save(); render(); }
+    if (e.target.id === 'sect-note') {
+      const sys = (World.galaxy().stars[ctxRef.gstar.id] || {}).name || '';
+      if (view === 'task') {   // СНИМОК ЗАДАНИЙ (слово пользователя 2027-01-02: «снимок в разделе задания тоже сделай»): строки раздела как есть, текстом
+        const lines = [...$('sect-body').querySelectorAll('.task-row')].map(x => ({ head: (x.querySelector('b') || {}).textContent || '', sub: (x.querySelector('span') || {}).textContent || '' })).filter(x => x.head);
+        const r = lines.length ? World.notePrices({ star: ctxRef.gstar.id, planet: ctxRef.planet.index, name: 'Задания · ' + ctxRef.planet.name, lines }) : { err: 'заданий здесь нет — записывать нечего' };
+        taskMsg = r.ok ? 'записано в журнал (' + lines.length + ', система ' + sys + ') — хранится сутки' : r.err;
+      } else { const r = tradeSnap ? World.notePrices(tradeSnap) : { err: 'нечего записать' }; tradeMsg = r.ok ? 'Цены записаны в журнал заданий (' + (tradeSnap.name || '') + ', система ' + sys + ') — хранятся сутки' : r.err; }
+      World.save(); render();
+    }
   });
   return { init, render, openHex, tick, marks, colony: () => col, shown: () => col || (foreign() || {}).col || null, table: () => tbl, lowOrbit: () => lowOrbit };
 })();
